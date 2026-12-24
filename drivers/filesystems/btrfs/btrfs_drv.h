@@ -1920,7 +1920,8 @@ typedef struct _PEB {
 } PEB,*PPEB;
 #endif /* __REACTOS__ */
 
-#ifdef _MSC_VER
+#if defined(_MSC_VER) || defined(__REACTOS__)
+/* ReactOS exports this kernel service on AMD64 for GCC as well. */
 __kernel_entry
 NTSTATUS NTAPI ZwQueryInformationProcess(
     IN HANDLE ProcessHandle,
