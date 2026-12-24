@@ -637,11 +637,11 @@ INT_PTR CALLBACK BtrfsBalance::BalanceOptsDlgProc(HWND hwndDlg, UINT uMsg, WPARA
 
                 CheckDlgButton(hwndDlg, IDC_USAGE, opts->flags & BTRFS_BALANCE_OPTS_USAGE ? BST_CHECKED : BST_UNCHECKED);
 
-                s = to_wstring(opts->usage_start);
+                s = ::to_wstring(opts->usage_start);
                 SetDlgItemTextW(hwndDlg, IDC_USAGE_START, s.c_str());
                 SendMessageW(GetDlgItem(hwndDlg, IDC_USAGE_START_SPINNER), UDM_SETRANGE32, 0, 100);
 
-                s = to_wstring(opts->usage_end);
+                s = ::to_wstring(opts->usage_end);
                 SetDlgItemTextW(hwndDlg, IDC_USAGE_END, s.c_str());
                 SendMessageW(GetDlgItem(hwndDlg, IDC_USAGE_END_SPINNER), UDM_SETRANGE32, 0, 100);
 
@@ -709,11 +709,11 @@ INT_PTR CALLBACK BtrfsBalance::BalanceOptsDlgProc(HWND hwndDlg, UINT uMsg, WPARA
 
                 CheckDlgButton(hwndDlg, IDC_STRIPES, opts->flags & BTRFS_BALANCE_OPTS_STRIPES ? BST_CHECKED : BST_UNCHECKED);
 
-                s = to_wstring(opts->stripes_start);
+                s = ::to_wstring(opts->stripes_start);
                 SetDlgItemTextW(hwndDlg, IDC_STRIPES_START, s.c_str());
                 SendMessageW(GetDlgItem(hwndDlg, IDC_STRIPES_START_SPINNER), UDM_SETRANGE32, 0, 0xffff);
 
-                s = to_wstring(opts->stripes_end);
+                s = ::to_wstring(opts->stripes_end);
                 SetDlgItemTextW(hwndDlg, IDC_STRIPES_END, s.c_str());
                 SendMessageW(GetDlgItem(hwndDlg, IDC_STRIPES_END_SPINNER), UDM_SETRANGE32, 0, 0xffff);
 
