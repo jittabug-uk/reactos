@@ -1,5 +1,5 @@
 /* NFSv4.1 client for Windows
- * Copyright © 2012 The Regents of the University of Michigan
+ * Copyright Â© 2012 The Regents of the University of Michigan
  *
  * Olga Kornievskaia <aglo@umich.edu>
  * Casey Bodley <cbodley@umich.edu>
@@ -197,9 +197,13 @@ static int parse_symlink(unsigned char *buffer, uint32_t length, nfs41_upcall *u
     status = safe_read(&buffer, &length, &args->set, sizeof(BOOLEAN));
     if (status) goto out;
 
-    if (args->set)
-        status = get_name(&buffer, &length, &args->target_set);
-    else
+    if (args->set) {
+        const char *target = NULL;
+        status = get_name(&buffer, &length, &target);
+        /* get_name returns a view into the mutable upcall buffer. */
+        args->target_set = status ? NULL : (char *)target;
+        if (status) goto out;
+    } else
         args->target_set = NULL;
 
     dprintf(1, "parsing NFS41_SYMLINK: path='%s' set=%u target='%s'\n",
