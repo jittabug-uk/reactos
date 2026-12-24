@@ -104,6 +104,11 @@ if(MSVC)
 else()
     # FIXME: Tons of warnings.
     target_compile_options(libtirpc PRIVATE "-w")
+    # GCC 14 promotes legacy pointer-type diagnostics to errors.
+    # Temporary AMD64 build compatibility workaround; audit types before release.
+    if(ARCH STREQUAL "amd64" AND CMAKE_C_COMPILER_ID STREQUAL "GNU" AND CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL "14")
+        target_compile_options(libtirpc PRIVATE -Wno-error=incompatible-pointer-types)
+    endif()
 endif()
 
 set_module_type(libtirpc win32dll)
