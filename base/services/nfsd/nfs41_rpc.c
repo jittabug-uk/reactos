@@ -1,5 +1,5 @@
 /* NFSv4.1 client for Windows
- * Copyright © 2012 The Regents of the University of Michigan
+ * Copyright Â© 2012 The Regents of the University of Michigan
  *
  * Olga Kornievskaia <aglo@umich.edu>
  * Casey Bodley <cbodley@umich.edu>
@@ -39,6 +39,20 @@ static enum clnt_stat send_null(CLIENT *client)
                      (xdrproc_t)xdr_void, NULL, timeout);
 }
 
+/* Match libtirpc's callback ABI without casting function pointers. */
+static int rpc_callback_xdr(void *xdr, void *res)
+{
+    return proc_cb_compound_res(xdr, res);
+}
+
+static int rpc_callback_dispatch(void *rpc, void *request, void **result)
+{
+    struct cb_compound_res *reply = NULL;
+    int status = nfs41_handle_callback(rpc, request, &reply);
+    *result = reply;
+    return status;
+}
+
 static int get_client_for_netaddr(
     IN const netaddr4 *netaddr,
     IN uint32_t wsize,
@@ -66,8 +80,8 @@ static int get_client_for_netaddr(
     }
     dprintf(1, "callback function %p args %p\n", nfs41_handle_callback, rpc);
     client = clnt_tli_create(RPC_ANYFD, nconf, addr, NFS41_RPC_PROGRAM, 
-        NFS41_RPC_VERSION, wsize, rsize, rpc ? proc_cb_compound_res : NULL, 
-        rpc ? nfs41_handle_callback : NULL, rpc ? rpc : NULL);
+        NFS41_RPC_VERSION, wsize, rsize, rpc ? rpc_callback_xdr : NULL, 
+        rpc ? rpc_callback_dispatch : NULL, rpc ? rpc : NULL);
     if (client) {
         *client_out = client;
         status = NO_ERROR;
