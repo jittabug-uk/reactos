@@ -650,7 +650,8 @@ if(LIBWINPTHREAD_LOCATION MATCHES "mingw32")
     message(STATUS "Using libwinpthread from ${LIBWINPTHREAD_LOCATION}")
     set_target_properties(libwinpthread PROPERTIES IMPORTED_LOCATION ${LIBWINPTHREAD_LOCATION})
     # libwinpthread needs kernel32 imports, a CRT and msvcrtex
-    target_link_libraries(libwinpthread INTERFACE libkernel32 libmsvcrt msvcrtex)
+    # MinGW-w64 winpthread can reference __ms_vsnprintf from libmingwex.
+    target_link_libraries(libwinpthread INTERFACE libkernel32 libmsvcrt msvcrtex libmingwex)
 else()
     add_library(libwinpthread INTERFACE)
 endif()
