@@ -130,6 +130,29 @@
 #define ACPI_FLUSH_CPU_CACHE()  __wbinvd()
 #endif
 
+/* FACS GlobalLock is an unsigned 32-bit firmware field. */
+static __inline UINT32 AcpiWin64CompareExchange(
+    volatile UINT32 *Lock, UINT32 Exchange, UINT32 Compare)
+{
+#if defined(__GNUC__) && !defined(_MSC_VER)
+    __atomic_compare_exchange_n(Lock, &Compare, Exchange, 0,
+        __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    return Compare;
+#else
+    return (UINT32)InterlockedCompareExchange((volatile LONG *)Lock,
+        (LONG)Exchange, (LONG)Compare);
+#endif
+}
+
+static __inline UINT32 AcpiWin64FetchAnd(volatile UINT32 *Lock, UINT32 Mask)
+{
+#if defined(__GNUC__) && !defined(_MSC_VER)
+    return __atomic_fetch_and(Lock, Mask, __ATOMIC_SEQ_CST);
+#else
+    return (UINT32)InterlockedAnd((volatile LONG *)Lock, (LONG)Mask);
+#endif
+}
+
 #define ACPI_ACQUIRE_GLOBAL_LOCK(FacsPtr, Acq) \
 { \
     BOOLEAN acquired = 0xFF; \
@@ -137,12 +160,12 @@
     if ((FacsPtr) != 0) \
     { \
         UINT32 compare, prev, newval; \
-        UINT32* lock = &((FacsPtr)->GlobalLock); \
+        volatile UINT32* lock = &((FacsPtr)->GlobalLock); \
         do \
         { \
             compare = *lock; \
             newval = (compare & ~1) | ((compare >> 1) & 1) | 2; \
-            prev = InterlockedCompareExchange(lock, newval, compare); \
+            prev = AcpiWin64CompareExchange(lock, newval, compare); \
         } while (prev != compare); \
         acquired = ((newval & 0xFF) < 3) ? 0xFF : 0x00; \
     } \
@@ -155,7 +178,7 @@
 \
     if ((FacsPtr) != 0) \
     { \
-        pending = InterlockedAnd(&(FacsPtr)->GlobalLock, ~3) & 1; \
+        pending = AcpiWin64FetchAnd(&(FacsPtr)->GlobalLock, ~(UINT32)3) & 1; \
     } \
     (Pnd) = pending; \
 }
