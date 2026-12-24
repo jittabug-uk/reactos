@@ -83,6 +83,39 @@ jobs:
             exit "$status"
           fi
 
+      - name: Resolve kernel crash addresses
+        if: always()
+        run: |
+          mkdir -p diagnostics
+          python3 - <<'PY' > diagnostics/address-resolution.txt
+          import pathlib, re, subprocess
+          log = pathlib.Path("diagnostics/com1.log")
+          if not log.exists():
+              raise SystemExit("No serial log")
+          data = log.read_text(errors="replace")
+          addresses = set(re.findall(r"Code c0000005 Addr ([0-9A-Fa-f]+)", data))
+          frames = re.findall(r"\[([0-9A-Fa-f]+)\] <ntoskrnl.exe:([0-9a-fA-F]+)>", data)
+          for p in pathlib.Path("build").rglob("*"):
+              if not p.is_file() or p.suffix.lower() not in (".exe", ".dll", ".sys", ".dbg"):
+                  continue
+              h = subprocess.run(["x86_64-w64-mingw32-objdump", "-p", str(p)], capture_output=True, text=True).stdout
+              b = re.search(r"^ImageBase\s+([0-9a-fA-F]+)", h, re.M)
+              s = re.search(r"^SizeOfImage\s+([0-9a-fA-F]+)", h, re.M)
+              if not b or not s:
+                  continue
+              base, size = int(b[1],16), int(s[1],16)
+              if p.name.lower() == "ntoskrnl.exe":
+                  print("Kernel image", p, hex(base), hex(size))
+                  for _, offset in frames:
+                      addr = hex(base + int(offset,16))
+                      print(addr, subprocess.run(["x86_64-w64-mingw32-addr2line","-f","-C","-e",str(p),addr],capture_output=True,text=True).stdout)
+              for addr in addresses:
+                  if base <= int(addr,16) < base+size:
+                      print("Preferred image range candidate:", p, addr)
+                      print(subprocess.run(["x86_64-w64-mingw32-addr2line","-f","-C","-e",str(p),"0x"+addr],capture_output=True,text=True).stdout)
+          PY
+          cat diagnostics/address-resolution.txt
+
       - name: Upload boot diagnostics
         if: always()
         uses: actions/upload-artifact@v4
