@@ -1,0 +1,55 @@
+
+name: CustomOS AMD64 Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    container:
+      image: debian:13
+
+    steps:
+      - name: Install development tools
+        run: |
+          apt-get update
+          apt-get install -y \
+            git build-essential cmake ninja-build \
+            gcc-mingw-w64-x86-64-posix \
+            g++-mingw-w64-x86-64-posix \
+            binutils-mingw-w64-x86-64 \
+            bison flex nasm m4 python3 \
+            ca-certificates xz-utils
+
+      - name: Download source
+        uses: actions/checkout@v4
+
+      - name: Configure AMD64
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DARCH=amd64 \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/toolchain-gcc.cmake"
+
+      - name: Compile operating system
+        run: |
+          cmake --build build --target bootcd --parallel 4
+
+      - name: Prepare ISO
+        run: |
+          mkdir -p release
+          cp build/bootcd.iso release/CustomOS-x64-v0.1.iso
+
+      - name: Upload bootable ISO
+        uses: actions/upload-artifact@v4
+        with:
+          name: CustomOS-x64-v0.1
+          path: release/
+          retention-days: 30
