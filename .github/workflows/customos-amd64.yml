@@ -66,26 +66,54 @@ jobs:
         run: |
           mkdir -p diagnostics
           qemu-system-x86_64 --version > diagnostics/qemu-version.txt
-          set +e
-          timeout --signal=TERM --kill-after=10s 180s qemu-system-x86_64 \
-            -machine pc,accel=tcg -cpu qemu64 -smp 2 -m 2048 \
-            -boot order=d -cdrom release/CustomOS-x64-v0.1.iso \
-            -display none -monitor none -serial file:diagnostics/com1.log \
-            -no-reboot -no-shutdown \
-            -d guest_errors,cpu_reset -D diagnostics/qemu-debug.log \
-            > diagnostics/qemu-console.log 2>&1
-          status=$?
-          set -e
-          printf 'QEMU exit status: %s\n' "$status" | tee diagnostics/result.txt
-          if [ -s diagnostics/com1.log ]; then
-            tail -n 100 diagnostics/com1.log
-          else
-            echo 'No serial output captured.' | tee -a diagnostics/result.txt
-          fi
-          echo 'Diagnostic run only: desktop boot is not automatically verified.' | tee -a diagnostics/result.txt
-          if [ "$status" -ne 0 ] && [ "$status" -ne 124 ]; then
-            exit "$status"
-          fi
+          python3 - <<'PY'
+          import pathlib, subprocess, selectors, time, os
+          p = subprocess.Popen([
+              "qemu-system-x86_64", "-machine", "pc,accel=tcg", "-cpu", "qemu64",
+              "-smp", "2", "-m", "2048", "-boot", "order=d",
+              "-cdrom", "release/CustomOS-x64-v0.1.iso", "-display", "none",
+              "-monitor", "none", "-serial", "stdio", "-no-reboot", "-no-shutdown",
+              "-d", "guest_errors,cpu_reset", "-D", "diagnostics/qemu-debug.log"
+          ], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+          sel = selectors.DefaultSelector()
+          sel.register(p.stdout, selectors.EVENT_READ)
+          data = b""
+          commands = iter(["mod FFFFF80000F87E81", "regs", "disasm FFFFF80000F87E81 L 12", "bt", "mod"])
+          prompts = 0
+          deadline = time.monotonic() + 180
+          try:
+              with open("diagnostics/com1.log", "wb") as log:
+                  while time.monotonic() < deadline:
+                      if not sel.select(1):
+                          if p.poll() is not None:
+                              break
+                          continue
+                      chunk = os.read(p.stdout.fileno(), 65536)
+                      if not chunk:
+                          break
+                      log.write(chunk)
+                      log.flush()
+                      data += chunk
+                      count = data.count(b"kdb:>")
+                      if count > prompts:
+                          prompts = count
+                          cmd = next(commands, None)
+                          if cmd is None:
+                              break
+                          p.stdin.write((cmd + "\r").encode())
+                          p.stdin.flush()
+          finally:
+              p.terminate()
+              try:
+                  p.wait(timeout=10)
+              except subprocess.TimeoutExpired:
+                  p.kill()
+                  p.wait()
+          print(data.decode(errors="replace")[-24000:])
+          pathlib.Path("diagnostics/result.txt").write_text(
+              "Kernel crash detected\n" if b"Fatal System Error" in data else
+              "Desktop boot not verified\n")
+          PY
 
       - name: Resolve kernel crash addresses
         if: always()
