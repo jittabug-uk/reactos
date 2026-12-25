@@ -1,0 +1,39 @@
+name: Ninja-OS ISO diagnostics
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths: ['.github/workflows/ninja-boot-diagnostics.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: CustomOS-x64-v0.1
+          run-id: 51751788937
+          github-token: ${{ github.token }}
+          path: release
+      - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 gdb
+      - name: Capture crash through independent GDB connection
+        run: |
+          mkdir -p diagnostics
+          qemu-system-x86_64 -machine pc,accel=tcg -cpu qemu64 -smp 2 -m 2048 -boot order=d -cdrom release/CustomOS-x64-v0.1.iso -display none -monitor none -serial file:diagnostics/com1.log -no-reboot -no-shutdown -gdb tcp:127.0.0.1:1234 >diagnostics/qemu.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 180); do
+            if grep -q 'kdb:>' diagnostics/com1.log 2>/dev/null; then break; fi
+            if ! kill -0 "$pid" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          timeout 45 gdb -nx -batch -ex 'set architecture i386:x86-64' -ex 'target remote 127.0.0.1:1234' -ex 'info threads' -ex 'thread apply all info registers' -ex 'x/24i 0xfffff80000f87e60' -ex 'x/64bx 0xfffff80000f87e60' -ex 'x/16hx 0xfffff80000f86000' -ex 'detach' >diagnostics/gdb.txt 2>&1 || true
+          cat diagnostics/com1.log diagnostics/gdb.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Ninja-OS-independent-debug
+          path: diagnostics/

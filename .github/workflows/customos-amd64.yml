@@ -5,6 +5,9 @@ on:
   workflow_dispatch:
   push:
     branches: [master]
+    paths-ignore:
+      - '.github/workflows/ninja-boot-diagnostics.yml'
+      - '.github/workflows/customos-amd64.yml'
 
 concurrency:
   group: customos-amd64-${{ github.ref }}
