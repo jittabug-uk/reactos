@@ -6,6 +6,10 @@ on:
   push:
     branches: [master]
 
+concurrency:
+  group: customos-amd64-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
