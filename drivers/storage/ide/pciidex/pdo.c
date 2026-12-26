@@ -49,6 +49,48 @@ PciIdeXPdoGetDmaAdapter(
                            &ChanData->MaximumPhysicalPages);
 }
 
+#if defined(_M_AMD64)
+/*
+ * The current HAL maps PCI scatter/gather buffers directly, even when
+ * the device only accepts 32-bit DMA addresses. Keep PATA's PRD address
+ * checks intact and use its existing PIO path if RAM can be above 4 GiB.
+ * This is a compatibility fallback until HAL bounce mapping is fixed.
+ */
+static
+CODE_SEG("PAGE")
+BOOLEAN
+PciIdeXCanUse32BitDma(VOID)
+{
+    const ULONGLONG AddressLimit = 0x100000000ULL;
+    PPHYSICAL_MEMORY_RANGE Ranges, Range;
+    BOOLEAN Safe = FALSE;
+
+    PAGED_CODE();
+
+    Ranges = MmGetPhysicalMemoryRanges();
+    if (!Ranges)
+        return FALSE;
+
+    for (Range = Ranges; Range->NumberOfBytes.QuadPart != 0; ++Range)
+    {
+        ULONGLONG Base = (ULONGLONG)Range->BaseAddress.QuadPart;
+        ULONGLONG Length = (ULONGLONG)Range->NumberOfBytes.QuadPart;
+
+        /* The exclusive end may equal (but must not exceed) 4 GiB. */
+        if (Base >= AddressLimit || Length > AddressLimit - Base)
+        {
+            Safe = FALSE;
+            break;
+        }
+
+        Safe = TRUE;
+    }
+
+    ExFreePool(Ranges);
+    return Safe;
+}
+#endif
+
 static
 CODE_SEG("PAGE")
 BOOLEAN
@@ -129,6 +171,21 @@ PciIdeXPdoStartDevice(
             }
         }
     }
+
+#if defined(_M_AMD64)
+    /* Use the normal non-DMA channel path instead of truncating DMA addresses.
+     * AHCI and hardware capable of 64-bit DMA are not changed.
+     */
+    if (!(Controller->Flags & CTRL_FLAG_IS_AHCI) &&
+        !(ChanData->ChanInfo & CHANNEL_FLAG_64_BIT_DMA) &&
+        (ChanData->Current.TransferModeSupported & ~PIO_ALL) &&
+        !PciIdeXCanUse32BitDma())
+    {
+        WARN("CH %lu: PATA 32-bit DMA address limit; using PIO fallback\n",
+             ChanData->Channel);
+        ChanData->Current.TransferModeSupported &= PIO_ALL;
+    }
+#endif
 
     /* Allocate DMA resources */
     if (ChanData->Current.TransferModeSupported & ~PIO_ALL)

@@ -4,7 +4,7 @@ name: CustomOS AMD64 Build
 on:
   workflow_dispatch:
   push:
-    branches: [master]
+    branches: [ninja-pata-pio-test]
     paths-ignore:
       - '.github/workflows/ninja-boot-diagnostics.yml'
       - '.github/workflows/customos-amd64.yml'
@@ -156,6 +156,573 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: CustomOS-x64-boot-diagnostics
+          path: diagnostics/
+          if-no-files-found: warn
+          retention-days: 30
+
+
+  hardware-verify:
+    name: Experimental PIO verification (${{ matrix.mode }})
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [pata-4g, ehci, q35-ehci, ehci-2g, setup]
+    env:
+      BOOT_MODE: ${{ matrix.mode }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: CustomOS-x64-v0.1
+          path: release
+      - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 qemu-utils gdb mtools binutils tesseract-ocr python3-pil
+      - name: Test experimental ISO with serial and display capture
+        run: |
+          mkdir -p diagnostics
+          /usr/bin/python3 - <<'PY'
+          import json, mmap, os, pathlib, re, socket, struct, subprocess, time
+          from PIL import Image
+
+          mode = os.environ["BOOT_MODE"]
+          iso = pathlib.Path("release/CustomOS-x64-v0.1.iso")
+          out = pathlib.Path("diagnostics").resolve()
+          serial = out / "com1.log"
+
+          # Only edit the runner's downloaded test copy; never the published artifact.
+          # Keep every ISO extent and file length unchanged.
+          args = []
+          hardware_modes = ("ehci", "q35", "q35-ehci", "ehci-2g", "pata-4g")
+          if mode in hardware_modes:
+              # Keep boot media optical, attach only disposable disks.
+              # The Acer has a SATA controller and reported one active CPU.
+              subprocess.run(["qemu-img", "create", "-f", "qcow2", "test-hw-disk.qcow2", "8G"], check=True)
+              args += ["-drive", "file=test-hw-disk.qcow2,format=qcow2,if=ide,index=0"]
+              if mode in ("ehci", "q35-ehci", "ehci-2g"):
+                  count = 2 if mode == "q35-ehci" else 1
+                  for i in range(count):
+                      name = f"ehci{i}"
+                      disk = f"usb-test-{i}.img"
+                      subprocess.run(["qemu-img","create","-f","raw",disk,"64M"], check=True)
+                      args += ["-device", f"usb-ehci,id={name}",
+                               "-drive", f"if=none,id=usbtest{i},file={disk},format=raw",
+                               "-device", f"usb-storage,bus={name}.0,port=4,drive=usbtest{i}"]
+          elif mode == "setup":
+              with iso.open("r+b") as f, mmap.mmap(f.fileno(), 0) as mm:
+                  for sector in range(16, 64):
+                      descriptor = mm[sector*2048:(sector+1)*2048]
+                      if descriptor[:6] == b"\x01CD001":
+                          root = descriptor[156:190]
+                          break
+                  else:
+                      raise RuntimeError("ISO primary volume descriptor missing")
+                  extent, size = struct.unpack_from("<I", root, 2)[0], struct.unpack_from("<I", root, 10)[0]
+                  i, end = extent*2048, extent*2048+size
+                  while i < end:
+                      length = mm[i]
+                      if not length:
+                          i = ((i//2048)+1)*2048
+                          continue
+                      record = mm[i:i+length]
+                      name = record[33:33+record[32]].split(b";")[0].lower()
+                      if name == b"freeldr.ini":
+                          start = struct.unpack_from("<I", record, 2)[0]*2048
+                          n = struct.unpack_from("<I", record, 10)[0]
+                          original = mm[start:start+n]
+                          old = b"DefaultOS=LiveImg_Debug\r\n"
+                          new = b"DefaultOS=Setup_Debug\r\n\r\n"
+                          if len(new) != len(old) or original.count(old) != 1:
+                              raise RuntimeError("Unexpected FreeLoader config; cannot select setup safely")
+                          mm[start:start+n] = original.replace(old, new)
+                          mm.flush()
+                          break
+                      i += length
+                  else:
+                      raise RuntimeError("Root freeldr.ini missing")
+              subprocess.run(["qemu-img", "create", "-f", "qcow2", "test-disk.qcow2", "8G"], check=True)
+              args += ["-drive", "file=test-disk.qcow2,format=qcow2,if=ide,index=0"]
+          elif mode == "xhci":
+              # Keep the ISO as the BIOS boot device and attach an independent,
+              # disposable USB mass-storage device to xHCI root port 4.
+              subprocess.run(["qemu-img", "create", "-f", "raw", "usb-test.img", "64M"], check=True)
+              args += ["-device", "qemu-xhci,id=xhci,p2=4,p3=4",
+                       "-drive", "if=none,id=usbtest,file=usb-test.img,format=raw",
+                       "-device", "usb-storage,bus=xhci.0,port=4,drive=usbtest",
+                       "-device", "usb-kbd,bus=xhci.0,port=3"]
+
+          # ReactOS text setup uses 80x50 VGA cells (drivers/setup/blue).
+          # Read physical VGA text memory through QMP; never send keys to an
+          # unknown page. Only the fresh, disposable qcow2 disk is writable.
+          stages = ["language", "welcome", "intro", "devices", "blank-disk",
+                    "partition-size", "new-partition", "filesystem", "format-confirm",
+                    "bootloader", "install-directory", "success"]
+
+          def decode_vga(data):
+              if len(data) != 80 * 50 * 2:
+                  raise ValueError("Unexpected VGA buffer size")
+              lines, selected = [], []
+              for row in range(50):
+                  cells = data[row*160:(row+1)*160]
+                  line = cells[::2].decode("cp437").replace("\x00", " ")
+                  lines.append(line.rstrip())
+                  if sum((attr & 0x70) == 0x70 and ch not in (0, 32)
+                         for ch, attr in zip(cells[::2], cells[1::2])) >= 3:
+                      selected.append((row, line.rstrip()))
+              return lines, selected
+
+          def next_action(stage, lines, selected):
+              screen = "\n".join(lines).lower()
+              highlighted = "\n".join(line for _, line in selected).lower()
+              def has(*parts):
+                  return all(part.lower() in screen for part in parts)
+              # A popup may be drawn on top of an old page. Fail closed on
+              # prompt/error text rather than dismissing it as an installer step.
+              if has("press any key") or has("setup failed") or has("setup cannot") or has("setup was unable"):
+                  return None
+              if stage == "language" and has("Language Selection", "Then press ENTER") and "english (united states)" in highlighted:
+                  return "ret", "welcome"
+              if stage == "welcome" and has("Welcome to ReactOS Setup", "Press ENTER to install or upgrade"):
+                  return "ret", "intro"
+              if stage == "intro" and has("ReactOS Version Status", "Press ENTER to continue"):
+                  return "ret", "devices"
+              if stage == "devices" and has("The list below shows the current device settings", "Accept these device settings") and "accept these device settings" in highlighted:
+                  return "ret", "blank-disk"
+              if stage == "blank-disk" and has("The list below shows existing partitions", "C = Create Primary") and "unpartitioned space" in highlighted:
+                  return "c", "partition-size"
+              if stage == "partition-size" and has("You have chosen to create a primary partition", "size of the new partition in megabytes", "ENTER = Create Partition"):
+                  return "ret", "new-partition"
+              if stage == "new-partition" and has("The list below shows existing partitions", "New (Unformatted)"):
+                  if "new (unformatted)" in highlighted:
+                      return "ret", "filesystem"
+                  new_rows = [i for i, line in enumerate(lines) if "new (unformatted)" in line.lower()]
+                  free_rows = [i for i, line in selected if "unpartitioned space" in line.lower()]
+                  if len(new_rows) == len(free_rows) == 1 and new_rows[0] != free_rows[0]:
+                      return ("up" if new_rows[0] < free_rows[0] else "down"), stage
+              if stage == "filesystem" and has("Select a file system from the list below", "Press ENTER to format the partition"):
+                  # Setup selects FAT by default. Never choose "keep" or a
+                  # different filesystem silently; save the offered list.
+                  if any("format partition as fat file system" in line.lower() or
+                         "format partition as fat32 file system" in line.lower()
+                         for _, line in selected):
+                      return "ret", "format-confirm"
+              if stage == "format-confirm" and has("Format partition", "Setup will now format the partition. Press ENTER to continue"):
+                  return "ret", "bootloader"
+              if stage == "bootloader" and has("Please select where Setup should install the bootloader") and "install bootloader on the harddisk (mbr and vbr)" in highlighted:
+                  # StartPartitionOperationsPage returns BOOTLOADER_SELECT_PAGE;
+                  # BootLoaderSelectPage returns INSTALL_DIRECTORY_PAGE.
+                  return "ret", "install-directory"
+              if stage == "install-directory" and has("Setup installs ReactOS files onto the selected partition", "directory where you want ReactOS to be installed"):
+                  return "ret", "success"
+              if stage == "success" and has("The basic components of ReactOS have been installed successfully"):
+                  return "ret", "complete"
+              return None
+
+          def inspect_test_disk():
+              # The guest is stopped before reading. Convert only the isolated
+              # scratch disk to a sparse raw file; never upload the disk itself.
+              raw = pathlib.Path("test-disk.raw")
+              summary = {"mbr_signature": False, "partitions": [], "fat_files": {}}
+              try:
+                  subprocess.run(["qemu-img", "convert", "-O", "raw", "-S", "4096",
+                                  "test-disk.qcow2", str(raw)], check=True, timeout=120)
+                  with raw.open("rb") as f:
+                      mbr = f.read(512)
+                      summary["mbr_signature"] = mbr[510:512] == b"\x55\xaa"
+                      for i in range(4):
+                          entry = mbr[446+16*i:462+16*i]
+                          kind, start_lba, sectors = entry[4], *struct.unpack_from("<II", entry, 8)
+                          if not kind or not sectors:
+                              continue
+                          part = {"index": i+1, "type": hex(kind), "start_lba": start_lba,
+                                  "sectors": sectors, "bootable": entry[0] == 0x80}
+                          summary["partitions"].append(part)
+                          if not summary["mbr_signature"] or start_lba == 0 or (start_lba+sectors)*512 > raw.stat().st_size:
+                              part["invalid_bounds"] = True
+                              continue
+                          f.seek(start_lba*512)
+                          boot = f.read(512)
+                          bps = struct.unpack_from("<H", boot, 11)[0]
+                          fat32 = boot[510:512] == b"\x55\xaa" and boot[82:90] == b"FAT32   " and bps in (512, 1024, 2048, 4096)
+                          fat16 = boot[510:512] == b"\x55\xaa" and boot[54:62] in (b"FAT16   ", b"FAT12   ") and bps in (512, 1024, 2048, 4096)
+                          part["filesystem"] = "FAT32" if fat32 else "FAT12/16" if fat16 else "unverified"
+                          if fat32 or fat16:
+                              for file_name in ("/REACTOS/SYSTEM32/NTOSKRNL.EXE",
+                                                "/REACTOS/SYSTEM32/NTDLL.DLL",
+                                                "/FREELDR.SYS", "/FREELDR.INI"):
+                                  check = subprocess.run(["mdir", "-a", "-i", str(raw)+"@@"+str(start_lba*512),
+                                                          "::"+file_name], capture_output=True,
+                                                         text=True, timeout=20)
+                                  summary["fat_files"][file_name] = check.returncode == 0
+                                  with (out / "fat-directory-checks.txt").open("a") as report:
+                                      report.write(file_name + "\n" + check.stdout + check.stderr + "\n")
+              finally:
+                  raw.unlink(missing_ok=True)
+                  (out / "disk-verification.json").write_text(json.dumps(summary, indent=2)+"\n")
+              return summary
+
+          def boot_installed_disk():
+              # Fresh VM with the installed disk only: no CD fallback.
+              # The debug build installs a COM1 debug entry by default.
+              boot_serial = out / "installed-com1.log"
+              boot_monitor = str(out / "installed-qmp.sock")
+              status = {"kernel_booted": False, "desktop_verified": False,
+                        "stopped_in_debugger": False, "session_zero_ready": False}
+              with (out / "installed-qemu.log").open("wb") as log:
+                  vm = subprocess.Popen([
+                      "qemu-system-x86_64", "-machine", "pc,accel=tcg", "-cpu", "qemu64",
+                      "-smp", "1", "-m", "4096", "-boot", "order=c",
+                      "-drive", "file=test-disk.qcow2,format=qcow2,if=ide,index=0",
+                      "-display", "none", "-monitor", "none", "-serial", "file:"+str(boot_serial),
+                      "-qmp", "unix:"+boot_monitor+",server=on,wait=off",
+                      "-no-reboot", "-no-shutdown", "-gdb", "tcp:127.0.0.1:1234"
+                  ], stdout=log, stderr=subprocess.STDOUT)
+                  try:
+                      for _ in range(100):
+                          if os.path.exists(boot_monitor):
+                              break
+                          if vm.poll() is not None:
+                              raise RuntimeError("Installed-disk QEMU exited before QMP startup")
+                          time.sleep(0.1)
+                      with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                          sock.settimeout(10)
+                          sock.connect(boot_monitor)
+                          stream = sock.makefile("rb")
+                          json.loads(stream.readline())
+                          def command(name, arguments=None):
+                              payload = {"execute": name}
+                              if arguments is not None:
+                                  payload["arguments"] = arguments
+                              sock.sendall((json.dumps(payload)+"\n").encode())
+                              while True:
+                                  line = stream.readline()
+                                  if not line:
+                                      raise RuntimeError("Installed-disk QMP disconnected")
+                                  reply = json.loads(line)
+                                  if "error" in reply:
+                                      raise RuntimeError(str(reply["error"]))
+                                  if "return" in reply:
+                                      return reply["return"]
+                          command("qmp_capabilities")
+                          start = time.monotonic()
+                          next_shot = 5
+                          while time.monotonic()-start < 160 and vm.poll() is None:
+                              elapsed = time.monotonic()-start
+                              data = boot_serial.read_text(errors="replace") if boot_serial.exists() else ""
+                              status["kernel_booted"] = ("BOOT DRIVERS LOADED" in data and "ReactOS" in data)
+                              status["session_zero_ready"] = "Session 0 is ready" in data
+                              status["stopped_in_debugger"] = any(x in data for x in
+                                  ("kdb:>", "Terminating critical process", "Fatal System Error"))
+                              if elapsed >= next_shot or status["stopped_in_debugger"]:
+                                  command("screendump", {"filename": str(out / ("installed-screen-%03d.ppm" % int(elapsed)))})
+                                  next_shot += 15
+                              if status["stopped_in_debugger"]:
+                                  with (out / "installed-gdb.txt").open("w") as dbg:
+                                      subprocess.run(["gdb", "-nx", "-batch",
+                                          "-ex", "set architecture i386:x86-64",
+                                          "-ex", "target remote 127.0.0.1:1234",
+                                          "-ex", "info threads", "-ex", "thread apply all info registers",
+                                          "-ex", "x/24i $pc", "-ex", "x/64gx $rsp",
+                                          "-ex", "detach"], stdout=dbg, stderr=subprocess.STDOUT, timeout=45)
+                                  break
+                              time.sleep(1)
+                  except Exception as exc:
+                      status["diagnostic_error"] = repr(exc)
+                  finally:
+                      vm.terminate()
+                      try:
+                          vm.wait(timeout=10)
+                      except subprocess.TimeoutExpired:
+                          vm.kill()
+                          vm.wait()
+                      pathlib.Path(boot_monitor).unlink(missing_ok=True)
+              data = boot_serial.read_text(errors="replace") if boot_serial.exists() else ""
+              print("INSTALLED DISK COM1:\n" + data, flush=True)
+              (out / "installed-boot.json").write_text(json.dumps(status, indent=2)+"\n")
+              print("INSTALLED DISK BOOT:", json.dumps(status), flush=True)
+              return status
+
+          stage = stages[0]
+          guest_rebooted = False
+          previous_screen = None
+          next_input = 0
+          stage_changed = 0
+          selection_moves = 0
+          setup_stop = "timeout"
+          action_count = 0
+          guest_exited = False
+
+          monitor = str(out / "qmp.sock")
+          with (out / "qemu.log").open("wb") as qlog:
+              p = subprocess.Popen([
+                  "qemu-system-x86_64", "-machine",
+                  ("q35,accel=tcg,usb=off" if mode in ("q35", "q35-ehci") else
+                   "pc,accel=tcg,usb=off" if mode in ("ehci", "ehci-2g", "pata-4g") else "pc,accel=tcg"),
+                  "-cpu", "qemu64",
+                  "-smp", "1" if mode in hardware_modes or mode == "setup" else "2",
+                  "-m", "2048" if mode == "ehci-2g" else "4096" if mode in hardware_modes or mode == "setup" else "2048",
+                  "-boot", "order=d", "-cdrom", str(iso),
+                  "-display", "none", "-monitor", "none", "-serial", "file:" + str(serial),
+                  "-qmp", "unix:" + monitor + ",server=on,wait=off",
+                  "-no-reboot", *([] if mode == "setup" else ["-no-shutdown"]),
+                  "-gdb", "tcp:127.0.0.1:1234", *args
+              ], stdout=qlog, stderr=subprocess.STDOUT)
+              try:
+                  for _ in range(100):
+                      if os.path.exists(monitor):
+                          break
+                      if p.poll() is not None:
+                          raise RuntimeError("QEMU exited before monitor startup")
+                      time.sleep(0.1)
+                  with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+                      conn.settimeout(10)
+                      conn.connect(monitor)
+                      reader = conn.makefile("rb")
+                      json.loads(reader.readline())
+                      def qmp(command, arguments=None):
+                          msg = {"execute": command}
+                          if arguments is not None:
+                              msg["arguments"] = arguments
+                          conn.sendall((json.dumps(msg)+"\n").encode())
+                          while True:
+                              line = reader.readline()
+                              if not line:
+                                  raise RuntimeError("QMP disconnected")
+                              response = json.loads(line)
+                              if "error" in response:
+                                  raise RuntimeError(str(response["error"]))
+                              if "return" in response:
+                                  return response["return"]
+                      qmp("qmp_capabilities")
+                      if mode in hardware_modes:
+                          for cmd in ("info pci", "info usb", "info qtree"):
+                              (out / (cmd.replace(" ", "-") + ".txt")).write_text(
+                                  qmp("human-monitor-command", {"command-line": cmd}))
+                      start = time.monotonic()
+                      next_shot = 15
+                      limit = 650 if mode == "setup" else 240
+                      live_stage = "language"
+                      live_ocr_at = 30
+                      live_actions = []
+                      live_failure = None
+                      while time.monotonic()-start < limit and p.poll() is None:
+                          elapsed = time.monotonic()-start
+                          log = serial.read_text(errors="replace") if serial.exists() else ""
+                          stopped = "kdb:>" in log or "Terminating critical process" in log or "Fatal System Error" in log
+                          if elapsed >= next_shot or stopped:
+                              name = out / ("screen-%03d.ppm" % int(elapsed))
+                              qmp("screendump", {"filename": str(name)})
+                              next_shot += 30
+                          if stopped:
+                              if mode == "setup":
+                                  setup_stop = "guest stopped in debugger or critical-process failure"
+                              with (out / "gdb.txt").open("w") as dbg:
+                                  subprocess.run(["gdb", "-nx", "-batch",
+                                      "-ex", "set architecture i386:x86-64",
+                                      "-ex", "target remote 127.0.0.1:1234",
+                                      "-ex", "info threads", "-ex", "thread apply all info registers",
+                                      "-ex", "x/24i $pc", "-ex", "x/64gx $rsp",
+                                      "-ex", "detach"], stdout=dbg, stderr=subprocess.STDOUT, timeout=45)
+                              break
+                          if mode in ("live", "xhci", *hardware_modes) and elapsed >= live_ocr_at:
+                              # Match exact userinit English dialog text before sending input.
+                              # Next and Live CD are explicitly defined as default buttons
+                              # with Alt+N and Alt+L accelerators in userinit/lang/en-US.rc.
+                              live_ocr_at = elapsed + 6
+                              image_path = out / "live-current.ppm"
+                              qmp("screendump", {"filename": str(image_path)})
+                              with Image.open(image_path) as frame:
+                                  frame.resize((frame.width*3, frame.height*3)).save(out / "live-ocr.png")
+                              ocr = subprocess.run(["tesseract", str(out / "live-ocr.png"), "stdout", "--psm", "11"],
+                                                   capture_output=True, text=True, timeout=20, check=True).stdout
+                              words = " ".join(re.findall(r"[a-z0-9]+", ocr.lower()))
+                              (out / ("live-ocr-%03d.txt" % int(elapsed))).write_text(ocr)
+                              key = None
+                              errors = ("failed to start the shell", "failed to load livecd", "fatal system error")
+                              if any(err in words for err in errors):
+                                  live_failure = "Guest reported a shell or Live CD failure dialog"
+                                  qmp("screendump", {"filename": str(out / "live-failure.ppm")})
+                                  break
+                              else:
+                                  if live_stage == "language" and all(s in words for s in
+                                      ("reactos livecd", "english united states", "keyboard layout", "click next to continue")):
+                                      key, following = "n", "choice"
+                                  elif live_stage == "choice" and all(s in words for s in
+                                      ("reactos livecd", "install reactos", "previous", "cancel")):
+                                      # Whole-screen sparse OCR misses the default button border.
+                                      # On the observed 800x600 centered dialog, crop its two
+                                      # mode buttons and use block OCR; require BOTH labels.
+                                      with Image.open(image_path) as frame:
+                                          if frame.size == (800, 600):
+                                              crop = frame.crop((260, 320, 540, 420))
+                                              crop.resize((crop.width*4, crop.height*4)).save(out / "live-choice-ocr.png")
+                                              buttons = subprocess.run(["tesseract", str(out / "live-choice-ocr.png"), "stdout", "--psm", "6"],
+                                                                       capture_output=True, text=True, timeout=20, check=True).stdout
+                                              (out / "live-choice-ocr.txt").write_text(buttons)
+                                              labels = " ".join(re.findall(r"[a-z0-9]+", buttons.lower()))
+                                              if all(s in labels for s in ("run reactos live cd", "install reactos")):
+                                                  key, following = "l", "shell"
+                              if key is not None:
+                                  # Preserve the evidence of the recognized screen; don't repeat keys.
+                                  qmp("screendump", {"filename": str(out / ("live-action-%s.ppm" % live_stage))})
+                                  qmp("send-key", {"keys": [{"type": "qcode", "data": "alt"},
+                                                             {"type": "qcode", "data": key}], "hold-time": 120})
+                                  live_actions.append({"stage": live_stage, "next": following, "elapsed": elapsed})
+                                  (out / "live-actions.json").write_text(json.dumps(live_actions, indent=2)+"\n")
+                                  print("LIVE WIZARD:", live_stage, "->", following, flush=True)
+                                  live_stage = following
+                          if mode == "setup":
+                              text_dump = out / "vga-current.bin"
+                              qmp("pmemsave", {"val": 0xb8000, "size": 80*50*2,
+                                              "filename": str(text_dump)})
+                              lines, selected = decode_vga(text_dump.read_bytes())
+                              screen = "\n".join(lines)
+                              if screen != previous_screen:
+                                  (out / ("text-%04d.txt" % int(elapsed))).write_text(screen+"\n")
+                                  previous_screen = screen
+                              if elapsed >= next_input:
+                                  action = next_action(stage, lines, selected)
+                                  if action:
+                                      key, following = action
+                                      if following == stage:
+                                          selection_moves += 1
+                                          if selection_moves > 2:
+                                              setup_stop = "partition selection did not advance"
+                                              break
+                                      name = "action-%02d-%s" % (action_count, stage)
+                                      (out / (name + ".txt")).write_text(screen+"\n")
+                                      qmp("screendump", {"filename": str(out / (name + ".ppm"))})
+                                      print("SETUP ACTION:", stage, key, "->", following, flush=True)
+                                      action_count += 1
+                                      if key is not None:
+                                          qmp("send-key", {"keys": [{"type": "qcode", "data": key}],
+                                                           "hold-time": 100})
+                                      if following != stage:
+                                          stage_changed = elapsed
+                                      stage = following
+                                      next_input = elapsed + 2.0
+                                      if stage == "complete":
+                                          # Success precedes FlushPage and NtShutdownSystem.
+                                          # Enter requests reboot; -no-reboot lets QEMU exit
+                                          # naturally after guest shutdown instead of killing it.
+                                          setup_stop = "success screen reached; waiting for guest reboot"
+                                          try:
+                                              guest_rebooted = p.wait(timeout=90) == 0
+                                              setup_stop = "guest rebooted after first-stage setup" if guest_rebooted else "QEMU exited with a nonzero status"
+                                          except subprocess.TimeoutExpired:
+                                              setup_stop = "success screen reached, but guest did not reboot within 90 seconds"
+                                          break
+                              # Wait longer while formatting/copying; never
+                              # blindly retry the same keys on an unknown screen.
+                              allowance = 300 if stage in ("install-directory", "bootloader", "success") else 100
+                              if elapsed - stage_changed > allowance:
+                                  setup_stop = "no recognized progress at " + stage
+                                  break
+                          time.sleep(1)
+                      if mode in hardware_modes and p.poll() is None:
+                          qmp("screendump", {"filename": str(out / "final-screen.ppm")})
+                          # Capture a non-destructive CPU snapshot if the Live wizard
+                          # did not progress. No assertion or safety check is bypassed.
+                          if live_stage != "shell" and not stopped:
+                              with (out / "timeout-gdb.txt").open("w") as dbg:
+                                  subprocess.run(["gdb", "-nx", "-batch",
+                                      "-ex", "set architecture i386:x86-64",
+                                      "-ex", "target remote 127.0.0.1:1234",
+                                      "-ex", "info threads", "-ex", "thread apply all info registers",
+                                      "-ex", "x/24i $pc", "-ex", "x/64gx $rsp",
+                                      "-ex", "detach"], stdout=dbg, stderr=subprocess.STDOUT, timeout=45)
+                      if p.poll() is not None and stage != "complete":
+                          setup_stop = "QEMU exited before completion"
+              except Exception as exc:
+                  if mode != "setup":
+                      raise
+                  setup_stop = "diagnostic error: " + repr(exc)
+                  print(setup_stop, flush=True)
+              finally:
+                  guest_exited = p.poll() is not None
+                  p.terminate()
+                  try:
+                      p.wait(timeout=10)
+                  except subprocess.TimeoutExpired:
+                      p.kill()
+                      p.wait()
+                  pathlib.Path(monitor).unlink(missing_ok=True)
+          log = serial.read_text(errors="replace") if serial.exists() else ""
+          print(log)
+          result = ("Guest stopped in debugger or critical-process failure" if
+                    any(x in log for x in ("kdb:>", "Terminating critical process", "Fatal System Error"))
+                    else "No captured debugger stop; inspect screenshots for boot progress")
+          print(mode + ": " + result)
+          fallback_seen = "PATA 32-bit DMA address limit; using PIO fallback" in log
+          fallback_expected = mode in ("pata-4g", "ehci", "setup")
+          (out / "pio-fallback.txt").write_text(f"Expected: {fallback_expected}\nObserved: {fallback_seen}\n")
+          if fallback_seen != fallback_expected:
+              raise SystemExit("Expected PATA PIO fallback coverage did not match; inspect COM1")
+          if mode == "setup":
+              try:
+                  disk = inspect_test_disk()
+              except Exception as exc:
+                  print("Disk inspection could not finish:", repr(exc), flush=True)
+                  disk = {"mbr_signature": False, "partitions": [], "fat_files": {}}
+              print("DISK VERIFICATION:", json.dumps(disk, indent=2), flush=True)
+              required = ("/REACTOS/SYSTEM32/NTOSKRNL.EXE", "/REACTOS/SYSTEM32/NTDLL.DLL",
+                          "/FREELDR.SYS", "/FREELDR.INI")
+              verified = (stage == "complete" and guest_rebooted and disk["mbr_signature"] and
+                          any(part.get("filesystem") == "FAT32" for part in disk["partitions"]) and
+                          all(disk["fat_files"].get(name, False) for name in required))
+              result += ("\nSetup stopped: " + setup_stop + "\nLast stage: " + stage +
+                         "\nFirst-stage installation and FAT32 disk verified: " + str(verified))
+              disk_boot = {}
+              if verified:
+                  disk_boot = boot_installed_disk()
+                  result += ("\nInstalled disk kernel booted: " + str(disk_boot.get("kernel_booted", False)) +
+                             "\nDesktop remains unverified; inspect installed-disk screenshots and serial logs")
+              print(result, flush=True)
+              (out / "result.txt").write_text(mode + ": " + result + "\n")
+              if not verified:
+                  raise SystemExit("Installation not yet verified; inspect diagnostic artifacts")
+              if not disk_boot.get("kernel_booted") or disk_boot.get("stopped_in_debugger") or disk_boot.get("diagnostic_error"):
+                  raise SystemExit("First-stage files verified but installed-disk boot not verified")
+          else:
+              (out / "result.txt").write_text(mode + ": " + result + "\n" +
+                  "Live wizard last stage: " + live_stage + "\nDesktop requires visual verification.\n")
+              if mode == "xhci":
+                  usb_lines = [line for line in log.splitlines() if re.search(
+                      r"(?i)usbhub3|usbxhci|ucx01000|USBPDO|port .*reset timed out|port .*enumeration failed", line)]
+                  (out / "usb-events.txt").write_text("\n".join(usb_lines)+"\n")
+                  reset_failure = any(re.search(r"(?i)port .*reset timed out|enumeration failed, message 1073807362|reason 0x40010002", line) for line in usb_lines)
+                  (out / "usb-result.json").write_text(json.dumps({"port_reset_failure_observed": reset_failure,
+                      "usb_log_lines": len(usb_lines), "live_stage": live_stage}, indent=2)+"\n")
+                  if reset_failure:
+                      raise SystemExit("USB port reset failure reproduced; inspect USB events and COM1")
+              if mode in hardware_modes:
+                  events = [line for line in log.splitlines() if re.search(
+                      r"(?i)usbehci|usbport|usbhub|usbuhci|usbohci|ucx01000|usbxhci|pnpres|devaction|storport|uniata|atapi|ahci|mountmgr|port .*reset timed out|port .*enumeration failed", line)]
+                  (out / "hardware-events.txt").write_text("\n".join(events)+"\n")
+                  summary = {"mode": mode, "ehci_driver_seen": any("EHCI_GetRegistryParameters" in line or "/usbehci/" in line for line in events),
+                             "usbport_openpipe_seen": any("USBPORT_OpenPipe" in line for line in events),
+                             "port_reset_failure_observed": any(re.search(r"(?i)port .*reset timed out|enumeration failed, message 1073807362|reason 0x40010002", line) for line in events),
+                             "pata_dma_high_address_assertion": "SgList->Elements[i].Address.HighPart == 0" in log and "pata_io.c" in log,
+                             "ram_mb": 2048 if mode == "ehci-2g" else 4096,
+                             "live_stage": live_stage, "hardware_event_count": len(events),
+                             "guest_exited_before_cleanup": guest_exited}
+                  (out / "hardware-result.json").write_text(json.dumps(summary, indent=2)+"\n")
+                  print("HARDWARE RESULT:", json.dumps(summary), flush=True)
+                  if mode in ("ehci", "q35-ehci", "ehci-2g") and not summary["ehci_driver_seen"]:
+                      raise SystemExit("EHCI guest driver activity not observed; test coverage unverified")
+                  if summary["pata_dma_high_address_assertion"]:
+                      raise SystemExit("PATA DMA address exceeds 32-bit hardware capability")
+                  if guest_exited:
+                      raise SystemExit("QEMU exited unexpectedly; inspect serial and QEMU logs")
+                  if summary["port_reset_failure_observed"]:
+                      raise SystemExit("USB port reset failure reproduced; inspect hardware events")
+              if live_stage != "shell" or "Guest stopped" in result or live_failure:
+                  raise SystemExit("Live wizard did not reach shell launch or guest stopped; inspect artifacts")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Experimental-PIO-${{ matrix.mode }}-diagnostics
           path: diagnostics/
           if-no-files-found: warn
           retention-days: 30
