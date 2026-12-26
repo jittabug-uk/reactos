@@ -15,7 +15,7 @@ permissions:
 jobs:
   diagnose:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -143,7 +143,7 @@ jobs:
               if stage == "install-directory" and has("Setup installs ReactOS files onto the selected partition", "directory where you want ReactOS to be installed"):
                   return "ret", "success"
               if stage == "success" and has("The basic components of ReactOS have been installed successfully"):
-                  return None, "complete"
+                  return "ret", "complete"
               return None
 
           def inspect_test_disk():
@@ -178,7 +178,7 @@ jobs:
                               for file_name in ("/REACTOS/SYSTEM32/NTOSKRNL.EXE",
                                                 "/REACTOS/SYSTEM32/NTDLL.DLL",
                                                 "/FREELDR.SYS", "/FREELDR.INI"):
-                                  check = subprocess.run(["mdir", "-i", str(raw)+"@@"+str(start_lba*512),
+                                  check = subprocess.run(["mdir", "-a", "-i", str(raw)+"@@"+str(start_lba*512),
                                                           "::"+file_name], capture_output=True,
                                                          text=True, timeout=20)
                                   summary["fat_files"][file_name] = check.returncode == 0
@@ -189,7 +189,89 @@ jobs:
                   (out / "disk-verification.json").write_text(json.dumps(summary, indent=2)+"\n")
               return summary
 
+          def boot_installed_disk():
+              # Fresh VM with the installed disk only: no CD fallback.
+              # The debug build installs a COM1 debug entry by default.
+              boot_serial = out / "installed-com1.log"
+              boot_monitor = str(out / "installed-qmp.sock")
+              status = {"kernel_booted": False, "desktop_verified": False,
+                        "stopped_in_debugger": False, "session_zero_ready": False}
+              with (out / "installed-qemu.log").open("wb") as log:
+                  vm = subprocess.Popen([
+                      "qemu-system-x86_64", "-machine", "pc,accel=tcg", "-cpu", "qemu64",
+                      "-smp", "2", "-m", "2048", "-boot", "order=c",
+                      "-drive", "file=test-disk.qcow2,format=qcow2,if=ide,index=0",
+                      "-display", "none", "-monitor", "none", "-serial", "file:"+str(boot_serial),
+                      "-qmp", "unix:"+boot_monitor+",server=on,wait=off",
+                      "-no-reboot", "-no-shutdown", "-gdb", "tcp:127.0.0.1:1234"
+                  ], stdout=log, stderr=subprocess.STDOUT)
+                  try:
+                      for _ in range(100):
+                          if os.path.exists(boot_monitor):
+                              break
+                          if vm.poll() is not None:
+                              raise RuntimeError("Installed-disk QEMU exited before QMP startup")
+                          time.sleep(0.1)
+                      with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                          sock.settimeout(10)
+                          sock.connect(boot_monitor)
+                          stream = sock.makefile("rb")
+                          json.loads(stream.readline())
+                          def command(name, arguments=None):
+                              payload = {"execute": name}
+                              if arguments is not None:
+                                  payload["arguments"] = arguments
+                              sock.sendall((json.dumps(payload)+"\n").encode())
+                              while True:
+                                  line = stream.readline()
+                                  if not line:
+                                      raise RuntimeError("Installed-disk QMP disconnected")
+                                  reply = json.loads(line)
+                                  if "error" in reply:
+                                      raise RuntimeError(str(reply["error"]))
+                                  if "return" in reply:
+                                      return reply["return"]
+                          command("qmp_capabilities")
+                          start = time.monotonic()
+                          next_shot = 5
+                          while time.monotonic()-start < 160 and vm.poll() is None:
+                              elapsed = time.monotonic()-start
+                              data = boot_serial.read_text(errors="replace") if boot_serial.exists() else ""
+                              status["kernel_booted"] = ("BOOT DRIVERS LOADED" in data and "ReactOS" in data)
+                              status["session_zero_ready"] = "Session 0 is ready" in data
+                              status["stopped_in_debugger"] = any(x in data for x in
+                                  ("kdb:>", "Terminating critical process", "Fatal System Error"))
+                              if elapsed >= next_shot or status["stopped_in_debugger"]:
+                                  command("screendump", {"filename": str(out / ("installed-screen-%03d.ppm" % int(elapsed)))})
+                                  next_shot += 15
+                              if status["stopped_in_debugger"]:
+                                  with (out / "installed-gdb.txt").open("w") as dbg:
+                                      subprocess.run(["gdb", "-nx", "-batch",
+                                          "-ex", "set architecture i386:x86-64",
+                                          "-ex", "target remote 127.0.0.1:1234",
+                                          "-ex", "info threads", "-ex", "thread apply all info registers",
+                                          "-ex", "x/24i $pc", "-ex", "x/64gx $rsp",
+                                          "-ex", "detach"], stdout=dbg, stderr=subprocess.STDOUT, timeout=45)
+                                  break
+                              time.sleep(1)
+                  except Exception as exc:
+                      status["diagnostic_error"] = repr(exc)
+                  finally:
+                      vm.terminate()
+                      try:
+                          vm.wait(timeout=10)
+                      except subprocess.TimeoutExpired:
+                          vm.kill()
+                          vm.wait()
+                      pathlib.Path(boot_monitor).unlink(missing_ok=True)
+              data = boot_serial.read_text(errors="replace") if boot_serial.exists() else ""
+              print("INSTALLED DISK COM1:\n" + data, flush=True)
+              (out / "installed-boot.json").write_text(json.dumps(status, indent=2)+"\n")
+              print("INSTALLED DISK BOOT:", json.dumps(status), flush=True)
+              return status
+
           stage = stages[0]
+          guest_rebooted = False
           previous_screen = None
           next_input = 0
           stage_changed = 0
@@ -204,7 +286,8 @@ jobs:
                   "-smp", "2", "-m", "2048", "-boot", "order=d", "-cdrom", str(iso),
                   "-display", "none", "-monitor", "none", "-serial", "file:" + str(serial),
                   "-qmp", "unix:" + monitor + ",server=on,wait=off",
-                  "-no-reboot", "-no-shutdown", "-gdb", "tcp:127.0.0.1:1234", *args
+                  "-no-reboot", *([] if mode == "setup" else ["-no-shutdown"]),
+                  "-gdb", "tcp:127.0.0.1:1234", *args
               ], stdout=qlog, stderr=subprocess.STDOUT)
               try:
                   for _ in range(100):
@@ -286,7 +369,15 @@ jobs:
                                       stage = following
                                       next_input = elapsed + 2.0
                                       if stage == "complete":
-                                          setup_stop = "first-stage success screen reached"
+                                          # Success precedes FlushPage and NtShutdownSystem.
+                                          # Enter requests reboot; -no-reboot lets QEMU exit
+                                          # naturally after guest shutdown instead of killing it.
+                                          setup_stop = "success screen reached; waiting for guest reboot"
+                                          try:
+                                              guest_rebooted = p.wait(timeout=90) == 0
+                                              setup_stop = "guest rebooted after first-stage setup" if guest_rebooted else "QEMU exited with a nonzero status"
+                                          except subprocess.TimeoutExpired:
+                                              setup_stop = "success screen reached, but guest did not reboot within 90 seconds"
                                           break
                               # Wait longer while formatting/copying; never
                               # blindly retry the same keys on an unknown screen.
@@ -325,15 +416,22 @@ jobs:
               print("DISK VERIFICATION:", json.dumps(disk, indent=2), flush=True)
               required = ("/REACTOS/SYSTEM32/NTOSKRNL.EXE", "/REACTOS/SYSTEM32/NTDLL.DLL",
                           "/FREELDR.SYS", "/FREELDR.INI")
-              verified = (stage == "complete" and disk["mbr_signature"] and
+              verified = (stage == "complete" and guest_rebooted and disk["mbr_signature"] and
                           any(part.get("filesystem") == "FAT32" for part in disk["partitions"]) and
                           all(disk["fat_files"].get(name, False) for name in required))
               result += ("\nSetup stopped: " + setup_stop + "\nLast stage: " + stage +
                          "\nFirst-stage installation and FAT32 disk verified: " + str(verified))
+              disk_boot = {}
+              if verified:
+                  disk_boot = boot_installed_disk()
+                  result += ("\nInstalled disk kernel booted: " + str(disk_boot.get("kernel_booted", False)) +
+                             "\nDesktop remains unverified; inspect installed-disk screenshots and serial logs")
               print(result, flush=True)
               (out / "result.txt").write_text(mode + ": " + result + "\n")
               if not verified:
                   raise SystemExit("Installation not yet verified; inspect diagnostic artifacts")
+              if not disk_boot.get("kernel_booted") or disk_boot.get("stopped_in_debugger") or disk_boot.get("diagnostic_error"):
+                  raise SystemExit("First-stage files verified but installed-disk boot not verified")
           else:
               (out / "result.txt").write_text(mode + ": " + result + "\n")
           PY
