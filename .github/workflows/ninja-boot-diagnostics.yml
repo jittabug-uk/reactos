@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: ${{ fromJSON(github.event_name == 'push' && '["live"]' || '["live","setup"]') }}
+        mode: ${{ fromJSON(github.event_name == 'push' && '["live","xhci"]' || '["live","setup","xhci"]') }}
     env:
       BOOT_MODE: ${{ matrix.mode }}
     steps:
@@ -334,6 +334,14 @@ jobs:
                       raise RuntimeError("Root freeldr.ini missing")
               subprocess.run(["qemu-img", "create", "-f", "qcow2", "test-disk.qcow2", "8G"], check=True)
               args += ["-drive", "file=test-disk.qcow2,format=qcow2,if=ide,index=0"]
+          elif mode == "xhci":
+              # Keep the ISO as the BIOS boot device and attach an independent,
+              # disposable USB mass-storage device to xHCI root port 4.
+              subprocess.run(["qemu-img", "create", "-f", "raw", "usb-test.img", "64M"], check=True)
+              args += ["-device", "qemu-xhci,id=xhci,p2=4,p3=4",
+                       "-drive", "if=none,id=usbtest,file=usb-test.img,format=raw",
+                       "-device", "usb-storage,bus=xhci.0,port=4,drive=usbtest",
+                       "-device", "usb-kbd,bus=xhci.0,port=3"]
 
           # ReactOS text setup uses 80x50 VGA cells (drivers/setup/blue).
           # Read physical VGA text memory through QMP; never send keys to an
@@ -598,7 +606,7 @@ jobs:
                                       "-ex", "x/24i $pc", "-ex", "x/64gx $rsp",
                                       "-ex", "detach"], stdout=dbg, stderr=subprocess.STDOUT, timeout=45)
                               break
-                          if mode == "live" and elapsed >= live_ocr_at:
+                          if mode in ("live", "xhci") and elapsed >= live_ocr_at:
                               # Match exact userinit English dialog text before sending input.
                               # Next and Live CD are explicitly defined as default buttons
                               # with Alt+N and Alt+L accelerators in userinit/lang/en-US.rc.
@@ -622,8 +630,20 @@ jobs:
                                       ("reactos livecd", "english united states", "keyboard layout", "click next to continue")):
                                       key, following = "n", "choice"
                                   elif live_stage == "choice" and all(s in words for s in
-                                      ("reactos livecd", "install reactos")) and ("run reactos live cd" in words or "run reactos livecd" in words):
-                                      key, following = "l", "shell"
+                                      ("reactos livecd", "install reactos", "previous", "cancel")):
+                                      # Whole-screen sparse OCR misses the default button border.
+                                      # On the observed 800x600 centered dialog, crop its two
+                                      # mode buttons and use block OCR; require BOTH labels.
+                                      with Image.open(image_path) as frame:
+                                          if frame.size == (800, 600):
+                                              crop = frame.crop((260, 320, 540, 420))
+                                              crop.resize((crop.width*4, crop.height*4)).save(out / "live-choice-ocr.png")
+                                              buttons = subprocess.run(["tesseract", str(out / "live-choice-ocr.png"), "stdout", "--psm", "6"],
+                                                                       capture_output=True, text=True, timeout=20, check=True).stdout
+                                              (out / "live-choice-ocr.txt").write_text(buttons)
+                                              labels = " ".join(re.findall(r"[a-z0-9]+", buttons.lower()))
+                                              if all(s in labels for s in ("run reactos live cd", "install reactos")):
+                                                  key, following = "l", "shell"
                               if key is not None:
                                   # Preserve the evidence of the recognized screen; don't repeat keys.
                                   qmp("screendump", {"filename": str(out / ("live-action-%s.ppm" % live_stage))})
@@ -730,6 +750,15 @@ jobs:
           else:
               (out / "result.txt").write_text(mode + ": " + result + "\n" +
                   "Live wizard last stage: " + live_stage + "\nDesktop requires visual verification.\n")
+              if mode == "xhci":
+                  usb_lines = [line for line in log.splitlines() if re.search(
+                      r"(?i)usbhub3|usbxhci|ucx01000|USBPDO|port .*reset timed out|port .*enumeration failed", line)]
+                  (out / "usb-events.txt").write_text("\n".join(usb_lines)+"\n")
+                  reset_failure = any(re.search(r"(?i)port .*reset timed out|enumeration failed, message 1073807362|reason 0x40010002", line) for line in usb_lines)
+                  (out / "usb-result.json").write_text(json.dumps({"port_reset_failure_observed": reset_failure,
+                      "usb_log_lines": len(usb_lines), "live_stage": live_stage}, indent=2)+"\n")
+                  if reset_failure:
+                      raise SystemExit("USB port reset failure reproduced; inspect USB events and COM1")
               if live_stage != "shell" or "Guest stopped" in result or live_failure:
                   raise SystemExit("Live wizard did not reach shell launch or guest stopped; inspect artifacts")
           PY
