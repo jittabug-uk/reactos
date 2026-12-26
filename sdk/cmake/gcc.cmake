@@ -437,6 +437,16 @@ function(add_delay_importlibs _module)
         target_link_libraries(${_module} lib${_basename}_delayed)
     endforeach()
     target_link_libraries(${_module} delayimp)
+
+    # GNU AMD64 delay import libraries need a writable delay IAT; do not
+    # change the protection of the regular import address table.
+    if(ARCH STREQUAL "amd64" AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
+        get_property(_delay_iat_script TARGET ${_module} PROPERTY REACTOS_DELAY_IAT_SCRIPT)
+        if(NOT _delay_iat_script)
+            add_linker_script(${_module} ${REACTOS_SOURCE_DIR}/sdk/cmake/delay-iat.lds)
+            set_property(TARGET ${_module} PROPERTY REACTOS_DELAY_IAT_SCRIPT TRUE)
+        endif()
+    endif()
 endfunction()
 
 if(NOT ARCH STREQUAL "i386")
