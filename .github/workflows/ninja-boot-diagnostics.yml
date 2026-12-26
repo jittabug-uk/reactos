@@ -5,7 +5,7 @@ on:
       iso_run_id:
         description: CustomOS AMD64 Build run containing the ISO
         required: true
-        default: '51917035933'
+        default: '51936138585'
   push:
     branches: [master]
     paths: ['.github/workflows/ninja-boot-diagnostics.yml']
@@ -15,21 +15,21 @@ permissions:
 jobs:
   diagnose:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        mode: [live, setup]
+        mode: ${{ fromJSON(github.event_name == 'push' && '["setup"]' || '["live","setup"]') }}
     env:
       BOOT_MODE: ${{ matrix.mode }}
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: CustomOS-x64-v0.1
-          run-id: ${{ inputs.iso_run_id || '51917035933' }}
+          run-id: ${{ inputs.iso_run_id || '51936138585' }}
           github-token: ${{ github.token }}
           path: release
-      - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 qemu-utils gdb
+      - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 qemu-utils gdb mtools
       - name: Test existing ISO and capture display and serial output
         run: |
           mkdir -p diagnostics
@@ -79,6 +79,122 @@ jobs:
               subprocess.run(["qemu-img", "create", "-f", "qcow2", "test-disk.qcow2", "8G"], check=True)
               args += ["-drive", "file=test-disk.qcow2,format=qcow2,if=ide,index=0"]
 
+          # ReactOS text setup uses 80x50 VGA cells (drivers/setup/blue).
+          # Read physical VGA text memory through QMP; never send keys to an
+          # unknown page. Only the fresh, disposable qcow2 disk is writable.
+          stages = ["language", "welcome", "intro", "devices", "blank-disk",
+                    "partition-size", "new-partition", "filesystem", "format-confirm",
+                    "install-directory", "bootloader", "success"]
+
+          def decode_vga(data):
+              if len(data) != 80 * 50 * 2:
+                  raise ValueError("Unexpected VGA buffer size")
+              lines, selected = [], []
+              for row in range(50):
+                  cells = data[row*160:(row+1)*160]
+                  line = cells[::2].decode("cp437").replace("\x00", " ")
+                  lines.append(line.rstrip())
+                  if sum((attr & 0x70) == 0x70 and ch not in (0, 32)
+                         for ch, attr in zip(cells[::2], cells[1::2])) >= 3:
+                      selected.append((row, line.rstrip()))
+              return lines, selected
+
+          def next_action(stage, lines, selected):
+              screen = "\n".join(lines).lower()
+              highlighted = "\n".join(line for _, line in selected).lower()
+              def has(*parts):
+                  return all(part.lower() in screen for part in parts)
+              # A popup may be drawn on top of an old page. Fail closed on
+              # prompt/error text rather than dismissing it as an installer step.
+              if has("press any key") or has("setup failed") or has("setup cannot") or has("setup was unable"):
+                  return None
+              if stage == "language" and has("Language Selection", "Then press ENTER") and "english (united states)" in highlighted:
+                  return "ret", "welcome"
+              if stage == "welcome" and has("Welcome to ReactOS Setup", "Press ENTER to install or upgrade"):
+                  return "ret", "intro"
+              if stage == "intro" and has("ReactOS Version Status", "Press ENTER to continue"):
+                  return "ret", "devices"
+              if stage == "devices" and has("The list below shows the current device settings", "Accept these device settings") and "accept these device settings" in highlighted:
+                  return "ret", "blank-disk"
+              if stage == "blank-disk" and has("The list below shows existing partitions", "C = Create Primary") and "unpartitioned space" in highlighted:
+                  return "c", "partition-size"
+              if stage == "partition-size" and has("You have chosen to create a primary partition", "size of the new partition in megabytes", "ENTER = Create Partition"):
+                  return "ret", "new-partition"
+              if stage == "new-partition" and has("The list below shows existing partitions", "New (Unformatted)"):
+                  if "new (unformatted)" in highlighted:
+                      return "ret", "filesystem"
+                  new_rows = [i for i, line in enumerate(lines) if "new (unformatted)" in line.lower()]
+                  free_rows = [i for i, line in selected if "unpartitioned space" in line.lower()]
+                  if len(new_rows) == len(free_rows) == 1 and new_rows[0] != free_rows[0]:
+                      return ("up" if new_rows[0] < free_rows[0] else "down"), stage
+              if stage == "filesystem" and has("Select a file system from the list below", "Press ENTER to format the partition"):
+                  # Setup selects FAT by default. Never choose "keep" or a
+                  # different filesystem silently; save the offered list.
+                  if any("format partition as fat file system" in line.lower() or
+                         "format partition as fat32 file system" in line.lower()
+                         for _, line in selected):
+                      return "ret", "format-confirm"
+              if stage == "format-confirm" and has("Format partition", "Setup will now format the partition. Press ENTER to continue"):
+                  return "ret", "install-directory"
+              if stage == "install-directory" and has("Setup installs ReactOS files onto the selected partition", "directory where you want ReactOS to be installed"):
+                  return "ret", "bootloader"
+              if stage == "bootloader" and has("Please select where Setup should install the bootloader") and "install bootloader on the harddisk (mbr and vbr)" in highlighted:
+                  return "ret", "success"
+              if stage == "success" and has("The basic components of ReactOS have been installed successfully"):
+                  return None, "complete"
+              return None
+
+          def inspect_test_disk():
+              # The guest is stopped before reading. Convert only the isolated
+              # scratch disk to a sparse raw file; never upload the disk itself.
+              raw = pathlib.Path("test-disk.raw")
+              summary = {"mbr_signature": False, "partitions": [], "fat_files": {}}
+              try:
+                  subprocess.run(["qemu-img", "convert", "-O", "raw", "-S", "4096",
+                                  "test-disk.qcow2", str(raw)], check=True, timeout=120)
+                  with raw.open("rb") as f:
+                      mbr = f.read(512)
+                      summary["mbr_signature"] = mbr[510:512] == b"\x55\xaa"
+                      for i in range(4):
+                          entry = mbr[446+16*i:462+16*i]
+                          kind, start_lba, sectors = entry[4], *struct.unpack_from("<II", entry, 8)
+                          if not kind or not sectors:
+                              continue
+                          part = {"index": i+1, "type": hex(kind), "start_lba": start_lba,
+                                  "sectors": sectors, "bootable": entry[0] == 0x80}
+                          summary["partitions"].append(part)
+                          if not summary["mbr_signature"] or start_lba == 0 or (start_lba+sectors)*512 > raw.stat().st_size:
+                              part["invalid_bounds"] = True
+                              continue
+                          f.seek(start_lba*512)
+                          boot = f.read(512)
+                          bps = struct.unpack_from("<H", boot, 11)[0]
+                          fat32 = boot[510:512] == b"\x55\xaa" and boot[82:90] == b"FAT32   " and bps in (512, 1024, 2048, 4096)
+                          fat16 = boot[510:512] == b"\x55\xaa" and boot[54:62] in (b"FAT16   ", b"FAT12   ") and bps in (512, 1024, 2048, 4096)
+                          part["filesystem"] = "FAT32" if fat32 else "FAT12/16" if fat16 else "unverified"
+                          if fat32 or fat16:
+                              for file_name in ("/REACTOS/SYSTEM32/NTOSKRNL.EXE",
+                                                "/REACTOS/SYSTEM32/NTDLL.DLL",
+                                                "/FREELDR.SYS", "/FREELDR.INI"):
+                                  check = subprocess.run(["mdir", "-i", str(raw)+"@@"+str(start_lba*512),
+                                                          "::"+file_name], capture_output=True,
+                                                         text=True, timeout=20)
+                                  summary["fat_files"][file_name] = check.returncode == 0
+                                  with (out / "fat-directory-checks.txt").open("a") as report:
+                                      report.write(file_name + "\n" + check.stdout + check.stderr + "\n")
+              finally:
+                  raw.unlink(missing_ok=True)
+                  (out / "disk-verification.json").write_text(json.dumps(summary, indent=2)+"\n")
+              return summary
+
+          stage = stages[0]
+          previous_screen = None
+          next_input = 0
+          stage_changed = 0
+          selection_moves = 0
+          setup_stop = "timeout"
+          action_count = 0
+
           monitor = str(out / "qmp.sock")
           with (out / "qemu.log").open("wb") as qlog:
               p = subprocess.Popen([
@@ -117,7 +233,8 @@ jobs:
                       qmp("qmp_capabilities")
                       start = time.monotonic()
                       next_shot = 15
-                      while time.monotonic()-start < 150 and p.poll() is None:
+                      limit = 650 if mode == "setup" else 150
+                      while time.monotonic()-start < limit and p.poll() is None:
                           elapsed = time.monotonic()-start
                           log = serial.read_text(errors="replace") if serial.exists() else ""
                           stopped = "kdb:>" in log or "Terminating critical process" in log or "Fatal System Error" in log
@@ -126,6 +243,8 @@ jobs:
                               qmp("screendump", {"filename": str(name)})
                               next_shot += 30
                           if stopped:
+                              if mode == "setup":
+                                  setup_stop = "guest stopped in debugger or critical-process failure"
                               with (out / "gdb.txt").open("w") as dbg:
                                   subprocess.run(["gdb", "-nx", "-batch",
                                       "-ex", "set architecture i386:x86-64",
@@ -134,7 +253,53 @@ jobs:
                                       "-ex", "x/24i $pc", "-ex", "x/64gx $rsp",
                                       "-ex", "detach"], stdout=dbg, stderr=subprocess.STDOUT, timeout=45)
                               break
+                          if mode == "setup":
+                              text_dump = out / "vga-current.bin"
+                              qmp("pmemsave", {"val": 0xb8000, "size": 80*50*2,
+                                              "filename": str(text_dump)})
+                              lines, selected = decode_vga(text_dump.read_bytes())
+                              screen = "\n".join(lines)
+                              if screen != previous_screen:
+                                  (out / ("text-%04d.txt" % int(elapsed))).write_text(screen+"\n")
+                                  previous_screen = screen
+                              if elapsed >= next_input:
+                                  action = next_action(stage, lines, selected)
+                                  if action:
+                                      key, following = action
+                                      if following == stage:
+                                          selection_moves += 1
+                                          if selection_moves > 2:
+                                              setup_stop = "partition selection did not advance"
+                                              break
+                                      name = "action-%02d-%s" % (action_count, stage)
+                                      (out / (name + ".txt")).write_text(screen+"\n")
+                                      qmp("screendump", {"filename": str(out / (name + ".ppm"))})
+                                      print("SETUP ACTION:", stage, key, "->", following, flush=True)
+                                      action_count += 1
+                                      if key is not None:
+                                          qmp("send-key", {"keys": [{"type": "qcode", "data": key}],
+                                                           "hold-time": 100})
+                                      if following != stage:
+                                          stage_changed = elapsed
+                                      stage = following
+                                      next_input = elapsed + 2.0
+                                      if stage == "complete":
+                                          setup_stop = "first-stage success screen reached"
+                                          break
+                              # Wait longer while formatting/copying; never
+                              # blindly retry the same keys on an unknown screen.
+                              allowance = 300 if stage in ("install-directory", "bootloader", "success") else 100
+                              if elapsed - stage_changed > allowance:
+                                  setup_stop = "no recognized progress at " + stage
+                                  break
                           time.sleep(1)
+                      if p.poll() is not None and stage != "complete":
+                          setup_stop = "QEMU exited before completion"
+              except Exception as exc:
+                  if mode != "setup":
+                      raise
+                  setup_stop = "diagnostic error: " + repr(exc)
+                  print(setup_stop, flush=True)
               finally:
                   p.terminate()
                   try:
@@ -149,7 +314,26 @@ jobs:
                     any(x in log for x in ("kdb:>", "Terminating critical process", "Fatal System Error"))
                     else "No captured debugger stop; inspect screenshots for boot progress")
           print(mode + ": " + result)
-          (out / "result.txt").write_text(mode + ": " + result + "\n")
+          if mode == "setup":
+              try:
+                  disk = inspect_test_disk()
+              except Exception as exc:
+                  print("Disk inspection could not finish:", repr(exc), flush=True)
+                  disk = {"mbr_signature": False, "partitions": [], "fat_files": {}}
+              print("DISK VERIFICATION:", json.dumps(disk, indent=2), flush=True)
+              required = ("/REACTOS/SYSTEM32/NTOSKRNL.EXE", "/REACTOS/SYSTEM32/NTDLL.DLL",
+                          "/FREELDR.SYS", "/FREELDR.INI")
+              verified = (stage == "complete" and disk["mbr_signature"] and
+                          any(part.get("filesystem") == "FAT32" for part in disk["partitions"]) and
+                          all(disk["fat_files"].get(name, False) for name in required))
+              result += ("\nSetup stopped: " + setup_stop + "\nLast stage: " + stage +
+                         "\nFirst-stage installation and FAT32 disk verified: " + str(verified))
+              print(result, flush=True)
+              (out / "result.txt").write_text(mode + ": " + result + "\n")
+              if not verified:
+                  raise SystemExit("Installation not yet verified; inspect diagnostic artifacts")
+          else:
+              (out / "result.txt").write_text(mode + ": " + result + "\n")
           PY
       - uses: actions/upload-artifact@v4
         if: always()
