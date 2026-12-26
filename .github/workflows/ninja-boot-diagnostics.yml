@@ -30,7 +30,7 @@ jobs:
           github-token: ${{ github.token }}
           path: release
       - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 qemu-utils gdb mtools binutils
-      - name: Trace the exact AMD64 desktop-switch failure with GDB
+      - name: Capture actual Winlogon exit and exceptions with GDB
         if: env.BOOT_MODE == 'trace'
         run: |
           python3 - <<'PY'
@@ -39,10 +39,9 @@ jobs:
           out = pathlib.Path("diagnostics").resolve()
           out.mkdir(exist_ok=True)
           iso = pathlib.Path("release/CustomOS-x64-v0.1.iso")
-          binary = pathlib.Path("win32k.sys").resolve()
+          kernel = pathlib.Path("ntoskrnl.exe").resolve()
           
-          # Read the exact PE and DWARF symbols from the published build 18 ISO.
-          with iso.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+          def iso_files(mm):
               for sector in range(16, 64):
                   descriptor = mm[sector*2048:(sector+1)*2048]
                   if descriptor[:6] == b"\x01CD001":
@@ -50,8 +49,7 @@ jobs:
                       break
               else:
                   raise RuntimeError("ISO primary volume descriptor missing")
-              record = root
-              for part in ("reactos", "system32", "win32k.sys"):
+              def entries(record):
                   extent, size = struct.unpack_from("<I", record, 2)[0], struct.unpack_from("<I", record, 10)[0]
                   i, end = extent*2048, extent*2048+size
                   while i < end:
@@ -61,129 +59,188 @@ jobs:
                           continue
                       entry = mm[i:i+length]
                       name = entry[33:33+entry[32]].split(b";")[0].decode("ascii", "replace").lower()
-                      if name == part:
-                          record = entry
-                          break
+                      yield name, entry
                       i += length
-                  else:
-                      raise RuntimeError("Missing ISO component: "+part)
-              extent, size = struct.unpack_from("<I", record, 2)[0], struct.unpack_from("<I", record, 10)[0]
-              binary.write_bytes(mm[extent*2048:extent*2048+size])
+              record = root
+              for part in ("reactos", "system32"):
+                  record = next(e for n,e in entries(record) if n==part)
+              return {n:(struct.unpack_from("<I", e, 2)[0]*2048, struct.unpack_from("<I", e, 10)[0])
+                      for n,e in entries(record) if not e[25]&2}
           
-          # Break before the ERROR_BUSY path dereferences the requested desktop.
-          asm = subprocess.run(["objdump", "-d", "-l", "--disassemble=IntSetThreadDesktop", str(binary)],
-                               check=True, capture_output=True, text=True).stdout
-          (out / "desktop-switch-disassembly.txt").write_text(asm)
-          headers = subprocess.run(["objdump", "-p", str(binary)], check=True, capture_output=True, text=True).stdout
-          preferred = int(re.search(r"(?m)^ImageBase\s+([0-9a-fA-F]+)", headers)[1], 16)
-          rows = asm.splitlines()
-          candidates = []
-          for i, line in enumerate(rows):
-              if line.endswith("/desktop.c:3438"):
-                  for nxt in rows[i+1:i+5]:
-                      match = re.match(r"\s*([0-9a-f]+):\s*((?:[0-9a-f]{2}\s+)+)", nxt)
-                      if match:
-                          candidates.append((int(match[1], 16), bytes.fromhex(match[2]).hex()))
-                          break
-          if len(candidates) != 1:
-              raise RuntimeError("Cannot uniquely locate desktop.c:3438 in the exact ISO")
-          va, opcodes = candidates[0]
-          # Build 18 live boot (run 51936138585) reported this module load base.
-          # Validate it against this boot's COM1 log before accepting any trace.
-          base = 0xFFFFF88073A26000
-          address = base + va - preferred
-          # The fallback register is accepted only if the exact disassembly confirms
-          # that RBX holds pti at the WindowListHead comparison jumping to this block.
-          if not re.search(r"lea\s+0x[0-9a-f]+\(%rbx\),%rax[^\n]*\n[^\n]*cmp\s+%rax,0x[0-9a-f]+\(%rbx\)[^\n]*\n[^\n]*jne\s+"+format(va,"x")+r"\s+<IntSetThreadDesktop", asm):
-              raise RuntimeError("Unexpected failure-branch register allocation; inspect exact disassembly")
-          print("Tracing IntSetThreadDesktop failure at", hex(address), "RVA", hex(va-preferred), flush=True)
-          (out / "breakpoint.json").write_text(json.dumps({"preferred": hex(preferred), "base": hex(base),
-              "address": hex(address), "expected_bytes": opcodes}, indent=2))
+          def extract(mm, files, name, path):
+              offset, size = files[name]
+              path.write_bytes(mm[offset:offset+size])
           
-          # The debugger breakpoint is hardware-emulated by QEMU, not a patch to the guest.
-          commands = [
-              "set confirm off",
-              "set pagination off",
-              "set architecture i386:x86-64",
-              "target remote 127.0.0.1:1234",
-              "python",
-              "try:",
-              "    gdb.execute('add-symbol-file "+str(binary)+" -o "+hex(base-preferred)+"')",
-              "except Exception as exc:",
-              "    print('Symbol load failed:', str(exc), flush=True)",
-              "end",
-              "hbreak *"+hex(address),
-              "continue",
-              "python",
-              "import gdb",
-              "def show(command):",
-              "    try:",
-              "        print('>>> '+command, flush=True)",
-              "        gdb.execute(command)",
-              "    except Exception as exc:",
-              "        print('Unavailable: '+str(exc), flush=True)",
-              "pc = int(gdb.parse_and_eval('$pc'))",
-              "actual = bytes(gdb.selected_inferior().read_memory(pc, "+str(len(bytes.fromhex(opcodes)))+")).hex()",
-              "print('BREAKPOINT PC', hex(pc), 'BYTES', actual, flush=True)",
-              "if pc == "+str(address)+" and actual == '"+opcodes+"':",
-              "    print('VERIFIED DESKTOP FAILURE BREAKPOINT', flush=True)",
-              "    for cmd in ['info registers', 'x/20i $pc', 'bt 32', 'info args', 'info locals',",
-              "                'p/x pti', 'p/x pdesk', 'p/x hDesktop', 'ptype /o THREADINFO', 'ptype /o WND']:",
-              "        show(cmd)",
-              "    try:",
-              "        try:",
-              "            pti = gdb.parse_and_eval('pti')",
-              "            if pti.is_optimized_out:",
-              "                raise RuntimeError('pti optimized out')",
-              "        except Exception:",
-              "            pti = gdb.Value(int(gdb.parse_and_eval('$rbx'))).cast(gdb.lookup_type('THREADINFO').pointer())",
-              "        t = pti.dereference()",
-              "        print('THREAD', pti, 'CURRENT DESKTOP', t['rpdesk'], 'WINDOW COUNT', t['cWindows'], flush=True)",
-              "        head = t['WindowListHead'].address",
-              "        entry = t['WindowListHead']['Flink']",
-              "        wndtype = gdb.lookup_type('WND')",
-              "        offset = next(field.bitpos // 8 for field in wndtype.fields() if field.name == 'ThreadListEntry')",
-              "        for i in range(12):",
-              "            if int(entry) == int(head):",
-              "                break",
-              "            if int(entry) == 0:",
-              "                print('NULL list entry', flush=True)",
-              "                break",
-              "            wnd = gdb.Value(int(entry)-offset).cast(wndtype.pointer()).dereference()",
-              "            print('WINDOW', i, hex(int(wnd.address)), 'OWNER', wnd['head']['pti'],",
-              "                  'FNID', wnd['fnid'], 'CLASS', wnd['pcls'].dereference()['atomClassName'], flush=True)",
-              "            print('WINDOW NAME', wnd['strName'], flush=True)",
-              "            entry = wnd['ThreadListEntry']['Flink']",
-              "    except Exception as exc:",
-              "        print('Typed window list unavailable:', str(exc), flush=True)",
-              "        show('x/32gx $rbx')",
-              "    show('p/x gptiDesktopThread')",
-              "else:",
-              "    print('Breakpoint address or instruction mismatch; do not trust the trace', flush=True)",
-              "end",
-              "delete breakpoints",
-              "detach",
-          ]
-          script = pathlib.Path("desktop-trace.gdb")
-          script.write_text("\n".join(commands)+"\n")
-          serial = out / "com1.log"
-          with (out / "qemu.log").open("wb") as qlog:
-              p = subprocess.Popen(["qemu-system-x86_64", "-machine", "pc,accel=tcg", "-cpu", "qemu64",
-                  "-smp", "2", "-m", "2048", "-boot", "order=d", "-cdrom", str(iso),
-                  "-display", "none", "-monitor", "none", "-serial", "file:"+str(serial),
-                  "-no-reboot", "-no-shutdown", "-S", "-gdb", "tcp:127.0.0.1:1234"],
-                  stdout=qlog, stderr=subprocess.STDOUT)
+          with iso.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+              files = iso_files(mm)
+              extract(mm, files, "ntoskrnl.exe", kernel)
+          
+          def objdump(*args):
+              return subprocess.run(["objdump", *args, str(kernel)], check=True, capture_output=True, text=True).stdout
+          def preferred(path):
+              info = subprocess.run(["objdump","-p",str(path)], check=True,capture_output=True,text=True).stdout
+              return int(re.search(r"(?m)^ImageBase\s+([0-9a-fA-F]+)", info)[1],16)
+          
+          pref = preferred(kernel)
+          nm = subprocess.run(["nm","-n",str(kernel)],check=True,capture_output=True,text=True).stdout
+          symbols = {m[2]:int(m[1],16) for m in re.finditer(r"(?m)^([0-9a-fA-F]+)\s+\w\s+(\S+)$",nm)}
+          # Cross-check the runtime base against the PCR and syscall return address from run 7.
+          pcr = 0xFFFFF800005B3520
+          base = pcr - (symbols["KiInitialPcr"]-pref)
+          if base+symbols["KiSystemServiceExit"]-pref != 0xFFFFF80000333691:
+              raise RuntimeError("Kernel base disagrees with the captured syscall return address")
+          
+          def line_address(fn, lineno, pattern):
+              asm = objdump("-d","-l","--disassemble="+fn)
+              (out/(fn+".txt")).write_text(asm)
+              m = re.search(r"/ntoskrnl/ps/kill.c:"+str(lineno)+r"\n\s*([0-9a-f]+):\s*((?:[0-9a-f]{2}\s+)+)[^\n]*"+pattern,asm)
+              if not m:
+                  raise RuntimeError("Expected exact critical-process branch not found: "+fn)
+              # ExitStatus is preserved in EDI in both exact disassemblies.
+              if not re.search(r"mov\s+%edx,%edi",asm):
+                  raise RuntimeError("ExitStatus register allocation changed")
+              return base+int(m[1],16)-pref, bytes.fromhex(m[2]).hex()
+          
+          # Derive the entry registers and validate the offsets before reading guest memory.
+          ntaddr, ntbytes = line_address("NtTerminateProcess",1234,r"lea\s+0x260\(%rdx\),%r8")
+          psaddr, psbytes = line_address("PspTerminateProcess",93,r"lea\s+0x260\(%rsi\),%r8")
+          ntasm = (out/"NtTerminateProcess.txt").read_text()
+          syscall = objdump("-d","--disassemble=KiSystemCallEntry64")
+          (out/"syscall-disassembly.txt").write_text(syscall)
+          for token in ("%gs:0x188", "0x68(%rax)"):
+              if token not in ntasm:
+                  raise RuntimeError("Current process layout changed: "+token)
+          for token in ("0x1c8(%rax)", "0x1e8(%rsp)", "0x200(%rsp)", "0x80(%rsp)"):
+              if token not in syscall:
+                  raise RuntimeError("System call trap-frame layout changed: "+token)
+          exceptaddr = base+symbols["KiDispatchException"]-pref
+          
+          config={"kernel_base":base,"pcr":pcr,"exception":exceptaddr,
+                  "terminate":[[ntaddr,ntbytes,"rdx","NtTerminateProcess"],[psaddr,psbytes,"rsi","PspTerminateProcess"]]}
+          (out/"trace-config.json").write_text(json.dumps(config,indent=2))
+          print("Trace targets:",json.dumps(config),flush=True)
+          
+          # The helper runs inside GDB. Read-only breakpoints capture the exception
+          # before handling, and the actual critical-process exit status before KDB.
+          gdb_py = r'''
+          import gdb, json
+          from pathlib import Path
+          cfg = json.loads(Path("diagnostics/trace-config.json").read_text())
+          observations = []
+          def reg(n):
+              return int(gdb.parse_and_eval("$"+n)) & ((1<<64)-1)
+          def read(addr,n):
+              return bytes(gdb.selected_inferior().read_memory(addr,n))
+          def u(addr,n=8):
+              return int.from_bytes(read(addr,n),"little")
+          def name(p):
+              return read(p+0x260,16).split(b"\0",1)[0].decode("ascii","replace")
+          def current():
+              thread=u(reg("gs_base")+0x188)
+              return thread,u(thread+0x68)
+          def module_map():
+              # Native AMD64 TEB -> PEB -> loader's in-load-order list.
+              teb=reg("k_gs_base")
+              peb=u(teb+0x60)
+              ldr=u(peb+0x18)
+              head=ldr+0x10
+              link=u(head)
+              modules=[]
+              seen=set()
+              while link!=head and link and link not in seen and len(seen)<128:
+                  seen.add(link)
+                  base=u(link+0x30)
+                  size=u(link+0x40,4)
+                  length=u(link+0x58,2)
+                  buf=u(link+0x60)
+                  label=read(buf,min(length,512)).decode("utf-16-le","replace") if buf else ""
+                  modules.append({"name":label,"base":base,"size":size})
+                  link=u(link)
+              return modules
+          def save(item):
+              observations.append(item)
+              Path("diagnostics/termination-observations.json").write_text(json.dumps(observations,indent=2))
+              print("WINLOGON TRACE",json.dumps(item),flush=True)
+          def user_context(trap):
+              ctx={"trap":trap}
+              try:
+                  ctx["rip"]=u(trap+0x168)
+                  ctx["rsp"]=u(trap+0x180)
+                  ctx["modules"]=module_map()
+                  stack=[]
+                  if 0<ctx["rsp"]<0x800000000000:
+                      for offset in range(0,0x300,8):
+                          try:
+                              stack.append([offset,u(ctx["rsp"]+offset)])
+                          except Exception:
+                              break
+                  ctx["stack"]=stack
+              except Exception as exc:
+                  ctx["read_error"]=str(exc)
+              return ctx
+          class ExceptionTrace(gdb.Breakpoint):
+              def stop(self):
+                  try:
+                      if reg("r9")&0xff != 1:
+                          return False
+                      thread,process=current()
+                      if name(process).lower()!="winlogon.exe":
+                          return False
+                      record=reg("rcx")
+                      trap=reg("r8")
+                      item={"kind":"exception","code":hex(u(record,4)),"address":u(record+0x10),
+                            "first_chance":u(reg("rsp")+0x28,1),
+                            "parameters":[u(record+0x20+i*8) for i in range(min(u(record+0x18,4),15))]}
+                      item.update(user_context(trap))
+                      save(item)
+                  except Exception as exc:
+                      print("Exception inspection unavailable:",str(exc),flush=True)
+                  return False
+          class TerminationTrace(gdb.Breakpoint):
+              def __init__(self,addr,expected,processreg,kind):
+                  super().__init__("*"+hex(addr),type=gdb.BP_HARDWARE_BREAKPOINT)
+                  self.expected=expected
+                  self.processreg=processreg
+                  self.kind=kind
+              def stop(self):
+                  try:
+                      target=reg(self.processreg)
+                      if name(target).lower()!="winlogon.exe":
+                          return False
+                      valid=read(reg("pc"),len(bytes.fromhex(self.expected))).hex()==self.expected
+                      thread,process=current()
+                      item={"kind":"termination","function":self.kind,"bytes_verified":valid,
+                            "target":name(target),"caller":name(process),"exit_status":hex(reg("edi")&0xffffffff)}
+                      item.update(user_context(u(thread+0x1c8)))
+                      save(item)
+                  except Exception as exc:
+                      print("Termination inspection unavailable:",str(exc),flush=True)
+                  return True
+          ExceptionTrace("*"+hex(cfg["exception"]),type=gdb.BP_HARDWARE_BREAKPOINT)
+          for args in cfg["terminate"]:
+              TerminationTrace(*args)
+          '''
+          pathlib.Path("termination-trace.py").write_text(gdb_py)
+          script=pathlib.Path("termination-trace.gdb")
+          script.write_text("\n".join(["set confirm off","set pagination off","set architecture i386:x86-64",
+              "target remote 127.0.0.1:1234","add-symbol-file "+str(kernel)+" -o "+hex(base-pref),
+              "source termination-trace.py","continue","bt 24","info registers","delete breakpoints","detach"])+"\n")
+          serial=out/"com1.log"
+          with (out/"qemu.log").open("wb") as qlog:
+              p=subprocess.Popen(["qemu-system-x86_64","-machine","pc,accel=tcg","-cpu","qemu64",
+                  "-smp","2","-m","2048","-boot","order=d","-cdrom",str(iso),
+                  "-display","none","-monitor","none","-serial","file:"+str(serial),
+                  "-no-reboot","-no-shutdown","-S","-gdb","tcp:127.0.0.1:1234"],
+                  stdout=qlog,stderr=subprocess.STDOUT)
               try:
                   time.sleep(1)
-                  with (out / "desktop-trace.txt").open("w") as log:
+                  with (out/"termination-gdb.txt").open("w") as log:
                       try:
-                          subprocess.run(["gdb", "-nx", "-batch", "-x", str(script)],
-                                         timeout=90, stdout=log, stderr=subprocess.STDOUT)
+                          subprocess.run(["gdb","-nx","-batch","-x",str(script)],timeout=100,stdout=log,stderr=subprocess.STDOUT)
                       except subprocess.TimeoutExpired:
-                          log.write("\nTimed out waiting for desktop breakpoint.\n")
-                  # GDB detaches after a hit; let the original boot continue normally.
-                  for _ in range(20):
-                      data = serial.read_text(errors="replace") if serial.exists() else ""
+                          log.write("\nTimed out waiting for critical-process exit.\n")
+                  for _ in range(15):
+                      data=serial.read_text(errors="replace") if serial.exists() else ""
                       if "kdb:>" in data or p.poll() is not None:
                           break
                       time.sleep(1)
@@ -194,17 +251,38 @@ jobs:
                   except subprocess.TimeoutExpired:
                       p.kill()
                       p.wait()
-          data = serial.read_text(errors="replace") if serial.exists() else ""
-          trace = (out / "desktop-trace.txt").read_text(errors="replace")
-          print(data)
-          print(trace)
-          verified_base = "win32k.sys at FFFFF88073A26000" in data
-          verified_break = verified_base and "VERIFIED DESKTOP FAILURE BREAKPOINT" in trace
-          (out / "trace-result.json").write_text(json.dumps({"module_base_verified": verified_base,
-              "breakpoint_verified": verified_break, "window_list_captured": "WINDOW 0 " in trace,
-              "critical_process_terminated": "Terminating critical process" in data}, indent=2))
-          # A captured failure is NOT a successful desktop boot.
-          raise SystemExit("Desktop failure diagnostic: inspect captured breakpoint and COM1")
+          print(serial.read_text(errors="replace") if serial.exists() else "")
+          print((out/"termination-gdb.txt").read_text(errors="replace"))
+          # Resolve captured user instruction/stack addresses against exact ISO files.
+          obsfile=out/"termination-observations.json"
+          if obsfile.exists():
+              observations=json.loads(obsfile.read_text())
+              with iso.open("rb") as f, mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as mm, (out/"user-symbols.txt").open("w") as report:
+                  cache={}
+                  for item in observations:
+                      report.write("EVENT "+json.dumps({k:v for k,v in item.items() if k not in ("modules","stack")})+"\n")
+                      addresses=[("exception address",item.get("address",0)),("user RIP",item.get("rip",0))]
+                      addresses += [("stack +"+hex(off),addr) for off,addr in item.get("stack",[])]
+                      for tag,addr in addresses:
+                          for module in item.get("modules",[]):
+                              name=module["name"].lower()
+                              if not (module["base"]<=addr<module["base"]+module["size"]) or name not in files:
+                                  continue
+                              try:
+                                  if name not in cache:
+                                      path=pathlib.Path("symbols")/name
+                                      path.parent.mkdir(exist_ok=True)
+                                      extract(mm,files,name,path)
+                                      cache[name]=(path,preferred(path))
+                                  path,pebase=cache[name]
+                                  rva=addr-module["base"]
+                                  r=subprocess.run(["addr2line","-f","-C","-e",str(path),hex(pebase+rva)],capture_output=True,text=True)
+                                  report.write(f"{tag}: {name}+{rva:#x} {r.stdout.strip().replace(chr(10),' | ')}\n")
+                              except Exception as exc:
+                                  report.write(f"{tag}: {name} symbol lookup failed {exc}\n")
+                              break
+              print((out/"user-symbols.txt").read_text())
+          raise SystemExit("Winlogon termination diagnostic: desktop not verified")
           PY
       - name: Test existing ISO and capture display and serial output
         if: env.BOOT_MODE != 'trace'
