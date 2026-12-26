@@ -5,7 +5,7 @@ on:
       iso_run_id:
         description: CustomOS AMD64 Build run containing the ISO
         required: true
-        default: '51936138585'
+        default: '51974537561'
   push:
     branches: [master]
     paths: ['.github/workflows/ninja-boot-diagnostics.yml']
@@ -19,17 +19,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: ${{ fromJSON(github.event_name == 'push' && '["trace"]' || '["live","setup"]') }}
+        mode: ${{ fromJSON(github.event_name == 'push' && '["live"]' || '["live","setup"]') }}
     env:
       BOOT_MODE: ${{ matrix.mode }}
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: CustomOS-x64-v0.1
-          run-id: ${{ inputs.iso_run_id || '51936138585' }}
+          run-id: ${{ inputs.iso_run_id || '51974537561' }}
           github-token: ${{ github.token }}
           path: release
-      - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 qemu-utils gdb mtools binutils
+      - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 qemu-utils gdb mtools binutils tesseract-ocr python3-pil
       - name: Capture actual Winlogon exit and exceptions with GDB
         if: env.BOOT_MODE == 'trace'
         run: |
@@ -288,8 +288,9 @@ jobs:
         if: env.BOOT_MODE != 'trace'
         run: |
           mkdir -p diagnostics
-          python3 - <<'PY'
-          import json, mmap, os, pathlib, socket, struct, subprocess, time
+          /usr/bin/python3 - <<'PY'
+          import json, mmap, os, pathlib, re, socket, struct, subprocess, time
+          from PIL import Image
 
           mode = os.environ["BOOT_MODE"]
           iso = pathlib.Path("release/CustomOS-x64-v0.1.iso")
@@ -573,7 +574,11 @@ jobs:
                       qmp("qmp_capabilities")
                       start = time.monotonic()
                       next_shot = 15
-                      limit = 650 if mode == "setup" else 150
+                      limit = 650 if mode == "setup" else 240
+                      live_stage = "language"
+                      live_ocr_at = 30
+                      live_actions = []
+                      live_failure = None
                       while time.monotonic()-start < limit and p.poll() is None:
                           elapsed = time.monotonic()-start
                           log = serial.read_text(errors="replace") if serial.exists() else ""
@@ -593,6 +598,41 @@ jobs:
                                       "-ex", "x/24i $pc", "-ex", "x/64gx $rsp",
                                       "-ex", "detach"], stdout=dbg, stderr=subprocess.STDOUT, timeout=45)
                               break
+                          if mode == "live" and elapsed >= live_ocr_at:
+                              # Match exact userinit English dialog text before sending input.
+                              # Next and Live CD are explicitly defined as default buttons
+                              # with Alt+N and Alt+L accelerators in userinit/lang/en-US.rc.
+                              live_ocr_at = elapsed + 6
+                              image_path = out / "live-current.ppm"
+                              qmp("screendump", {"filename": str(image_path)})
+                              with Image.open(image_path) as frame:
+                                  frame.resize((frame.width*3, frame.height*3)).save(out / "live-ocr.png")
+                              ocr = subprocess.run(["tesseract", str(out / "live-ocr.png"), "stdout", "--psm", "11"],
+                                                   capture_output=True, text=True, timeout=20, check=True).stdout
+                              words = " ".join(re.findall(r"[a-z0-9]+", ocr.lower()))
+                              (out / ("live-ocr-%03d.txt" % int(elapsed))).write_text(ocr)
+                              key = None
+                              errors = ("failed to start the shell", "failed to load livecd", "fatal system error")
+                              if any(err in words for err in errors):
+                                  live_failure = "Guest reported a shell or Live CD failure dialog"
+                                  qmp("screendump", {"filename": str(out / "live-failure.ppm")})
+                                  break
+                              else:
+                                  if live_stage == "language" and all(s in words for s in
+                                      ("reactos livecd", "english united states", "keyboard layout", "click next to continue")):
+                                      key, following = "n", "choice"
+                                  elif live_stage == "choice" and all(s in words for s in
+                                      ("reactos livecd", "install reactos")) and ("run reactos live cd" in words or "run reactos livecd" in words):
+                                      key, following = "l", "shell"
+                              if key is not None:
+                                  # Preserve the evidence of the recognized screen; don't repeat keys.
+                                  qmp("screendump", {"filename": str(out / ("live-action-%s.ppm" % live_stage))})
+                                  qmp("send-key", {"keys": [{"type": "qcode", "data": "alt"},
+                                                             {"type": "qcode", "data": key}], "hold-time": 120})
+                                  live_actions.append({"stage": live_stage, "next": following, "elapsed": elapsed})
+                                  (out / "live-actions.json").write_text(json.dumps(live_actions, indent=2)+"\n")
+                                  print("LIVE WIZARD:", live_stage, "->", following, flush=True)
+                                  live_stage = following
                           if mode == "setup":
                               text_dump = out / "vga-current.bin"
                               qmp("pmemsave", {"val": 0xb8000, "size": 80*50*2,
@@ -688,7 +728,10 @@ jobs:
               if not disk_boot.get("kernel_booted") or disk_boot.get("stopped_in_debugger") or disk_boot.get("diagnostic_error"):
                   raise SystemExit("First-stage files verified but installed-disk boot not verified")
           else:
-              (out / "result.txt").write_text(mode + ": " + result + "\n")
+              (out / "result.txt").write_text(mode + ": " + result + "\n" +
+                  "Live wizard last stage: " + live_stage + "\nDesktop requires visual verification.\n")
+              if live_stage != "shell" or "Guest stopped" in result or live_failure:
+                  raise SystemExit("Live wizard did not reach shell launch or guest stopped; inspect artifacts")
           PY
       - uses: actions/upload-artifact@v4
         if: always()
