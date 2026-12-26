@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [ehci, q35, q35-ehci]
+        mode: [ehci-2g, pata-4g]
     env:
       BOOT_MODE: ${{ matrix.mode }}
     steps:
@@ -300,14 +300,14 @@ jobs:
           # Only edit the runner's downloaded test copy; never the published artifact.
           # Keep every ISO extent and file length unchanged.
           args = []
-          hardware_modes = ("ehci", "q35", "q35-ehci")
+          hardware_modes = ("ehci", "q35", "q35-ehci", "ehci-2g", "pata-4g")
           if mode in hardware_modes:
               # Keep boot media optical, attach only disposable disks.
               # The Acer has a SATA controller and reported one active CPU.
               subprocess.run(["qemu-img", "create", "-f", "qcow2", "test-hw-disk.qcow2", "8G"], check=True)
               args += ["-drive", "file=test-hw-disk.qcow2,format=qcow2,if=ide,index=0"]
-              if mode in ("ehci", "q35-ehci"):
-                  count = 1 if mode == "ehci" else 2
+              if mode in ("ehci", "q35-ehci", "ehci-2g"):
+                  count = 2 if mode == "q35-ehci" else 1
                   for i in range(count):
                       name = f"ehci{i}"
                       disk = f"usb-test-{i}.img"
@@ -564,10 +564,10 @@ jobs:
               p = subprocess.Popen([
                   "qemu-system-x86_64", "-machine",
                   ("q35,accel=tcg,usb=off" if mode in ("q35", "q35-ehci") else
-                   "pc,accel=tcg,usb=off" if mode == "ehci" else "pc,accel=tcg"),
+                   "pc,accel=tcg,usb=off" if mode in ("ehci", "ehci-2g", "pata-4g") else "pc,accel=tcg"),
                   "-cpu", "qemu64",
                   "-smp", "1" if mode in hardware_modes else "2",
-                  "-m", "4096" if mode in hardware_modes else "2048",
+                  "-m", "2048" if mode == "ehci-2g" else "4096" if mode in hardware_modes else "2048",
                   "-boot", "order=d", "-cdrom", str(iso),
                   "-display", "none", "-monitor", "none", "-serial", "file:" + str(serial),
                   "-qmp", "unix:" + monitor + ",server=on,wait=off",
@@ -804,12 +804,16 @@ jobs:
                   summary = {"mode": mode, "ehci_driver_seen": any("EHCI_GetRegistryParameters" in line or "/usbehci/" in line for line in events),
                              "usbport_openpipe_seen": any("USBPORT_OpenPipe" in line for line in events),
                              "port_reset_failure_observed": any(re.search(r"(?i)port .*reset timed out|enumeration failed, message 1073807362|reason 0x40010002", line) for line in events),
+                             "pata_dma_high_address_assertion": "SgList->Elements[i].Address.HighPart == 0" in log and "pata_io.c" in log,
+                             "ram_mb": 2048 if mode == "ehci-2g" else 4096,
                              "live_stage": live_stage, "hardware_event_count": len(events),
                              "guest_exited_before_cleanup": guest_exited}
                   (out / "hardware-result.json").write_text(json.dumps(summary, indent=2)+"\n")
                   print("HARDWARE RESULT:", json.dumps(summary), flush=True)
-                  if mode in ("ehci", "q35-ehci") and not summary["ehci_driver_seen"]:
+                  if mode in ("ehci", "q35-ehci", "ehci-2g") and not summary["ehci_driver_seen"]:
                       raise SystemExit("EHCI guest driver activity not observed; test coverage unverified")
+                  if summary["pata_dma_high_address_assertion"]:
+                      raise SystemExit("PATA DMA address exceeds 32-bit hardware capability")
                   if guest_exited:
                       raise SystemExit("QEMU exited unexpectedly; inspect serial and QEMU logs")
                   if summary["port_reset_failure_observed"]:
