@@ -1,6 +1,11 @@
 name: Ninja-OS ISO diagnostics
 on:
   workflow_dispatch:
+    inputs:
+      iso_run_id:
+        description: CustomOS AMD64 Build run containing the ISO
+        required: true
+        default: '51917035933'
   push:
     branches: [master]
     paths: ['.github/workflows/ninja-boot-diagnostics.yml']
@@ -11,29 +16,144 @@ jobs:
   diagnose:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [live, setup]
+    env:
+      BOOT_MODE: ${{ matrix.mode }}
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: CustomOS-x64-v0.1
-          run-id: 51751788937
+          run-id: ${{ inputs.iso_run_id || '51917035933' }}
           github-token: ${{ github.token }}
           path: release
-      - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 gdb
-      - name: Capture crash through independent GDB connection
+      - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 qemu-utils gdb
+      - name: Test existing ISO and capture display and serial output
         run: |
           mkdir -p diagnostics
-          qemu-system-x86_64 -machine pc,accel=tcg -cpu qemu64 -smp 2 -m 2048 -boot order=d -cdrom release/CustomOS-x64-v0.1.iso -display none -monitor none -serial file:diagnostics/com1.log -no-reboot -no-shutdown -gdb tcp:127.0.0.1:1234 >diagnostics/qemu.log 2>&1 &
-          pid=$!
-          trap 'kill "$pid" 2>/dev/null || true' EXIT
-          for i in $(seq 1 180); do
-            if grep -q 'kdb:>' diagnostics/com1.log 2>/dev/null; then break; fi
-            if ! kill -0 "$pid" 2>/dev/null; then break; fi
-            sleep 1
-          done
-          timeout 45 gdb -nx -batch -ex 'set architecture i386:x86-64' -ex 'target remote 127.0.0.1:1234' -ex 'info threads' -ex 'thread apply all info registers' -ex 'x/24i 0xfffff80000f87e60' -ex 'x/64bx 0xfffff80000f87e60' -ex 'x/16hx 0xfffff80000f86000' -ex 'detach' >diagnostics/gdb.txt 2>&1 || true
-          cat diagnostics/com1.log diagnostics/gdb.txt
+          python3 - <<'PY'
+          import json, mmap, os, pathlib, socket, struct, subprocess, time
+
+          mode = os.environ["BOOT_MODE"]
+          iso = pathlib.Path("release/CustomOS-x64-v0.1.iso")
+          out = pathlib.Path("diagnostics").resolve()
+          serial = out / "com1.log"
+
+          # Only edit the runner's downloaded test copy; never the published artifact.
+          # Keep every ISO extent and file length unchanged.
+          args = []
+          if mode == "setup":
+              with iso.open("r+b") as f, mmap.mmap(f.fileno(), 0) as mm:
+                  for sector in range(16, 64):
+                      descriptor = mm[sector*2048:(sector+1)*2048]
+                      if descriptor[:6] == b"\x01CD001":
+                          root = descriptor[156:190]
+                          break
+                  else:
+                      raise RuntimeError("ISO primary volume descriptor missing")
+                  extent, size = struct.unpack_from("<I", root, 2)[0], struct.unpack_from("<I", root, 10)[0]
+                  i, end = extent*2048, extent*2048+size
+                  while i < end:
+                      length = mm[i]
+                      if not length:
+                          i = ((i//2048)+1)*2048
+                          continue
+                      record = mm[i:i+length]
+                      name = record[33:33+record[32]].split(b";")[0].lower()
+                      if name == b"freeldr.ini":
+                          start = struct.unpack_from("<I", record, 2)[0]*2048
+                          n = struct.unpack_from("<I", record, 10)[0]
+                          original = mm[start:start+n]
+                          old = b"DefaultOS=LiveImg_Debug\r\n"
+                          new = b"DefaultOS=Setup_Debug\r\n\r\n"
+                          if len(new) != len(old) or original.count(old) != 1:
+                              raise RuntimeError("Unexpected FreeLoader config; cannot select setup safely")
+                          mm[start:start+n] = original.replace(old, new)
+                          mm.flush()
+                          break
+                      i += length
+                  else:
+                      raise RuntimeError("Root freeldr.ini missing")
+              subprocess.run(["qemu-img", "create", "-f", "qcow2", "test-disk.qcow2", "8G"], check=True)
+              args += ["-drive", "file=test-disk.qcow2,format=qcow2,if=ide,index=0"]
+
+          monitor = str(out / "qmp.sock")
+          with (out / "qemu.log").open("wb") as qlog:
+              p = subprocess.Popen([
+                  "qemu-system-x86_64", "-machine", "pc,accel=tcg", "-cpu", "qemu64",
+                  "-smp", "2", "-m", "2048", "-boot", "order=d", "-cdrom", str(iso),
+                  "-display", "none", "-monitor", "none", "-serial", "file:" + str(serial),
+                  "-qmp", "unix:" + monitor + ",server=on,wait=off",
+                  "-no-reboot", "-no-shutdown", "-gdb", "tcp:127.0.0.1:1234", *args
+              ], stdout=qlog, stderr=subprocess.STDOUT)
+              try:
+                  for _ in range(100):
+                      if os.path.exists(monitor):
+                          break
+                      if p.poll() is not None:
+                          raise RuntimeError("QEMU exited before monitor startup")
+                      time.sleep(0.1)
+                  with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+                      conn.settimeout(10)
+                      conn.connect(monitor)
+                      reader = conn.makefile("rb")
+                      json.loads(reader.readline())
+                      def qmp(command, arguments=None):
+                          msg = {"execute": command}
+                          if arguments is not None:
+                              msg["arguments"] = arguments
+                          conn.sendall((json.dumps(msg)+"\n").encode())
+                          while True:
+                              line = reader.readline()
+                              if not line:
+                                  raise RuntimeError("QMP disconnected")
+                              response = json.loads(line)
+                              if "error" in response:
+                                  raise RuntimeError(str(response["error"]))
+                              if "return" in response:
+                                  return response["return"]
+                      qmp("qmp_capabilities")
+                      start = time.monotonic()
+                      next_shot = 15
+                      while time.monotonic()-start < 150 and p.poll() is None:
+                          elapsed = time.monotonic()-start
+                          log = serial.read_text(errors="replace") if serial.exists() else ""
+                          stopped = "kdb:>" in log or "Terminating critical process" in log or "Fatal System Error" in log
+                          if elapsed >= next_shot or stopped:
+                              name = out / ("screen-%03d.ppm" % int(elapsed))
+                              qmp("screendump", {"filename": str(name)})
+                              next_shot += 30
+                          if stopped:
+                              with (out / "gdb.txt").open("w") as dbg:
+                                  subprocess.run(["gdb", "-nx", "-batch",
+                                      "-ex", "set architecture i386:x86-64",
+                                      "-ex", "target remote 127.0.0.1:1234",
+                                      "-ex", "info threads", "-ex", "thread apply all info registers",
+                                      "-ex", "x/24i $pc", "-ex", "x/64gx $rsp",
+                                      "-ex", "detach"], stdout=dbg, stderr=subprocess.STDOUT, timeout=45)
+                              break
+                          time.sleep(1)
+              finally:
+                  p.terminate()
+                  try:
+                      p.wait(timeout=10)
+                  except subprocess.TimeoutExpired:
+                      p.kill()
+                      p.wait()
+                  pathlib.Path(monitor).unlink(missing_ok=True)
+          log = serial.read_text(errors="replace") if serial.exists() else ""
+          print(log)
+          result = ("Guest stopped in debugger or critical-process failure" if
+                    any(x in log for x in ("kdb:>", "Terminating critical process", "Fatal System Error"))
+                    else "No captured debugger stop; inspect screenshots for boot progress")
+          print(mode + ": " + result)
+          (out / "result.txt").write_text(mode + ": " + result + "\n")
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Ninja-OS-independent-debug
+          name: Ninja-OS-${{ matrix.mode }}-diagnostics
           path: diagnostics/
+          if-no-files-found: warn
