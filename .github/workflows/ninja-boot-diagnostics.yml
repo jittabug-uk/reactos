@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [mixed-q35, mixed-pc]
+        mode: [usb-ehci, usb-xhci]
     env:
       BOOT_MODE: ${{ matrix.mode }}
     steps:
@@ -289,7 +289,7 @@ jobs:
         run: |
           mkdir -p diagnostics
           /usr/bin/python3 - <<'PY'
-          import json, mmap, os, pathlib, re, socket, struct, subprocess, time
+          import hashlib, json, mmap, os, pathlib, re, shutil, socket, struct, subprocess, time
           from PIL import Image
 
           mode = os.environ["BOOT_MODE"]
@@ -300,10 +300,25 @@ jobs:
           # Only edit the runner's downloaded test copy; never the published artifact.
           # Keep every ISO extent and file length unchanged.
           args = []
-          mixed_modes = ("mixed-q35", "mixed-pc")
+          raw_usb_modes = ("usb-ehci", "usb-xhci")
+          mixed_modes = ("mixed-q35", "mixed-pc", *raw_usb_modes)
+          boot_media = ["-boot", "order=d", "-cdrom", str(iso)]
+          if mode in raw_usb_modes:
+              # Etcher writes the ISO verbatim to a stick. Preserve the full
+              # image, including the hybrid MBR, and model a larger flash drive.
+              with iso.open("rb") as source:
+                  digest = hashlib.file_digest(source, "sha256").hexdigest()
+              (out / "source-iso-sha256.txt").write_text(digest + "\n")
+              usb_image = pathlib.Path("raw-usb-boot.img")
+              shutil.copyfile(iso, usb_image)
+              with usb_image.open("r+b") as target:
+                  target.truncate(max(usb_image.stat().st_size, 8 * 1024**3))
+              # No virtual DVD is attached. BIOS must use the USB device's
+              # bootindex, or the test is a real boot failure.
+              boot_media = ["-boot", "strict=on"]
           hardware_modes = ("ehci", "q35", "q35-ehci", "ehci-2g", "pata-4g", *mixed_modes)
           if mode in hardware_modes:
-              # Keep boot media optical, attach only disposable disks.
+              # Attach only disposable disks; raw USB modes have no optical media.
               # The Acer has a SATA controller and reported one active CPU.
               subprocess.run(["qemu-img", "create", "-f", "qcow2", "test-hw-disk.qcow2", "8G"], check=True)
               args += ["-drive", "file=test-hw-disk.qcow2,format=qcow2,if=ide,index=0"]
@@ -312,15 +327,22 @@ jobs:
                   for i in range(count):
                       name = f"ehci{i}"
                       disk = f"usb-test-{i}.img"
-                      subprocess.run(["qemu-img","create","-f","raw",disk,"64M"], check=True)
+                      boot_here = mode == "usb-ehci" and i == 0
+                      if boot_here:
+                          disk = str(usb_image)
+                      else:
+                          subprocess.run(["qemu-img","create","-f","raw",disk,"64M"], check=True)
                       args += ["-device", f"usb-ehci,id={name}",
-                               "-drive", f"if=none,id=usbtest{i},file={disk},format=raw",
-                               "-device", f"usb-storage,bus={name}.0,port=4,drive=usbtest{i}"]
+                               "-drive", f"if=none,id=usbtest{i},file={disk},format=raw" + (",snapshot=on" if boot_here else ""),
+                               "-device", f"usb-storage,bus={name}.0,port=4,drive=usbtest{i}" + (",bootindex=1" if boot_here else "")]
               if mode in mixed_modes:
-                  subprocess.run(["qemu-img", "create", "-f", "raw", "xhci-test.img", "64M"], check=True)
+                  boot_here = mode == "usb-xhci"
+                  disk = str(usb_image) if boot_here else "xhci-test.img"
+                  if not boot_here:
+                      subprocess.run(["qemu-img", "create", "-f", "raw", disk, "64M"], check=True)
                   args += ["-device", "qemu-xhci,id=xhci,p2=4,p3=4",
-                           "-drive", "if=none,id=xhcitest,file=xhci-test.img,format=raw",
-                           "-device", "usb-storage,bus=xhci.0,port=4,drive=xhcitest",
+                           "-drive", f"if=none,id=xhcitest,file={disk},format=raw" + (",snapshot=on" if boot_here else ""),
+                           "-device", "usb-storage,bus=xhci.0,port=4,drive=xhcitest" + (",bootindex=1" if boot_here else ""),
                            "-device", "usb-kbd,bus=xhci.0,port=3"]
           elif mode == "setup":
               with iso.open("r+b") as f, mmap.mmap(f.fileno(), 0) as mm:
@@ -570,12 +592,12 @@ jobs:
           with (out / "qemu.log").open("wb") as qlog:
               p = subprocess.Popen([
                   "qemu-system-x86_64", "-machine",
-                  ("q35,accel=tcg,usb=off" if mode in ("q35", "q35-ehci", "mixed-q35") else
+                  ("q35,accel=tcg,usb=off" if mode in ("q35", "q35-ehci", "mixed-q35", *raw_usb_modes) else
                    "pc,accel=tcg,usb=off" if mode in ("ehci", "ehci-2g", "pata-4g", "mixed-pc") else "pc,accel=tcg"),
                   "-cpu", "qemu64",
                   "-smp", "1" if mode in hardware_modes else "2",
                   "-m", "2048" if mode == "ehci-2g" else "4096" if mode in hardware_modes else "2048",
-                  "-boot", "order=d", "-cdrom", str(iso),
+                  *boot_media,
                   "-display", "none", "-monitor", "none", "-serial", "file:" + str(serial),
                   "-qmp", "unix:" + monitor + ",server=on,wait=off",
                   "-no-reboot", *([] if mode == "setup" else ["-no-shutdown"]),
@@ -614,7 +636,7 @@ jobs:
                                   qmp("human-monitor-command", {"command-line": cmd}))
                       start = time.monotonic()
                       next_shot = 15
-                      limit = 650 if mode == "setup" else 240
+                      limit = 650 if mode == "setup" else 360 if mode in raw_usb_modes else 240
                       live_stage = "language"
                       live_ocr_at = 30
                       live_actions = []
@@ -808,7 +830,7 @@ jobs:
                   events = [line for line in log.splitlines() if re.search(
                       r"(?i)usbehci|usbport|usbhub|usbuhci|usbohci|ucx01000|usbxhci|pnpres|devaction|storport|uniata|atapi|ahci|mountmgr|port .*reset timed out|port .*enumeration failed", line)]
                   (out / "hardware-events.txt").write_text("\n".join(events)+"\n")
-                  summary = {"mode": mode, "ehci_driver_seen": any("EHCI_GetRegistryParameters" in line or "/usbehci/" in line for line in events),
+                  summary = {"mode": mode, "boot_medium": "raw-usb" if mode in raw_usb_modes else "optical", "ehci_driver_seen": any("EHCI_GetRegistryParameters" in line or "/usbehci/" in line for line in events),
                              "xhci_driver_seen": any("/usbxhci/" in line or "/ucx01000/" in line for line in events),
                              "pio_fallback_seen": "PATA 32-bit DMA address limit; using PIO fallback" in log,
                              "boot_drivers_loaded": "BOOT DRIVERS LOADED" in log,
