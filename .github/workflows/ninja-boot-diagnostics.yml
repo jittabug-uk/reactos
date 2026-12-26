@@ -84,7 +84,7 @@ jobs:
           # unknown page. Only the fresh, disposable qcow2 disk is writable.
           stages = ["language", "welcome", "intro", "devices", "blank-disk",
                     "partition-size", "new-partition", "filesystem", "format-confirm",
-                    "install-directory", "bootloader", "success"]
+                    "bootloader", "install-directory", "success"]
 
           def decode_vga(data):
               if len(data) != 80 * 50 * 2:
@@ -135,10 +135,12 @@ jobs:
                          for _, line in selected):
                       return "ret", "format-confirm"
               if stage == "format-confirm" and has("Format partition", "Setup will now format the partition. Press ENTER to continue"):
-                  return "ret", "install-directory"
-              if stage == "install-directory" and has("Setup installs ReactOS files onto the selected partition", "directory where you want ReactOS to be installed"):
                   return "ret", "bootloader"
               if stage == "bootloader" and has("Please select where Setup should install the bootloader") and "install bootloader on the harddisk (mbr and vbr)" in highlighted:
+                  # StartPartitionOperationsPage returns BOOTLOADER_SELECT_PAGE;
+                  # BootLoaderSelectPage returns INSTALL_DIRECTORY_PAGE.
+                  return "ret", "install-directory"
+              if stage == "install-directory" and has("Setup installs ReactOS files onto the selected partition", "directory where you want ReactOS to be installed"):
                   return "ret", "success"
               if stage == "success" and has("The basic components of ReactOS have been installed successfully"):
                   return None, "complete"
