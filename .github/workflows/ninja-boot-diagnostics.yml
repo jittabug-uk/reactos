@@ -5,7 +5,7 @@ on:
       iso_run_id:
         description: CustomOS AMD64 Build run containing the ISO
         required: true
-        default: '51974537561'
+        default: '52007441684'
   push:
     branches: [ninja-hw-ehci]
     paths: ['.github/workflows/ninja-boot-diagnostics.yml']
@@ -19,14 +19,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [ehci-2g, pata-4g]
+        mode: [mixed-q35, mixed-pc]
     env:
       BOOT_MODE: ${{ matrix.mode }}
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: CustomOS-x64-v0.1
-          run-id: ${{ inputs.iso_run_id || '51974537561' }}
+          run-id: ${{ inputs.iso_run_id || '52007441684' }}
           github-token: ${{ github.token }}
           path: release
       - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 qemu-utils gdb mtools binutils tesseract-ocr python3-pil
@@ -300,14 +300,15 @@ jobs:
           # Only edit the runner's downloaded test copy; never the published artifact.
           # Keep every ISO extent and file length unchanged.
           args = []
-          hardware_modes = ("ehci", "q35", "q35-ehci", "ehci-2g", "pata-4g")
+          mixed_modes = ("mixed-q35", "mixed-pc")
+          hardware_modes = ("ehci", "q35", "q35-ehci", "ehci-2g", "pata-4g", *mixed_modes)
           if mode in hardware_modes:
               # Keep boot media optical, attach only disposable disks.
               # The Acer has a SATA controller and reported one active CPU.
               subprocess.run(["qemu-img", "create", "-f", "qcow2", "test-hw-disk.qcow2", "8G"], check=True)
               args += ["-drive", "file=test-hw-disk.qcow2,format=qcow2,if=ide,index=0"]
-              if mode in ("ehci", "q35-ehci", "ehci-2g"):
-                  count = 2 if mode == "q35-ehci" else 1
+              if mode in ("ehci", "q35-ehci", "ehci-2g", *mixed_modes):
+                  count = 2 if mode in ("q35-ehci", *mixed_modes) else 1
                   for i in range(count):
                       name = f"ehci{i}"
                       disk = f"usb-test-{i}.img"
@@ -315,6 +316,12 @@ jobs:
                       args += ["-device", f"usb-ehci,id={name}",
                                "-drive", f"if=none,id=usbtest{i},file={disk},format=raw",
                                "-device", f"usb-storage,bus={name}.0,port=4,drive=usbtest{i}"]
+              if mode in mixed_modes:
+                  subprocess.run(["qemu-img", "create", "-f", "raw", "xhci-test.img", "64M"], check=True)
+                  args += ["-device", "qemu-xhci,id=xhci,p2=4,p3=4",
+                           "-drive", "if=none,id=xhcitest,file=xhci-test.img,format=raw",
+                           "-device", "usb-storage,bus=xhci.0,port=4,drive=xhcitest",
+                           "-device", "usb-kbd,bus=xhci.0,port=3"]
           elif mode == "setup":
               with iso.open("r+b") as f, mmap.mmap(f.fileno(), 0) as mm:
                   for sector in range(16, 64):
@@ -563,8 +570,8 @@ jobs:
           with (out / "qemu.log").open("wb") as qlog:
               p = subprocess.Popen([
                   "qemu-system-x86_64", "-machine",
-                  ("q35,accel=tcg,usb=off" if mode in ("q35", "q35-ehci") else
-                   "pc,accel=tcg,usb=off" if mode in ("ehci", "ehci-2g", "pata-4g") else "pc,accel=tcg"),
+                  ("q35,accel=tcg,usb=off" if mode in ("q35", "q35-ehci", "mixed-q35") else
+                   "pc,accel=tcg,usb=off" if mode in ("ehci", "ehci-2g", "pata-4g", "mixed-pc") else "pc,accel=tcg"),
                   "-cpu", "qemu64",
                   "-smp", "1" if mode in hardware_modes else "2",
                   "-m", "2048" if mode == "ehci-2g" else "4096" if mode in hardware_modes else "2048",
@@ -802,6 +809,9 @@ jobs:
                       r"(?i)usbehci|usbport|usbhub|usbuhci|usbohci|ucx01000|usbxhci|pnpres|devaction|storport|uniata|atapi|ahci|mountmgr|port .*reset timed out|port .*enumeration failed", line)]
                   (out / "hardware-events.txt").write_text("\n".join(events)+"\n")
                   summary = {"mode": mode, "ehci_driver_seen": any("EHCI_GetRegistryParameters" in line or "/usbehci/" in line for line in events),
+                             "xhci_driver_seen": any("/usbxhci/" in line or "/ucx01000/" in line for line in events),
+                             "pio_fallback_seen": "PATA 32-bit DMA address limit; using PIO fallback" in log,
+                             "boot_drivers_loaded": "BOOT DRIVERS LOADED" in log,
                              "usbport_openpipe_seen": any("USBPORT_OpenPipe" in line for line in events),
                              "port_reset_failure_observed": any(re.search(r"(?i)port .*reset timed out|enumeration failed, message 1073807362|reason 0x40010002", line) for line in events),
                              "pata_dma_high_address_assertion": "SgList->Elements[i].Address.HighPart == 0" in log and "pata_io.c" in log,
@@ -810,8 +820,14 @@ jobs:
                              "guest_exited_before_cleanup": guest_exited}
                   (out / "hardware-result.json").write_text(json.dumps(summary, indent=2)+"\n")
                   print("HARDWARE RESULT:", json.dumps(summary), flush=True)
-                  if mode in ("ehci", "q35-ehci", "ehci-2g") and not summary["ehci_driver_seen"]:
+                  if mode in ("ehci", "q35-ehci", "ehci-2g", *mixed_modes) and not summary["ehci_driver_seen"]:
                       raise SystemExit("EHCI guest driver activity not observed; test coverage unverified")
+                  if mode in mixed_modes and not summary["xhci_driver_seen"]:
+                      raise SystemExit("xHCI/UCX guest driver activity not observed; mixed test coverage unverified")
+                  if mode in mixed_modes and not summary["boot_drivers_loaded"]:
+                      raise SystemExit("Kernel did not complete boot driver initialization")
+                  if mode in mixed_modes and summary["pio_fallback_seen"] != (mode == "mixed-pc"):
+                      raise SystemExit("Unexpected PATA PIO fallback status; check ISO and virtual controller")
                   if summary["pata_dma_high_address_assertion"]:
                       raise SystemExit("PATA DMA address exceeds 32-bit hardware capability")
                   if guest_exited:
