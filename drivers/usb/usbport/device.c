@@ -25,6 +25,10 @@ USBPORT_SendSetupPacket(IN PUSBPORT_DEVICE_HANDLE DeviceHandle,
     USBD_STATUS USBDStatus;
     KEVENT Event;
     NTSTATUS Status;
+    LARGE_INTEGER WaitTimeout;
+    BOOLEAN TraceDescriptor = DeviceHandle->DeviceAddress == 0 &&
+                              SetupPacket->bRequest == USB_REQUEST_GET_DESCRIPTOR &&
+                              SetupPacket->wValue.HiByte == USB_DEVICE_DESCRIPTOR_TYPE;
 
     DPRINT("USBPORT_SendSetupPacket: DeviceHandle - %p, FdoDevice - %p, SetupPacket - %p, Buffer - %p, Length - %x, TransferedLen - %x, pUSBDStatus - %x\n",
            DeviceHandle,
@@ -91,6 +95,9 @@ USBPORT_SendSetupPacket(IN PUSBPORT_DEVICE_HANDLE DeviceHandle,
 
         if (NT_SUCCESS(Status))
         {
+            if (TraceDescriptor)
+                DPRINT1("USBPORT setup: controller %p allocating transfer\n", FdoDevice);
+
             USBDStatus = USBPORT_AllocateTransfer(FdoDevice,
                                                   Urb,
                                                   NULL,
@@ -101,7 +108,21 @@ USBPORT_SendSetupPacket(IN PUSBPORT_DEVICE_HANDLE DeviceHandle,
             {
                 InterlockedIncrement(&DeviceHandle->DeviceHandleLock);
 
+                if (TraceDescriptor)
+                    DPRINT1("USBPORT setup: controller %p queue begin\n", FdoDevice);
+
                 USBPORT_QueueTransferUrb(Urb);
+
+                if (TraceDescriptor)
+                {
+                    DPRINT1("USBPORT setup: controller %p queue returned; waiting for completion\n", FdoDevice);
+                    WaitTimeout.QuadPart = -5LL * 1000 * 1000 * 10;
+                    Status = KeWaitForSingleObject(&Event, Suspended, KernelMode, FALSE, &WaitTimeout);
+                    if (Status == STATUS_TIMEOUT)
+                        DPRINT1("USBPORT setup: controller %p descriptor completion still pending after 5 seconds\n", FdoDevice);
+                }
+
+                /* Keep the URB, MDL and event alive until real completion. */
 
                 KeWaitForSingleObject(&Event,
                                       Suspended,
@@ -110,6 +131,8 @@ USBPORT_SendSetupPacket(IN PUSBPORT_DEVICE_HANDLE DeviceHandle,
                                       NULL);
 
                 USBDStatus = Urb->UrbHeader.Status;
+                if (TraceDescriptor)
+                    DPRINT1("USBPORT setup: controller %p transfer completed status=%08lx\n", FdoDevice, USBDStatus);
             }
 
             Status = USBPORT_USBDStatusToNtStatus(Urb, USBDStatus);

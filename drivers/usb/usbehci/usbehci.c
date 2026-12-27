@@ -974,8 +974,7 @@ EHCI_InitializeSchedule(IN PEHCI_EXTENSION EhciExtension,
     WRITE_REGISTER_ULONG(&OperationalRegs->PeriodicListBase,
                          EhciExtension->HcResourcesPA + FIELD_OFFSET(EHCI_HC_RESOURCES, PeriodicFrameList));
 
-    WRITE_REGISTER_ULONG(&OperationalRegs->AsyncListBase,
-                         NextLink.AsULONG);
+    WRITE_REGISTER_ULONG(&OperationalRegs->AsyncListBase, AsyncHeadPA);
 
     return MP_STATUS_SUCCESS;
 }
@@ -1706,90 +1705,96 @@ EHCI_EnablePeriodicList(IN PEHCI_EXTENSION EhciExtension)
     WRITE_REGISTER_ULONG(&OperationalRegs->HcCommand.AsULONG, Command.AsULONG);
 }
 
-VOID
-NTAPI
-EHCI_FlushAsyncCache(IN PEHCI_EXTENSION EhciExtension)
+/* Bounded 100 ms nominal wait, independent of kernel clock ticks. */
+#define EHCI_SCHEDULE_WAIT_RETRIES 10000
+#define EHCI_SCHEDULE_WAIT_US 10
+
+static VOID
+EHCI_ScheduleFault(IN PEHCI_EXTENSION EhciExtension,
+                   IN ULONG Stage,
+                   IN ULONG Command,
+                   IN ULONG Status)
 {
-    PEHCI_HW_REGISTERS OperationalRegs;
-    EHCI_USB_COMMAND Command;
-    EHCI_USB_STATUS Status;
-    LARGE_INTEGER CurrentTime;
-    LARGE_INTEGER EndTime;
-    EHCI_USB_COMMAND Cmd;
-
-    DPRINT_EHCI("EHCI_FlushAsyncCache: EhciExtension - %p\n", EhciExtension);
-
-    OperationalRegs = EhciExtension->OperationalRegs;
-    Command.AsULONG = READ_REGISTER_ULONG(&OperationalRegs->HcCommand.AsULONG);
-    Status.AsULONG = READ_REGISTER_ULONG(&OperationalRegs->HcStatus.AsULONG);
-
-    if (!Status.AsynchronousStatus && !Command.AsynchronousEnable)
-        return;
-
-    if (Status.AsynchronousStatus && !Command.AsynchronousEnable)
-    {
-        KeQuerySystemTime(&EndTime);
-        EndTime.QuadPart += 100 * 10000;  //100 ms
-
-        do
-        {
-            Status.AsULONG = READ_REGISTER_ULONG(&OperationalRegs->HcStatus.AsULONG);
-            Command.AsULONG = READ_REGISTER_ULONG(&OperationalRegs->HcCommand.AsULONG);
-            KeQuerySystemTime(&CurrentTime);
-
-            if (CurrentTime.QuadPart > EndTime.QuadPart)
-                RegPacket.UsbPortBugCheck(EhciExtension);
-        }
-        while (Status.AsynchronousStatus && Command.AsULONG != -1 && Command.Run);
-
-        return;
-    }
-
-    if (!Status.AsynchronousStatus && Command.AsynchronousEnable)
-    {
-        KeQuerySystemTime(&EndTime);
-        EndTime.QuadPart += 100 * 10000;  //100 ms
-
-        do
-        {
-            Status.AsULONG = READ_REGISTER_ULONG(&OperationalRegs->HcStatus.AsULONG);
-            Command.AsULONG = READ_REGISTER_ULONG(&OperationalRegs->HcCommand.AsULONG);
-            KeQuerySystemTime(&CurrentTime);
-        }
-        while (!Status.AsynchronousStatus && Command.AsULONG != -1 && Command.Run);
-    }
-
-    Command.InterruptAdvanceDoorbell = 1;
-    WRITE_REGISTER_ULONG(&OperationalRegs->HcCommand.AsULONG, Command.AsULONG);
-
-    KeQuerySystemTime(&EndTime);
-    EndTime.QuadPart += 100 * 10000;  //100 ms
-
-    Cmd.AsULONG = READ_REGISTER_ULONG(&OperationalRegs->HcCommand.AsULONG);
-
-    if (Cmd.InterruptAdvanceDoorbell)
-    {
-        while (Cmd.Run)
-        {
-            if (Cmd.AsULONG == -1)
-                break;
-
-            KeStallExecutionProcessor(1);
-            Command.AsULONG = READ_REGISTER_ULONG(&OperationalRegs->HcCommand.AsULONG);
-            KeQuerySystemTime(&CurrentTime);
-
-            if (!Command.InterruptAdvanceDoorbell)
-                break;
-
-            Cmd = Command;
-        }
-    }
-
-    /* InterruptOnAsyncAdvance */
-    WRITE_REGISTER_ULONG(&OperationalRegs->HcStatus.AsULONG, 0x20);
+    DPRINT1("EHCI schedule timeout: controller %p stage=%lu cmd=%08lx sts=%08lx\n",
+            EhciExtension, Stage, Command, Status);
+    /* DMA might still be active. Never continue an unsafe queue update. */
+    KeBugCheckEx(BUGCODE_USB_DRIVER, 0xE001, (ULONG_PTR)EhciExtension, Command, Status);
 }
 
-VOID
+/* Stop traversal and confirm the hardware acknowledgement before a detached
+ * queue head is edited. Return TRUE if the caller must restart after editing.
+ * Avoid ringing the async-advance doorbell while the schedule is starting. */
+static BOOLEAN
+EHCI_FlushAsyncCache(IN PEHCI_EXTENSION EhciExtension)
+{
+    PEHCI_HW_REGISTERS OperationalRegs = EhciExtension->OperationalRegs;
+    EHCI_USB_COMMAND Command;
+    EHCI_USB_STATUS Status;
+    ULONG Retry;
+
+    KeMemoryBarrier();
+
+    /* Do not change ASE until the previous transition has completed. */
+    for (Retry = 0; Retry < EHCI_SCHEDULE_WAIT_RETRIES; ++Retry)
+    {
+        Command.AsULONG = READ_REGISTER_ULONG(&OperationalRegs->HcCommand.AsULONG);
+        Status.AsULONG = READ_REGISTER_ULONG(&OperationalRegs->HcStatus.AsULONG);
+
+        if (Command.AsULONG == MAXULONG || Status.AsULONG == MAXULONG)
+            return FALSE;
+
+        if (!Command.Run && Status.HCHalted)
+            return FALSE;
+
+        if (Command.Run && !Status.HCHalted &&
+            Command.AsynchronousEnable == Status.AsynchronousStatus &&
+            !Command.InterruptAdvanceDoorbell)
+            break;
+
+        KeStallExecutionProcessor(EHCI_SCHEDULE_WAIT_US);
+    }
+
+    if (Retry == EHCI_SCHEDULE_WAIT_RETRIES)
+    {
+        EHCI_ScheduleFault(EhciExtension, 1, Command.AsULONG, Status.AsULONG);
+        return FALSE;
+    }
+
+    if (!Command.AsynchronousEnable)
+        return FALSE;
+
+    Command.AsynchronousEnable = 0;
+    WRITE_REGISTER_ULONG(&OperationalRegs->HcCommand.AsULONG, Command.AsULONG);
+
+    for (Retry = 0; Retry < EHCI_SCHEDULE_WAIT_RETRIES; ++Retry)
+    {
+        Command.AsULONG = READ_REGISTER_ULONG(&OperationalRegs->HcCommand.AsULONG);
+        Status.AsULONG = READ_REGISTER_ULONG(&OperationalRegs->HcStatus.AsULONG);
+
+        if (Command.AsULONG == MAXULONG || Status.AsULONG == MAXULONG)
+            return FALSE;
+
+        if (!Command.Run && Status.HCHalted)
+            return FALSE;
+
+        if (!Command.AsynchronousEnable && !Status.AsynchronousStatus)
+        {
+            /* Restart from the reclamation head, never a detached QH.
+               ASYNCLISTADDR is a physical address, not a link pointer. */
+            WRITE_REGISTER_ULONG(&OperationalRegs->AsyncListBase,
+                                 EhciExtension->AsyncHead->PhysicalAddress);
+            KeMemoryBarrier();
+            return TRUE;
+        }
+
+        KeStallExecutionProcessor(EHCI_SCHEDULE_WAIT_US);
+    }
+
+    EHCI_ScheduleFault(EhciExtension, 2, Command.AsULONG, Status.AsULONG);
+    return FALSE;
+}
+
+BOOLEAN
 NTAPI
 EHCI_LockQH(IN PEHCI_EXTENSION EhciExtension,
             IN PEHCI_HCD_QH QH,
@@ -1801,6 +1806,8 @@ EHCI_LockQH(IN PEHCI_EXTENSION EhciExtension,
     ULONG FrameIndexReg;
     PEHCI_HW_REGISTERS OperationalRegs;
     EHCI_USB_COMMAND Command;
+    EHCI_USB_STATUS Status;
+    ULONG Retry;
 
     DPRINT_EHCI("EHCI_LockQH: QH - %p, TransferType - %x\n",
                 QH,
@@ -1839,23 +1846,31 @@ EHCI_LockQH(IN PEHCI_EXTENSION EhciExtension,
 
     if (TransferType == USBPORT_TRANSFER_TYPE_INTERRUPT)
     {
-        do
+        for (Retry = 0; Retry < EHCI_SCHEDULE_WAIT_RETRIES; ++Retry)
         {
             Command.AsULONG = READ_REGISTER_ULONG(&OperationalRegs->HcCommand.AsULONG);
+            Status.AsULONG = READ_REGISTER_ULONG(&OperationalRegs->HcStatus.AsULONG);
+
+            if (Command.AsULONG == MAXULONG || Status.AsULONG == MAXULONG ||
+                Status.HCHalted ||
+                READ_REGISTER_ULONG(&OperationalRegs->FrameIndex) != FrameIndexReg)
+                return FALSE;
+
+            KeStallExecutionProcessor(EHCI_SCHEDULE_WAIT_US);
         }
-        while (READ_REGISTER_ULONG(&OperationalRegs->FrameIndex) ==
-               FrameIndexReg && (Command.AsULONG != -1) && Command.Run);
+
+        EHCI_ScheduleFault(EhciExtension, 3, Command.AsULONG, Status.AsULONG);
+        return FALSE;
     }
-    else
-    {
-        EHCI_FlushAsyncCache(EhciExtension);
-    }
+
+    return EHCI_FlushAsyncCache(EhciExtension);
 }
 
 VOID
 NTAPI
 EHCI_UnlockQH(IN PEHCI_EXTENSION EhciExtension,
-              IN PEHCI_HCD_QH QH)
+              IN PEHCI_HCD_QH QH,
+              IN BOOLEAN RestartAsync)
 {
     ULONG QhPA;
 
@@ -1873,7 +1888,12 @@ EHCI_UnlockQH(IN PEHCI_EXTENSION EhciExtension,
     QhPA &= LINK_POINTER_MASK + TERMINATE_POINTER;
     QhPA |= (EHCI_LINK_TYPE_QH << 1);
 
+    KeMemoryBarrier();
     EhciExtension->PrevQH->sqh.HwQH.HorizontalLink.AsULONG = QhPA;
+    KeMemoryBarrier();
+
+    if (RestartAsync)
+        EHCI_EnableAsyncList(EhciExtension);
 }
 
 VOID
@@ -1887,6 +1907,7 @@ EHCI_LinkTransferToQueue(IN PEHCI_EXTENSION EhciExtension,
     PEHCI_TRANSFER Transfer;
     PEHCI_HCD_TD LinkTD;
     BOOLEAN IsPresent;
+    BOOLEAN RestartAsync = FALSE;
     ULONG ix;
 
     DPRINT_EHCI("EHCI_LinkTransferToQueue: EhciEndpoint - %p, NextTD - %p\n",
@@ -1903,7 +1924,7 @@ EHCI_LinkTransferToQueue(IN PEHCI_EXTENSION EhciExtension,
     {
         if (IsPresent)
         {
-            EHCI_LockQH(EhciExtension,
+            RestartAsync = EHCI_LockQH(EhciExtension,
                         QH,
                         EhciEndpoint->EndpointProperties.TransferType);
         }
@@ -1912,15 +1933,15 @@ EHCI_LinkTransferToQueue(IN PEHCI_EXTENSION EhciExtension,
         QH->sqh.HwQH.NextTD = NextTD->PhysicalAddress;
         QH->sqh.HwQH.AlternateNextTD = NextTD->HwTD.AlternateNextTD;
 
-        QH->sqh.HwQH.Token.Status = (UCHAR)~(EHCI_TOKEN_STATUS_ACTIVE |
+        QH->sqh.HwQH.Token.Status &= (UCHAR)~(EHCI_TOKEN_STATUS_ACTIVE |
                                              EHCI_TOKEN_STATUS_HALTED);
 
         QH->sqh.HwQH.Token.TransferBytes = 0;
 
-        if (IsPresent)
-            EHCI_UnlockQH(EhciExtension, QH);
-
         EhciEndpoint->HcdHeadP = NextTD;
+
+        if (IsPresent)
+            EHCI_UnlockQH(EhciExtension, QH, RestartAsync);
     }
     else
     {
@@ -1964,6 +1985,16 @@ EHCI_LinkTransferToQueue(IN PEHCI_EXTENSION EhciExtension,
     }
 }
 
+static BOOLEAN
+EHCI_IsInitialDescriptor(IN PEHCI_ENDPOINT Endpoint,
+                         IN PUSBPORT_TRANSFER_PARAMETERS Parameters)
+{
+    return Endpoint->EndpointProperties.TransferType == USBPORT_TRANSFER_TYPE_CONTROL &&
+           Endpoint->EndpointProperties.DeviceAddress == 0 &&
+           Parameters->SetupPacket.bRequest == USB_REQUEST_GET_DESCRIPTOR &&
+           Parameters->SetupPacket.wValue.HiByte == USB_DEVICE_DESCRIPTOR_TYPE;
+}
+
 MPSTATUS
 NTAPI
 EHCI_ControlTransfer(IN PEHCI_EXTENSION EhciExtension,
@@ -1980,6 +2011,14 @@ EHCI_ControlTransfer(IN PEHCI_EXTENSION EhciExtension,
     ULONG TransferedLen = 0;
     EHCI_TD_TOKEN Token;
     ULONG DataToggle = 1;
+    BOOLEAN TraceDescriptor = EHCI_IsInitialDescriptor(EhciEndpoint, TransferParameters);
+    PEHCI_HW_REGISTERS Registers = EhciExtension->OperationalRegs;
+
+    if (TraceDescriptor)
+        DPRINT1("EHCI descriptor: controller %p begin len=%lu cmd=%08lx sts=%08lx\n",
+                EhciExtension, TransferParameters->TransferBufferLength,
+                READ_REGISTER_ULONG(&Registers->HcCommand.AsULONG),
+                READ_REGISTER_ULONG(&Registers->HcStatus.AsULONG));
 
     DPRINT_EHCI("EHCI_ControlTransfer: EhciEndpoint - %p, EhciTransfer - %p\n",
                 EhciEndpoint,
@@ -2141,8 +2180,23 @@ EHCI_ControlTransfer(IN PEHCI_EXTENSION EhciExtension,
     LastTD->NextHcdTD = EhciEndpoint->HcdTailP;
     LastTD->HwTD.NextTD = EhciEndpoint->HcdTailP->PhysicalAddress;
 
-    EHCI_EnableAsyncList(EhciExtension);
+    if (TraceDescriptor)
+        DPRINT1("EHCI descriptor: controller %p linking qh=%08lx setup=%08lx status=%08lx\n",
+                EhciExtension, EhciEndpoint->QH->sqh.PhysicalAddress,
+                FirstTD->PhysicalAddress, LastTD->PhysicalAddress);
+
+    /* Publish a complete transfer before enabling an idle schedule. */
     EHCI_LinkTransferToQueue(EhciExtension, EhciEndpoint, FirstTD);
+    KeMemoryBarrier();
+    EHCI_EnableAsyncList(EhciExtension);
+
+    if (TraceDescriptor)
+        DPRINT1("EHCI descriptor: controller %p submitted cmd=%08lx sts=%08lx intr=%08lx frame=%08lx\n",
+                EhciExtension,
+                READ_REGISTER_ULONG(&Registers->HcCommand.AsULONG),
+                READ_REGISTER_ULONG(&Registers->HcStatus.AsULONG),
+                READ_REGISTER_ULONG(&Registers->HcInterruptEnable.AsULONG),
+                READ_REGISTER_ULONG(&Registers->FrameIndex));
 
     ASSERT(EhciEndpoint->HcdTailP->NextHcdTD == NULL);
     ASSERT(EhciEndpoint->HcdTailP->AltNextHcdTD == NULL);
@@ -2300,8 +2354,10 @@ EHCI_BulkTransfer(IN PEHCI_EXTENSION EhciExtension,
     TD->HwTD.NextTD = EhciEndpoint->HcdTailP->PhysicalAddress;
     TD->NextHcdTD = EhciEndpoint->HcdTailP;
 
-    EHCI_EnableAsyncList(EhciExtension);
+    /* Publish a complete transfer before enabling an idle schedule. */
     EHCI_LinkTransferToQueue(EhciExtension, EhciEndpoint, FirstTD);
+    KeMemoryBarrier();
+    EHCI_EnableAsyncList(EhciExtension);
 
     ASSERT(EhciEndpoint->HcdTailP->NextHcdTD == 0);
     ASSERT(EhciEndpoint->HcdTailP->AltNextHcdTD == 0);
@@ -2554,7 +2610,7 @@ EHCI_AbortAsyncTransfer(IN PEHCI_EXTENSION EhciExtension,
         QH->sqh.HwQH.AlternateNextTD = TD->HwTD.AlternateNextTD;
 
         QH->sqh.HwQH.Token.TransferBytes = 0;
-        QH->sqh.HwQH.Token.Status = (UCHAR)~(EHCI_TOKEN_STATUS_ACTIVE |
+        QH->sqh.HwQH.Token.Status &= (UCHAR)~(EHCI_TOKEN_STATUS_ACTIVE |
                                              EHCI_TOKEN_STATUS_HALTED);
 
         EhciEndpoint->HcdHeadP = TD;
@@ -2725,6 +2781,7 @@ EHCI_RemoveQhFromAsyncList(IN PEHCI_EXTENSION EhciExtension,
     PEHCI_HCD_QH PrevHead;
     PEHCI_STATIC_QH AsyncHead;
     ULONG AsyncHeadPA;
+    BOOLEAN RestartAsync;
 
     DPRINT("EHCI_RemoveQhFromAsyncList: QH - %p\n", QH);
 
@@ -2736,8 +2793,7 @@ EHCI_RemoveQhFromAsyncList(IN PEHCI_EXTENSION EhciExtension,
         AsyncHead = EhciExtension->AsyncHead;
 
         AsyncHeadPA = AsyncHead->PhysicalAddress;
-        AsyncHeadPA &= LINK_POINTER_MASK + TERMINATE_POINTER;
-        AsyncHeadPA |= (EHCI_LINK_TYPE_QH << 1);
+        ASSERT((AsyncHeadPA & ~LINK_POINTER_MASK) == 0);
 
         NextHeadPA = NextHead->sqh.PhysicalAddress;
         NextHeadPA &= LINK_POINTER_MASK + TERMINATE_POINTER;
@@ -2748,7 +2804,7 @@ EHCI_RemoveQhFromAsyncList(IN PEHCI_EXTENSION EhciExtension,
         PrevHead->sqh.NextHead = NextHead;
         NextHead->sqh.PrevHead = PrevHead;
 
-        EHCI_FlushAsyncCache(EhciExtension);
+        RestartAsync = EHCI_FlushAsyncCache(EhciExtension);
 
         if (READ_REGISTER_ULONG(&EhciExtension->OperationalRegs->AsyncListBase) ==
             QH->sqh.PhysicalAddress)
@@ -2758,6 +2814,10 @@ EHCI_RemoveQhFromAsyncList(IN PEHCI_EXTENSION EhciExtension,
         }
 
         QH->sqh.QhFlags &= ~EHCI_QH_FLAG_IN_SCHEDULE;
+
+        KeMemoryBarrier();
+        if (RestartAsync)
+            EHCI_EnableAsyncList(EhciExtension);
     }
 }
 
@@ -3079,6 +3139,10 @@ EHCI_ProcessDoneAsyncTd(IN PEHCI_EXTENSION EhciExtension,
             }
         }
 
+        if (EHCI_IsInitialDescriptor(EhciEndpoint, TransferParameters))
+            DPRINT1("EHCI descriptor: controller %p completed status=%08lx length=%lu\n",
+                    EhciExtension, EhciTransfer->USBDStatus, EhciTransfer->TransferLen);
+
         RegPacket.UsbPortCompleteTransfer(EhciExtension,
                                           EhciEndpoint,
                                           TransferParameters,
@@ -3097,6 +3161,7 @@ EHCI_PollActiveAsyncEndpoint(IN PEHCI_EXTENSION EhciExtension,
     PEHCI_HCD_TD CurrentTD;
     ULONG CurrentTDPhys;
     BOOLEAN IsScheduled;
+    BOOLEAN RestartAsync = FALSE;
 
     DPRINT_EHCI("EHCI_PollActiveAsyncEndpoint: ... \n");
 
@@ -3179,7 +3244,7 @@ EHCI_PollActiveAsyncEndpoint(IN PEHCI_EXTENSION EhciExtension,
 
     if (IsScheduled)
     {
-        EHCI_LockQH(EhciExtension,
+        RestartAsync = EHCI_LockQH(EhciExtension,
                     QH,
                     EhciEndpoint->EndpointProperties.TransferType);
     }
@@ -3210,7 +3275,7 @@ EHCI_PollActiveAsyncEndpoint(IN PEHCI_EXTENSION EhciExtension,
     EhciEndpoint->HcdHeadP = EhciEndpoint->HcdTailP;
 
     if (IsScheduled)
-        EHCI_UnlockQH(EhciExtension, QH);
+        EHCI_UnlockQH(EhciExtension, QH, RestartAsync);
 }
 
 VOID
@@ -3224,6 +3289,7 @@ EHCI_PollHaltedAsyncEndpoint(IN PEHCI_EXTENSION EhciExtension,
     PEHCI_HCD_TD TD;
     PEHCI_TRANSFER Transfer;
     BOOLEAN IsScheduled;
+    BOOLEAN RestartAsync = FALSE;
 
     DPRINT("EHCI_PollHaltedAsyncEndpoint: EhciEndpoint - %p\n", EhciEndpoint);
 
@@ -3251,7 +3317,7 @@ EHCI_PollHaltedAsyncEndpoint(IN PEHCI_EXTENSION EhciExtension,
 
     if (IsScheduled)
     {
-        EHCI_LockQH(EhciExtension,
+        RestartAsync = EHCI_LockQH(EhciExtension,
                     QH,
                     EhciEndpoint->EndpointProperties.TransferType);
     }
@@ -3301,7 +3367,7 @@ EHCI_PollHaltedAsyncEndpoint(IN PEHCI_EXTENSION EhciExtension,
     QH->sqh.HwQH.Token.TransferBytes = 0;
 
     if (IsScheduled)
-        EHCI_UnlockQH(EhciExtension, QH);
+        EHCI_UnlockQH(EhciExtension, QH, RestartAsync);
 
     if (EhciEndpoint->EndpointStatus & USBPORT_ENDPOINT_CONTROL)
     {

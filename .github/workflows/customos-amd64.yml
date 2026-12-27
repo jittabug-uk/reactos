@@ -734,6 +734,10 @@ jobs:
                              "ehci_handoff_errors": sum("EHCI handoff:" in line and any(marker in line for marker in ("failed", "timed out", "invalid capability", "cyclic capability")) for line in events),
                              "ep0_open_completions": sum("USBPORT EP0:" in line and "final status=" in line for line in events),
                              "descriptor_completions": sum("USBPORT descriptor:" in line and "status=" in line for line in events),
+                             "ehci_descriptor_submissions": sum("EHCI descriptor:" in line and "submitted cmd=" in line for line in events),
+                             "ehci_descriptor_completions": sum("EHCI descriptor:" in line and "completed status=" in line for line in events),
+                             "ehci_schedule_timeouts": log.count("EHCI schedule timeout:"),
+                             "descriptor_wait_timeouts": log.count("descriptor completion still pending after 5 seconds"),
                              "port_reset_failure_observed": any(re.search(r"(?i)port .*reset timed out|enumeration failed, message 1073807362|reason 0x40010002", line) for line in events),
                              "pata_dma_high_address_assertion": "SgList->Elements[i].Address.HighPart == 0" in log and "pata_io.c" in log,
                              "ram_mb": 2048 if mode in ("ehci-2g", "usb-ehci-2g") else 4096,
@@ -754,7 +758,11 @@ jobs:
                       raise SystemExit("EHCI guest driver activity not observed; test coverage unverified")
                   if summary["ehci_handoff_errors"]:
                       raise SystemExit("EHCI firmware handoff failed; inspect COM1")
+                  if summary["ehci_schedule_timeouts"] or summary["descriptor_wait_timeouts"]:
+                      raise SystemExit("EHCI schedule or USB descriptor completion timed out; inspect COM1")
                   if mode in raw_usb_modes:
+                      if not summary["ehci_descriptor_submissions"] or not summary["ehci_descriptor_completions"]:
+                          raise SystemExit("EHCI descriptor submission/completion coverage not verified")
                       if not summary["ehci_handoff_observed"] or not summary["ep0_open_completions"] or not summary["descriptor_completions"]:
                           raise SystemExit("EHCI handoff or EP0/descriptor diagnostics not observed")
                       if not summary["xhci_driver_seen"] or not summary["boot_drivers_loaded"]:
