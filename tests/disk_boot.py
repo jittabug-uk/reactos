@@ -32,7 +32,7 @@ def call(io,command,args=None):
 
 def send(io,word):
     for key in [*word,"ret"]:
-        call(io,"send-key",{"keys":[{"type":"qcode","data":{" ":"spc"}.get(key,key)}],"hold-time":50})
+        call(io,"send-key",{"keys":[{"type":"qcode","data":{" ":"spc",".":"dot"}.get(key,key)}],"hold-time":50})
         time.sleep(.11)
 
 with tempfile.TemporaryDirectory(prefix="ninja-diskboot-") as td:
