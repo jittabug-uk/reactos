@@ -10,10 +10,11 @@
 #include "partition.h"
 #include "volume.h"
 #include "fat32.h"
+#include "ntfs_recipe.h"
 #define MULTIBOOT2_MAGIC 0x36d76289U
 #define MAP_LIMIT 0x100000000ULL
 #define MAX_MBI 0x100000U
-#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.5"
+#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.6"
 
 struct __attribute__((packed)) idt_gate {
     uint16_t offset_low,selector;
@@ -192,7 +193,7 @@ static void probe_ahci(const struct pci_device *p){
         logstr("  SATA LINK UP PORT ");logdec(port);logstr(" SIGNATURE ");short_hex(signatures[port],8);emit('\n');
     }
     if(!present)logstr("  NO ACTIVE SATA LINKS OBSERVED\n");
-    logstr("  AHCI SATA READS; GUARDED FAT32 FORMAT\n");
+    logstr("  AHCI SATA READS; GUARDED FORMAT\n");
 }
 static void log_ahci_error(void){
     const struct ahci_diag *d=ahci_diagnostic();
@@ -335,9 +336,17 @@ static void shell_volumes(unsigned disk){
     }
     logstr("NO DISK WRITES\n");
 }
+static struct ntfs_recipe recipes[4];
+static unsigned recipe_count;
+static const struct ntfs_recipe *find_recipe(uint64_t first,uint64_t len){
+    for(unsigned i=0;i<recipe_count;i++)if(recipes[i].first==first&&recipes[i].sectors==len)return &recipes[i];
+    return NULL;
+}
 static struct {
-    int active;
+    int active,ntfs;
     unsigned disk,part;
+    uint64_t first,sectors;
+    struct ntfs_recipe recipe;
     uint32_t token;
     uint64_t deadline;
     struct ahci_disk identity;
@@ -351,10 +360,10 @@ static int same_disk(const struct ahci_disk *a,const struct ahci_disk *b){
 static void format_preview(char *args){
     pending.active=0;
     char *fs=next_word(&args);
-    if(fs&&equal(fs,"ntfs")){logstr("NTFS FORMAT NOT IMPLEMENTED. USE VOLUMES TO DETECT NTFS.\n");return;}
+    int ntfs=fs&&equal(fs,"ntfs");
     unsigned disk,part;
-    if(!fs||!equal(fs,"fat32")||!number(next_word(&args),&disk)||!number(next_word(&args),&part)||
-       next_word(&args)||!part||part>4){logstr("USAGE: FORMAT FAT32 DISK PART (MBR ONLY)\n");return;}
+    if(!fs||(!ntfs&&!equal(fs,"fat32"))||!number(next_word(&args),&disk)||!number(next_word(&args),&part)||
+       next_word(&args)||!part||part>4){logstr("USAGE: FORMAT FAT32|NTFS DISK PART (MBR ONLY)\n");return;}
     if(disk>=ahci_probe()){logstr("NO SUCH AHCI DISK\n");return;}
     const struct ahci_disk *d=ahci_get(disk);
     if(!d->lba48||!d->flush_ext){logstr("DISK DOES NOT SUPPORT REQUIRED ATA WRITE/FLUSH COMMANDS\n");return;}
@@ -372,14 +381,23 @@ static void format_preview(char *args){
     for(unsigned i=0;i<512;i++)token=(token^pending.mbr[i])*16777619u;
     for(unsigned i=0;i<20;i++)token=(token^d->serial[i])*16777619u;
     token^=(uint32_t)timer_ticks()^(disk<<20)^part;
-    if(!fat32_plan(p->first,len,token,&pending.plan)){logstr("PARTITION SIZE NOT SUPPORTED FOR FAT32\n");return;}
+    if(ntfs){
+        const struct ntfs_recipe *r=find_recipe(p->first,len);
+        if(!r){logstr("NO VERIFIED NTFS RECIPE FOR THIS EXACT PARTITION GEOMETRY\n");return;}
+        if(!ntfs_recipe_validate(r->data,r->size,&pending.recipe)){
+            logstr("NTFS RECIPE INVALID; NO WRITES\n");return;
+        }
+    }else if(!fat32_plan(p->first,len,token,&pending.plan)){
+        logstr("PARTITION SIZE NOT SUPPORTED FOR FAT32\n");return;
+    }
+    pending.ntfs=ntfs;pending.first=p->first;pending.sectors=len;
     pending.identity=*d;pending.disk=disk;pending.part=part;
     pending.token=token;pending.deadline=timer_ticks()+12000;pending.active=1;
     logstr("FORMAT PREVIEW ONLY - NO WRITES\nDISK ");logdec(disk);emit(' ');logstr(d->model);emit('\n');
     logstr("PARTITION ");logdec(part);logstr(" START ");logdec(p->first);logstr(" SECTORS ");logdec(len);emit('\n');
     show_volume(pending.vbr,len);
-    logstr("FAT32 QUICK FORMAT WILL DESTROY EXISTING FILE ACCESS.\n");
-    logstr("MBR TYPE WILL CHANGE TO 0C. NOT A SECURE ERASE.\n");
+    logstr(ntfs?"VERIFIED NTFS TEMPLATE QUICK FORMAT: EXISTING FILES LOST.\n":"FAT32 QUICK FORMAT WILL DESTROY EXISTING FILE ACCESS.\n");
+    logstr(ntfs?"MBR TYPE WILL BE 07. NOT A SECURE ERASE.\n":"MBR TYPE WILL BE 0C. NOT A SECURE ERASE.\n");
     logstr("BACK UP FIRST. CONFIRM ONLY IF THIS IS THE RIGHT PARTITION.\n");
     logstr("TYPE WITHIN 120 SECONDS: ERASE ");logdec(disk);emit(' ');logdec(part);emit(' ');short_hex(token,8);emit('\n');
     logstr("OR TYPE CANCEL.\n");
@@ -406,29 +424,31 @@ static void format_confirm(char *args){
     uint8_t mbr[512],vbr[512];
     if(disk>=ahci_probe()||!same_disk(ahci_get(disk),&pending.identity)||
        !ahci_read(ahci_get(disk),0,mbr)||!bytes_equal(mbr,pending.mbr,512)||
-       !ahci_read(ahci_get(disk),pending.plan.start,vbr)||!bytes_equal(vbr,pending.vbr,512)){
+       !ahci_read(ahci_get(disk),pending.first,vbr)||!bytes_equal(vbr,pending.vbr,512)){
         logstr("ERASE DENIED - DISK OR PARTITION CHANGED; NO WRITES\n");return;
     }
     const struct ahci_disk *d=ahci_get(disk);
-    struct format_context ctx={d,pending.plan.start,pending.plan.total};
+    struct format_context ctx={d,pending.first,pending.sectors};
     const struct fat32_ops ops={format_read,format_write,format_flush,format_progress};
     logstr("FORMATTING CONFIRMED PARTITION. DO NOT POWER OFF.\n");
-    if(!fat32_format(&pending.plan,&ops,&ctx)){
+    int success=pending.ntfs?ntfs_recipe_apply(&pending.recipe,&ops,&ctx):fat32_format(&pending.plan,&ops,&ctx);
+    if(!success){
         logstr("FORMAT FAILED OR INCOMPLETE. PARTITION MAY BE DAMAGED.\n");log_ahci_error();return;
     }
-    /* Change only the selected entry's type byte, after verified FAT metadata. */
+    /* Change only the selected entry's type byte, after verified filesystem metadata. */
     if(!ahci_read(d,0,mbr)||!bytes_equal(mbr,pending.mbr,512)){
-        logstr("FAT32 WRITTEN; MBR CHANGED, TYPE UPDATE REFUSED\n");return;
+        logstr("FILESYSTEM WRITTEN; MBR CHANGED, TYPE UPDATE REFUSED\n");return;
     }
     unsigned type_offset=446+(part-1)*16+4;
-    if(mbr[type_offset]!=0x0c){
-        mbr[type_offset]=0x0c;
+    uint8_t new_type=pending.ntfs?0x07:0x0c;
+    if(mbr[type_offset]!=new_type){
+        mbr[type_offset]=new_type;
         if(!ahci_write_many(d,0,1,mbr)||!ahci_flush(d)||!ahci_read(d,0,vbr)||!bytes_equal(mbr,vbr,512)){
-            logstr("FAT32 WRITTEN; MBR UPDATE FAILED OR NOT VERIFIED\n");log_ahci_error();return;
+            logstr("FILESYSTEM WRITTEN; MBR UPDATE FAILED OR NOT VERIFIED\n");log_ahci_error();return;
         }
     }
-    logstr("[OK] FAT32 QUICK FORMAT VERIFIED\n");
-    logstr("PARTITION TYPE 0C; NO BOOTLOADER INSTALLED\n");
+    logstr(pending.ntfs?"[OK] NTFS QUICK FORMAT VERIFIED\n":"[OK] FAT32 QUICK FORMAT VERIFIED\n");
+    logstr(pending.ntfs?"PARTITION TYPE 07; NO OS BOOTLOADER INSTALLED\n":"PARTITION TYPE 0C; NO BOOTLOADER INSTALLED\n");
 }
 static void command_execute(char *line){
     for(unsigned i=0;line[i];i++)if(line[i]>='A'&&line[i]<='Z')line[i]+=32;
@@ -539,6 +559,26 @@ static void initialize_memory(const uint8_t *mbi,uint32_t total,const uint8_t *m
     }else logstr("NO USABLE RAM ABOVE 4 GiB\n");
     shell_memory();
 }
+static void load_ntfs_recipes(const uint8_t *mbi,uint32_t total){
+    for(uint32_t off=8;off+8<=total;){
+        const uint8_t *tag=mbi+off;uint32_t type=read32(tag),len=read32(tag+4);
+        if(!type)break;
+        if(type==3&&len>=17&&contains_word(tag+16,len-16,"ninja-ntfs")){
+            uint64_t start=read32(tag+8),end=read32(tag+12);
+            if(start>=0x100000&&end>start&&
+               !(start<(uintptr_t)__kernel_end&&end>(uintptr_t)__kernel_start)&&
+               !(start<(uintptr_t)mbi+total&&end>(uintptr_t)mbi)&&
+               !(framebuffer_size&&start<framebuffer_base+framebuffer_size&&end>framebuffer_base)&&recipe_count<4){
+                struct ntfs_recipe r;
+                if(ntfs_recipe_validate((const uint8_t *)(uintptr_t)start,(uint32_t)(end-start),&r)&&
+                   !find_recipe(r.first,r.sectors))recipes[recipe_count++]=r;
+                else logstr("WARNING: NTFS RECIPE REJECTED\n");
+            }else logstr("WARNING: NTFS RECIPE MODULE RANGE REJECTED\n");
+        }
+        off+=(len+7)&~7u;
+    }
+    logstr("VERIFIED NTFS FORMAT RECIPES: ");logdec(recipe_count);emit('\n');
+}
 __attribute__((noreturn)) void kernel_main(uint32_t magic,uint32_t info){
     report_reset();
     qemu_debugcon=detect_qemu_tcg();
@@ -602,6 +642,7 @@ __attribute__((noreturn)) void kernel_main(uint32_t magic,uint32_t info){
         panic("UNEXPECTED RETURN FROM UD2");
     }
     initialize_memory(mbi,total,mmap,fb);
+    load_ntfs_recipes(mbi,total);
     int kbd=legacy_devices_init();
     logstr(kbd?"[OK] PS/2 KEYBOARD INITIALIZED\n":"WARNING: PS/2 KEYBOARD UNAVAILABLE\n");
     logstr("STARTING PIT TIMER AND LEGACY INTERRUPTS\n");
@@ -613,6 +654,6 @@ __attribute__((noreturn)) void kernel_main(uint32_t magic,uint32_t info){
     ahci_set_framebuffer(framebuffer_base,framebuffer_size);
     pci_scan();
     logstr("[OK] PCI HARDWARE ENUMERATED: ");logdec(pci_total());emit('\n');
-    logstr("NINJA-OS BOOT MILESTONE 5 REACHED\n");
+    logstr("NINJA-OS BOOT MILESTONE 6 REACHED\n");
     shell_loop();
 }

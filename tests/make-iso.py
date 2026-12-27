@@ -1,6 +1,6 @@
 """Use GRUB's standard BIOS and UEFI loader, no ReactOS files."""
 import pathlib, shutil, subprocess, sys, tempfile
-kernel,output,mode=sys.argv[1:]
+kernel,output,mode,*recipes=sys.argv[1:]
 for tool in ("grub-mkrescue","grub-file","xorriso","mformat"):
     if not shutil.which(tool):
         raise SystemExit(f"Missing {tool}; install GRUB BIOS/UEFI ISO build tools")
@@ -9,7 +9,12 @@ with tempfile.TemporaryDirectory() as temp:
     root=pathlib.Path(temp)
     (root/"boot/grub").mkdir(parents=True)
     shutil.copyfile(kernel,root/"boot/kernel.elf")
-    normal='menuentry "Ninja-OS" {\n multiboot2 /boot/kernel.elf\n boot\n}\n'
+    modules=""
+    for recipe in recipes:
+        source=pathlib.Path(recipe)
+        shutil.copyfile(source,root/"boot"/source.name)
+        modules+=f" module2 /boot/{source.name} ninja-ntfs\n"
+    normal='menuentry "Ninja-OS" {\n multiboot2 /boot/kernel.elf\n'+modules+' boot\n}\n'
     panic='menuentry "Ninja-OS - intentional crash test" {\n multiboot2 /boot/kernel.elf panic-test\n boot\n}\n'
     (root/"boot/grub/grub.cfg").write_text(
         "set timeout=3\nset default="+("1" if mode=="panic-test" else "0")+"\n"+

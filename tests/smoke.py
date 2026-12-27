@@ -1,6 +1,7 @@
 """Run QEMU from the independent ISO and exercise its keyboard-driven shell."""
-import argparse,hashlib,json,pathlib,re,shutil,socket,struct,subprocess,time
+import argparse,hashlib,json,pathlib,re,shutil,socket,struct,subprocess,tempfile,time
 from disk_fixture import mbr_image,gpt_image,fnv
+from ntfs_recipe import parse,checks,GEOMETRIES
 
 p=argparse.ArgumentParser()
 p.add_argument("iso");p.add_argument("firmware",choices=["bios","uefi"])
@@ -12,7 +13,7 @@ out=pathlib.Path(a.output).resolve();out.mkdir(parents=True,exist_ok=True)
 log=out/("NinjaOS-Crash.txt" if a.mode=="panic" else "NinjaOS-Boot.txt")
 log.unlink(missing_ok=True)
 # Keep the UNIX path short regardless of checkout directory.
-sock=pathlib.Path("/tmp")/f"ninja-v05-{__import__('os').getpid()}.sock"
+sock=pathlib.Path("/tmp")/f"ninja-v06-{__import__('os').getpid()}.sock"
 sock.unlink(missing_ok=True)
 cmd=["qemu-system-x86_64","-machine","pc,accel=tcg","-cpu",a.cpu+",+hypervisor",
      "-m",str(a.memory),"-smp","1","-display","none","-monitor","none",
@@ -54,6 +55,32 @@ if do_format:
     fmt_hash=hashlib.sha256(fmt_before).hexdigest()
     cmd+=["-drive",f"file={fmt_path},format=raw,if=none,id=formatdisk,cache=writeback",
           "-device","ide-hd,drive=formatdisk,bus=sata.1,serial=NINJA-FORMAT-TEST"]
+    # A sparse exact-geometry surrogate for the Acer's disk. Only the
+    # disposable host file is writable, never a user disk.
+    big_tmp=tempfile.TemporaryDirectory(prefix="ninja-big-ntfs-")
+    big_path=pathlib.Path(big_tmp.name)/"acer.raw"
+    big_first,big_len=GEOMETRIES["acer"];big_disk_sectors=468862128
+    big_mbr=bytearray(512)
+    struct.pack_into("<B3xB3xII",big_mbr,446,0x80,0x07,2048,204800)
+    struct.pack_into("<B3xB3xII",big_mbr,462,0,0x07,big_first,big_len)
+    big_mbr[510:512]=b"\x55\xaa"
+    with big_path.open("w+b") as f:
+        f.truncate(big_disk_sectors*512);f.write(big_mbr)
+        for pos in (2048,big_first-1,big_first,big_first+big_len-1,big_first+big_len,big_disk_sectors-1):
+            f.seek(pos*512);f.write(b"\xa5"*512)
+    def hash_region(path,off,n):
+        h=hashlib.sha256()
+        with path.open("rb") as f:
+            f.seek(off)
+            while n:
+                b=f.read(min(n,1024*1024))
+                if not b:raise RuntimeError("short guard read")
+                h.update(b);n-=len(b)
+        return h.hexdigest()
+    big_prefix=hash_region(big_path,0,big_first*512)
+    big_suffix=hash_region(big_path,(big_first+big_len)*512,(big_disk_sectors-big_first-big_len)*512)
+    cmd+=["-drive",f"file={big_path},format=raw,if=none,id=bigdisk,cache=writeback",
+          "-device","ide-hd,drive=bigdisk,bus=sata.2,serial=NINJA-ACER-TEST"]
 if a.firmware=="uefi":
     targets=[(pathlib.Path("/usr/share/OVMF/OVMF_CODE_4M.fd"),pathlib.Path("/usr/share/OVMF/OVMF_VARS_4M.fd")),
              (pathlib.Path("/usr/share/OVMF/OVMF_CODE.fd"),pathlib.Path("/usr/share/OVMF/OVMF_VARS.fd"))]
@@ -61,7 +88,7 @@ if a.firmware=="uefi":
     if not fw:raise SystemExit("OVMF firmware files not found")
     vars=out/"OVMF_VARS.fd";shutil.copyfile(fw[1],vars)
     cmd+=["-drive",f"if=pflash,format=raw,readonly=on,file={fw[0]}","-drive",f"if=pflash,format=raw,file={vars}"]
-common=["NINJA-OS INDEPENDENT KERNEL V0.5","[OK] X86-64 LONG MODE","[OK] EXCEPTION HANDLERS INSTALLED","[OK] BOOT TAGS VALIDATED",
+common=["NINJA-OS INDEPENDENT KERNEL V0.6","[OK] X86-64 LONG MODE","[OK] EXCEPTION HANDLERS INSTALLED","[OK] BOOT TAGS VALIDATED",
         "[OK] EARLY REPORT BUFFER READY",
         "FIRMWARE: UEFI" if a.firmware=="uefi" else "FIRMWARE: LEGACY OR UNSPECIFIED"]
 if a.cpu=="SandyBridge": common+=["CPU VENDOR: GenuineIntel"]
@@ -100,9 +127,9 @@ with (out/"qemu.log").open("wb") as qlog:
         else:
             wait_markers(q,common+["[OK] PHYSICAL PAGE ALLOCATOR SELF TEST","[OK] VIRTUAL PAGE MAPPING SELF TEST",
                        "[OK] PS/2 KEYBOARD INITIALIZED","[OK] TIMER INTERRUPTS RECEIVED",
-                       "[OK] PCI HARDWARE ENUMERATED:",
+                       "[OK] PCI HARDWARE ENUMERATED:","VERIFIED NTFS FORMAT RECIPES: 2",
                        "[OK] HIGH MEMORY ABOVE 4 GiB SELF TEST" if a.memory>=4096 else "NO USABLE RAM ABOVE 4 GiB",
-                       "NINJA-OS BOOT MILESTONE 5 REACHED","NINJA-OS SHELL READY","NINJA> "],150)
+                       "NINJA-OS BOOT MILESTONE 6 REACHED","NINJA-OS SHELL READY","NINJA> "],150)
             with socket.socket(socket.AF_UNIX) as s:
                 s.settimeout(10);s.connect(str(sock))
                 with s.makefile("rwb") as io:
@@ -127,7 +154,7 @@ with (out/"qemu.log").open("wb") as qlog:
                     wait_markers(q,["NINJA> pci","PCI DEVICES: "],15)
                     send_command(io,"disks")
                     required=["NINJA> disks","IDE CONTROLLER","READABLE ATA DISKS: 1","ATA DISK 0"]
-                    if a.firmware=="bios":required+=["AHCI CONTROLLER","AHCI SATA READS; GUARDED FAT32 FORMAT","SATA LINK UP PORT 0","READABLE AHCI DISKS: 2" if do_format else "READABLE AHCI DISKS: 1","AHCI DISK 0 PORT 0"]
+                    if a.firmware=="bios":required+=["AHCI CONTROLLER","AHCI SATA READS; GUARDED FORMAT","SATA LINK UP PORT 0","READABLE AHCI DISKS: 3" if do_format else "READABLE AHCI DISKS: 1","AHCI DISK 0 PORT 0"]
                     wait_markers(q,required,30)
                     send_command(io,"read0")
                     kind="AHCI" if a.firmware=="bios" else "ATA"
@@ -144,8 +171,8 @@ with (out/"qemu.log").open("wb") as qlog:
                     if do_format:
                         send_command(io,"volumes 1")
                         wait_markers(q,["NINJA> volumes 1","NTFS BOOT SECTOR RECOGNIZED"],30)
-                        send_command(io,"format ntfs 1 2")
-                        wait_markers(q,["NTFS FORMAT NOT IMPLEMENTED"],10)
+                        send_command(io,"format ntfs 0 1")
+                        wait_markers(q,["FORMAT REQUIRES A VALID MBR TABLE; NO WRITES"],20)
                         send_command(io,"format fat32 1 1")
                         wait_markers(q,["REFUSED: ONLY NON-ACTIVE PRIMARY DATA PARTITIONS"],20)
                         start=len(content())
@@ -166,6 +193,26 @@ with (out/"qemu.log").open("wb") as qlog:
                         wait_markers(q,["[OK] FAT32 QUICK FORMAT VERIFIED","PARTITION TYPE 0C"],120)
                         send_command(io,"volumes 1")
                         wait_markers(q,["FAT32 BOOT SECTOR RECOGNIZED"],30)
+                        # Verify FAT before converting it back to NTFS.
+                        final=fmt_path.read_bytes()
+                        fmt_before[466]=0x0c
+                        if final[:fmt_start*512]!=fmt_before[:fmt_start*512] or final[(fmt_start+fmt_len)*512:]!=fmt_before[(fmt_start+fmt_len)*512:]:
+                            raise RuntimeError("FAT format modified adjacent bytes")
+                        volume=out/"fat32-after.raw";volume.write_bytes(final[fmt_start*512:(fmt_start+fmt_len)*512])
+                        subprocess.run(["fsck.fat","-n",str(volume)],check=True)
+                        subprocess.run(["mdir","-i",str(volume),"::"],check=True);volume.unlink()
+                        print("PASS: independent FAT verification before NTFS format")
+                        for target in (1,2):
+                            start=len(content())
+                            send_command(io,f"format ntfs {target} 2")
+                            txt=wait_markers(q,["VERIFIED NTFS TEMPLATE QUICK FORMAT",f"TYPE WITHIN 120 SECONDS: ERASE {target} 2 ","OR TYPE CANCEL."],45,start)
+                            match=re.search(rf"ERASE {target} 2 ([0-9A-F]{{8}})",txt[start:])
+                            if not match:raise RuntimeError("NTFS format token not found")
+                            send_command(io,f"erase {target} 2 "+match.group(1).lower())
+                            wait_markers(q,["[OK] NTFS QUICK FORMAT VERIFIED","PARTITION TYPE 07"],300,start)
+                            start=len(content())
+                            send_command(io,f"volumes {target}")
+                            wait_markers(q,["NTFS BOOT SECTOR RECOGNIZED"],30,start)
                     send_command(io,"halt")
                     wait_markers(q,["NINJA> halt","HALTING SAFELY."],10)
             if "NINJA-OS CRASH REPORT" in content():raise RuntimeError("unexpected crash")
@@ -185,13 +232,25 @@ for path,digest in fixtures:
     print(f"PASS: unchanged fixture {path.name}")
 if do_format:
     final=fmt_path.read_bytes()
-    type_offset=462+4
-    fmt_before[type_offset]=0x0c
+    fmt_before[466]=0x07
     if final[:fmt_start*512]!=fmt_before[:fmt_start*512] or final[(fmt_start+fmt_len)*512:]!=fmt_before[(fmt_start+fmt_len)*512:]:
-        raise SystemExit("FAIL: format modified data outside selected partition and type byte")
-    volume=out/"fat32-after.raw";volume.write_bytes(final[fmt_start*512:(fmt_start+fmt_len)*512])
-    subprocess.run(["fsck.fat","-n","-v",str(volume)],check=True)
-    subprocess.run(["mdir","-i",str(volume),"::"],check=True)
-    print("PASS: NTFS recognition, guarded FAT32 format, exact MBR update, untouched neighboring partitions, host FAT check")
-    volume.unlink();fmt_path.unlink()
+        raise SystemExit("FAIL: NTFS format modified data outside selected partition")
+    build=pathlib.Path(a.iso).resolve().parent
+    for name,path,first,length in (("small",fmt_path,fmt_start,fmt_len),("acer",big_path,big_first,big_len)):
+        recipe=(build/f"ntfs-{name}.ntr").read_bytes()
+        volume=pathlib.Path(big_tmp.name)/f"verify-{name}.raw"
+        with path.open("rb") as f,volume.open("w+b") as v:
+            v.truncate(length*512)
+            for lba,expected in parse(recipe):
+                f.seek((first+lba)*512);actual=f.read(len(expected))
+                if actual!=expected:raise SystemExit(f"FAIL: NTFS {name} metadata differs at sector {lba}")
+                v.seek(lba*512);v.write(actual)
+            if name=="small":
+                f.seek(first*512);v.seek(0);v.write(f.read(length*512))
+        checks(volume);volume.unlink()
+        print(f"PASS: exact {name} NTFS metadata written and independently checked")
+    if hash_region(big_path,0,big_first*512)!=big_prefix or hash_region(big_path,(big_first+big_len)*512,(big_disk_sectors-big_first-big_len)*512)!=big_suffix:
+        raise SystemExit("FAIL: Acer geometry neighboring partition modified")
+    print("PASS: exact Acer geometry, untouched neighboring sectors, guarded NTFS format")
+    fmt_path.unlink();big_tmp.cleanup()
 print(f"PASS: {a.firmware} {a.mode}, {a.cpu}, {a.memory} MiB RAM")
