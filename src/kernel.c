@@ -4,10 +4,12 @@
 #include "console.h"
 #include "memory.h"
 #include "devices.h"
+#include "pci.h"
+#include "ata.h"
 #define MULTIBOOT2_MAGIC 0x36d76289U
 #define MAP_LIMIT 0x100000000ULL
 #define MAX_MBI 0x100000U
-#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.2"
+#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.3"
 
 struct __attribute__((packed)) idt_gate {
     uint16_t offset_low,selector;
@@ -71,7 +73,7 @@ static void panic_header(void){
 }
 static __attribute__((noreturn)) void panic_footer(void) {
     logstr("REPORT BUFFER RETAINED IN RAM\n");
-    logstr("FILE EXPORT NOT AVAILABLE UNTIL STORAGE DRIVER IS IMPLEMENTED\n");
+    logstr("FILE EXPORT NOT AVAILABLE; STORAGE IS READ ONLY\n");
     logstr("===== END NINJA-OS CRASH REPORT =====\n");
     halt_forever();
 }
@@ -140,7 +142,87 @@ static int equal(const char *a,const char *b){
 static void shell_memory(void){
     logstr("FREE MAPPED 4K PAGES: ");logdec(pmm_free_count());emit('\n');
     logstr("FREE MAPPED RAM MiB: ");logdec(pmm_free_count()/256);emit('\n');
-    logstr("ABOVE 4 GiB NOT ALLOCATED IN V0.2\n");
+    logstr("PHYSICAL ALLOCATOR LIMIT: 64 GiB\n");
+}
+static void short_hex(uint32_t v,unsigned digits){
+    static const char hex[]="0123456789ABCDEF";
+    for(unsigned n=digits;n;n--)emit(hex[(v>>((n-1)*4))&15]);
+}
+static void pci_location(const struct pci_device *p){
+    short_hex(p->bus,2);emit(':');short_hex(p->slot,2);emit('.');short_hex(p->function,1);
+}
+static void shell_pci(void){
+    for(unsigned i=0;i<pci_count();i++){
+        const struct pci_device *p=pci_get(i);
+        pci_location(p);emit(' ');short_hex(p->vendor,4);emit(':');short_hex(p->device_id,4);
+        logstr(" CLASS ");short_hex(p->class_code,2);short_hex(p->subclass,2);short_hex(p->interface,2);emit('\n');
+    }
+    logstr("PCI DEVICES: ");logdec(pci_total());emit('\n');
+    if(pci_total()>pci_count())logstr("PCI LIST TRUNCATED\n");
+}
+static uint32_t mmio32(volatile uint8_t *p,unsigned off){return *(volatile uint32_t *)(p+off);}
+static uint64_t framebuffer_base,framebuffer_size;
+static void probe_ahci(const struct pci_device *p){
+    logstr("AHCI CONTROLLER ");pci_location(p);emit('\n');
+    uint32_t base=p->bar5&~0xfu;
+    if(p->header||!(p->command&2)||!base||(p->bar5&7)||p->bar5==UINT32_MAX){
+        logstr("  BAR UNAVAILABLE; NO REGISTER ACCESS\n");return;
+    }
+    if(framebuffer_size&&framebuffer_base<((uint64_t)base+0x1100)&&
+       (uint64_t)base<framebuffer_base+framebuffer_size){
+        logstr("  FRAMEBUFFER OVERLAP; NO REGISTER ACCESS\n");return;
+    }
+    volatile uint8_t *r=vm_mmio_map(base,0x1100);
+    if(!r){logstr("  MMIO NOT SAFELY MAPPABLE\n");return;}
+    uint32_t ghc=mmio32(r,4),cap=mmio32(r,0),pi=mmio32(r,0xc);
+    uint32_t present=0,signatures[32]={0};
+    int enabled=ghc!=UINT32_MAX&&cap!=UINT32_MAX&&(ghc&(1u<<31));
+    if(enabled)for(unsigned port=0;port<=(cap&31);port++)if(pi&(1u<<port)){
+        unsigned off=0x100+0x80*port;
+        uint32_t status=mmio32(r,off+0x28);
+        if((status&15)==3){present|=1u<<port;signatures[port]=mmio32(r,off+0x24);}
+    }
+    vm_mmio_unmap();
+    if(!enabled){logstr("  AHCI MODE NOT ENABLED; NO PORT PROBE\n");return;}
+    for(unsigned port=0;port<32;port++)if(present&(1u<<port)){
+        logstr("  SATA LINK UP PORT ");logdec(port);logstr(" SIGNATURE ");short_hex(signatures[port],8);emit('\n');
+    }
+    if(!present)logstr("  NO ACTIVE SATA LINKS OBSERVED\n");
+    logstr("  AHCI DATA TRANSFERS NOT IMPLEMENTED\n");
+}
+static void shell_disks(void){
+    unsigned controllers=0;
+    for(unsigned i=0;i<pci_count();i++){
+        const struct pci_device *p=pci_get(i);
+        if(p->class_code!=1)continue;
+        controllers++;
+        if(p->subclass==6&&p->interface==1)probe_ahci(p);
+        else {
+            logstr(p->subclass==1?"IDE CONTROLLER ":"OTHER STORAGE CONTROLLER ");
+            pci_location(p);emit('\n');
+        }
+    }
+    logstr("STORAGE CONTROLLERS: ");logdec(controllers);emit('\n');
+    unsigned count=ata_probe();
+    for(unsigned i=0;i<count;i++){
+        const struct ata_disk *d=ata_get(i);
+        logstr("ATA DISK ");logdec(i);emit(' ');logstr(d->model);
+        logstr(" SECTORS: ");logdec(d->sectors);emit('\n');
+    }
+    logstr("READABLE ATA DISKS: ");logdec(count);emit('\n');
+    logstr("NO DISK WRITES\n");
+}
+static void shell_read0(void){
+    /* Only explicit shell request reads media, never during boot. */
+    if(!ata_probe()){logstr("NO SUPPORTED ATA DISK; AHCI READS NOT YET AVAILABLE\n");return;}
+    uint8_t sector[512];
+    if(!ata_read0(ata_get(0),sector)){logstr("ATA SECTOR READ FAILED\n");return;}
+    uint32_t hash=2166136261u;
+    for(unsigned n=0;n<512;n++)hash=(hash^sector[n])*16777619u;
+    logstr("[OK] ATA DISK 0 LBA 0 READ: 512 BYTES\n");
+    logstr("FNV1A32 ");short_hex(hash,8);emit('\n');
+    logstr(sector[510]==0x55&&sector[511]==0xaa?"MBR SIGNATURE: 55AA\n":"MBR SIGNATURE NOT PRESENT\n");
+    logstr("NO DISK WRITES\n");
 }
 static void command_execute(char *line){
     while(*line==' ')line++;
@@ -148,10 +230,13 @@ static void command_execute(char *line){
     while(len&&line[len-1]==' ')line[--len]=0;
     for(unsigned i=0;i<len;i++)if(line[i]>='A'&&line[i]<='Z')line[i]+=32;
     if(!*line)return;
-    if(equal(line,"help"))logstr("COMMANDS: HELP MEM TICKS CPU ABOUT CLEAR HALT\n");
+    if(equal(line,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 ABOUT CLEAR HALT\n");
     else if(equal(line,"mem"))shell_memory();
     else if(equal(line,"ticks")){logstr("PIT TICKS: ");logdec(timer_ticks());emit('\n');}
     else if(equal(line,"cpu"))log_cpu();
+    else if(equal(line,"pci"))shell_pci();
+    else if(equal(line,"disks"))shell_disks();
+    else if(equal(line,"read0"))shell_read0();
     else if(equal(line,"about"))logstr(BUILD_ID "\nINDEPENDENT AMD64 SHELL: NO DISK WRITES\n");
     else if(equal(line,"clear"))console_clear();
     else if(equal(line,"halt")){logstr("NO DISK WRITES. HALTING SAFELY.\n");halt_forever();}
@@ -176,7 +261,9 @@ static void initialize_memory(const uint8_t *mbi,uint32_t total,const uint8_t *m
     pmm_reset();
     for(uint32_t off=16;off<size;off+=entry){
         const uint8_t *m=mmap+off;
-        if(read32(m+16)==1)pmm_add_usable(read64(m),read64(m+8));
+        uint64_t base=read64(m),len=read64(m+8);
+        if(read32(m+16)==1&&base<PMM_LOW_LIMIT)
+            pmm_add_usable(base,len>PMM_LOW_LIMIT-base?PMM_LOW_LIMIT-base:len);
     }
     /* Non-usable entries take precedence over overlapping usable entries. */
     for(uint32_t off=16;off<size;off+=entry){
@@ -197,9 +284,26 @@ static void initialize_memory(const uint8_t *mbi,uint32_t total,const uint8_t *m
         }
         off+=(length+7)&~7u;
     }
+    /* Only admit high pages after establishing their identity mappings.
+     * Page-table allocations cannot use unmapped or reserved frames. */
+    for(uint32_t off=16;off<size;off+=entry){
+        const uint8_t *m=mmap+off;
+        uint64_t base=read64(m),len=read64(m+8);
+        if(read32(m+16)!=1||base>=PMM_LIMIT)continue;
+        uint64_t end=len>PMM_LIMIT-base?PMM_LIMIT:base+len;
+        if(base<PMM_LOW_LIMIT)base=PMM_LOW_LIMIT;
+        if(end<=base)continue;
+        if(!vm_extend_identity(base,end-base))panic("HIGH MEMORY MAPPING FAILED");
+        pmm_add_usable(base,end-base);
+    }
+    for(uint32_t off=16;off<size;off+=entry){
+        const uint8_t *m=mmap+off;
+        if(read32(m+16)!=1)pmm_reserve(read64(m),read64(m+8));
+    }
+    if(fb&&read32(fb+4)>=32)pmm_reserve(read64(fb+8),(uint64_t)read32(fb+16)*read32(fb+24));
     uint32_t before=pmm_free_count();
     if(before<16)panic("INSUFFICIENT MAPPED RAM");
-    uint64_t a=pmm_alloc(),b=pmm_alloc();
+    uint64_t a=pmm_alloc_range(0,PMM_LOW_LIMIT),b=pmm_alloc_range(0,PMM_LOW_LIMIT);
     if(!a||!b||a==b||!pmm_is_eligible(a)||!pmm_is_eligible(b))panic("PHYSICAL ALLOCATION FAILED");
     volatile uint64_t *x=(volatile uint64_t *)(uintptr_t)a,*y=(volatile uint64_t *)(uintptr_t)b;
     *x=UINT64_C(0x1234567890abcdef);*y=UINT64_C(0xfedcba0987654321);
@@ -208,6 +312,15 @@ static void initialize_memory(const uint8_t *mbi,uint32_t total,const uint8_t *m
     logstr("[OK] PHYSICAL PAGE ALLOCATOR SELF TEST\n");
     if(!vm_test()||pmm_free_count()!=before)panic("VIRTUAL PAGE ALIAS SELF TEST FAILED");
     logstr("[OK] VIRTUAL PAGE MAPPING SELF TEST\n");
+    uint64_t high=pmm_alloc_range(PMM_LOW_LIMIT,PMM_LIMIT);
+    if(high){
+        volatile uint64_t *h=(volatile uint64_t *)(uintptr_t)high;
+        *h=UINT64_C(0x4e494e4a41303321);
+        if(*h!=UINT64_C(0x4e494e4a41303321)||!pmm_free(high)||pmm_free_count()!=before)
+            panic("HIGH MEMORY SELF TEST FAILED");
+        logstr("[OK] HIGH MEMORY ABOVE 4 GiB SELF TEST\n");
+        field("TESTED HIGH PAGE ",high);
+    }else logstr("NO USABLE RAM ABOVE 4 GiB\n");
     shell_memory();
 }
 __attribute__((noreturn)) void kernel_main(uint32_t magic,uint32_t info){
@@ -239,6 +352,9 @@ __attribute__((noreturn)) void kernel_main(uint32_t magic,uint32_t info){
     if(!terminated)panic("MISSING BOOT TERMINATOR");
     if(fb&&read32(fb+4)>=32) {
         uint32_t size=read32(fb+4);
+        framebuffer_base=read64(fb+8);
+        framebuffer_size=(uint64_t)read32(fb+16)*read32(fb+24);
+        if(framebuffer_size>UINT64_MAX-framebuffer_base)framebuffer_size=0;
         console_init(read64(fb+8),read32(fb+16),read32(fb+20),read32(fb+24),
             fb[28],fb[29],size>=38?fb+32:NULL,efi);
     }else console_init(0,0,0,0,0,0,NULL,efi);
@@ -278,6 +394,8 @@ __attribute__((noreturn)) void kernel_main(uint32_t magic,uint32_t info){
     for(unsigned n=0;n<50000000&&timer_ticks()<3;n++)__asm__ volatile("pause");
     if(timer_ticks()<3)panic("PIT INTERRUPT DID NOT ARRIVE");
     logstr("[OK] TIMER INTERRUPTS RECEIVED\n");
-    logstr("NINJA-OS BOOT MILESTONE 2 REACHED\n");
+    pci_scan();
+    logstr("[OK] PCI HARDWARE ENUMERATED: ");logdec(pci_total());emit('\n');
+    logstr("NINJA-OS BOOT MILESTONE 3 REACHED\n");
     shell_loop();
 }

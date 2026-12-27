@@ -14,7 +14,7 @@ int vm_test(void){
     uint64_t frames[4]={0,0,0,0};
     if(pml4[256]!=0)return 0;
     for(unsigned i=0;i<4;i++){
-        frames[i]=pmm_alloc();
+        frames[i]=i<3?pmm_alloc_range(0,PMM_LOW_LIMIT):pmm_alloc();
         if(!frames[i]){
             for(unsigned j=0;j<i;j++)pmm_free(frames[j]);
             return 0;
@@ -38,4 +38,83 @@ int vm_test(void){
     __asm__ volatile("invlpg (%0)"::"r"((uintptr_t)SCRATCH):"memory");
     for(unsigned i=0;i<4;i++)if(!pmm_free(frames[i]))ok=0;
     return ok;
+}
+
+
+/* Extend the low-half identity map only for GiB blocks intersecting usable
+ * high memory. Page tables themselves must come from already-mapped low RAM.
+ * We never allocate reserved holes merely because they are mapped.
+ */
+extern uint64_t pdpt[512];
+int vm_extend_identity(uint64_t base,uint64_t len){
+    if(!len||base>=PMM_LIMIT)return 1;
+    uint64_t end=len>PMM_LIMIT-base?PMM_LIMIT:base+len;
+    if(end<=PMM_LOW_LIMIT)return 1;
+    if(base<PMM_LOW_LIMIT)base=PMM_LOW_LIMIT;
+    uint64_t first=base>>30,last=(end-1)>>30;
+    for(uint64_t i=first;i<=last;i++){
+        if(pdpt[i]&1)continue;
+        uint64_t a=pmm_alloc_range(0,PMM_LOW_LIMIT);
+        if(!a)return 0;
+        uint64_t *dir=(uint64_t *)(uintptr_t)a;
+        for(uint64_t n=0;n<512;n++)dir[n]=(i<<30)|(n<<21)|UINT64_C(0x83);
+        __asm__ volatile("":::"memory");
+        pdpt[i]=a|PRESENT_WRITE;
+    }
+    /* Reload CR3 to invalidate stale paging-structure caches. */
+    uint64_t cr3;__asm__ volatile("mov %%cr3,%0":"=r"(cr3));
+    __asm__ volatile("mov %0,%%cr3"::"r"(cr3):"memory");
+    return 1;
+}
+/* Temporarily split at most two identity-map 2 MiB pages, making the PCI
+ * register pages UC without a conflicting cacheable virtual alias.
+ * The original big mappings are restored on unmap. Single CPU only.
+ */
+static struct { uint64_t *entry, old, frame, base; } mmio_split[2];
+static unsigned mmio_count;
+static int pat_uc_confirmed(void){
+    uint32_t a,b,c,d;
+    __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(1),"c"(0));
+    if(!(d&(1u<<16)))return 0;
+    __asm__ volatile("rdmsr":"=a"(a),"=d"(d):"c"(0x277));
+    return (a>>24)==0;
+}
+static void flush_mapping(void){
+    uint64_t cr3;__asm__ volatile("mov %%cr3,%0":"=r"(cr3));
+    __asm__ volatile("mov %0,%%cr3"::"r"(cr3):"memory");
+}
+void vm_mmio_unmap(void){
+    for(unsigned n=0;n<mmio_count;n++)*mmio_split[n].entry=mmio_split[n].old;
+    flush_mapping();
+    for(unsigned n=0;n<mmio_count;n++)pmm_free(mmio_split[n].frame);
+    mmio_count=0;
+}
+volatile uint8_t *vm_mmio_map(uint64_t base,uint32_t length){
+    if(!length||length>8192||base<UINT64_C(0x80000000)||base>=PMM_LOW_LIMIT||
+       length>PMM_LOW_LIMIT-base||mmio_count||!pat_uc_confirmed())return NULL;
+    uint64_t start=base&~UINT64_C(4095),end=(base+length+4095)&~UINT64_C(4095);
+    for(uint64_t a=start;a<end;a+=4096)if(pmm_was_usable(a))return NULL;
+    uint64_t first=start&~UINT64_C(0x1fffff);
+    for(uint64_t block=first;block<end;block+=0x200000){
+        uint64_t *dir=(uint64_t *)(uintptr_t)(pdpt[block>>30]&~UINT64_C(4095));
+        uint64_t *entry=&dir[(block>>21)&511];
+        uint64_t old=*entry;
+        if((old&~UINT64_C(0x60))!=(block|UINT64_C(0x83))){vm_mmio_unmap();return NULL;}
+        uint64_t frame=pmm_alloc_range(0,PMM_LOW_LIMIT);
+        if(!frame){vm_mmio_unmap();return NULL;}
+        uint64_t *t=(uint64_t *)(uintptr_t)frame;
+        for(unsigned n=0;n<512;n++){
+            uint64_t a=block+(uint64_t)n*4096;
+            t[n]=a|((a>=start&&a<end)?UINT64_C(0x19):UINT64_C(3));
+        }
+        mmio_split[mmio_count].entry=entry;
+        mmio_split[mmio_count].old=old;
+        mmio_split[mmio_count].frame=frame;
+        mmio_split[mmio_count].base=block;
+        mmio_count++;
+        __asm__ volatile("":::"memory");
+        *entry=frame|3;
+    }
+    flush_mapping();
+    return (volatile uint8_t *)(uintptr_t)base;
 }

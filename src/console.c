@@ -28,6 +28,8 @@ static uint8_t glyph(char c, unsigned r) {
       case '+': return r==3?31:(r>=1&&r<=5?4:0);
       case '[': return r==0||r==6?14:8; case ']': return r==0||r==6?14:2;
       case '(': return r==0||r==6?2:4; case ')': return r==0||r==6?8:4;
+      case '>': return (uint8_t)(16u >> (r<=3?r:6-r));
+      case '<': return (uint8_t)(2u << (r<=3?r:6-r));
       case ',': return r==5?4:r==6?8:0;
       default: return r==0?14:r==1?17:r==2?2:r==3||r==4||r==6?4:0;
     }

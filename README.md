@@ -1,6 +1,6 @@
-# Ninja-OS — independent kernel v0.2
+# Ninja-OS — independent kernel v0.3
 
-This is the new independent AMD64 kernel second milestone, separate from the former
+This is the new independent AMD64 kernel third milestone, separate from the former
 ReactOS-based prototype. No ReactOS, Windows, or Linux kernel source code is
 included. The code is freestanding C and assembly with a small Multiboot2
 bootstrap. GRUB is used as a separate third-party bootloader for the first
@@ -12,8 +12,11 @@ milestone rather than writing our own firmware loaders immediately.
 - CPU vendor/signature and firmware memory-map reporting.
 - Early VGA text / linear framebuffer diagnostic output when supported.
 - Exception handlers for CPU vectors 0–31 and bounded crash-report text in RAM.
-- Safe physical page allocation below 4 GiB: firmware memory map, kernel, modules, loader data and video buffer reservations.
+- Safe physical page allocation in mapped RAM up to 64 GiB, including firmware-remapped RAM above 4 GiB: firmware memory map, kernel, modules, loader data and video buffer reservations.
 - Tested high-half virtual page alias mapped and unmapped without retaining frames.
+- Read-only PCI configuration enumeration and storage-controller detection.
+- AHCI register/active SATA link observation when firmware leaves a valid enabled BAR; no AHCI transfer/reset/ownership changes.
+- Legacy-compatible PCI IDE probing and read-only ATA PIO IDENTIFY and one explicit LBA 0 read. No ATA write commands.
 - Legacy PIC, 100 Hz PIT, PS/2 keyboard and a simple command shell.
 - QEMU-only debugcon report capture (no physical serial port and no Ethernet).
 - Intentionally trigger invalid opcode exception with the separate test ISO.
@@ -23,12 +26,12 @@ milestone rather than writing our own firmware loaders immediately.
 sudo apt install gcc binutils make python3 grub-pc-bin grub-efi-amd64-bin grub-common xorriso mtools qemu-system-x86 ovmf
 make test
 make iso panic-iso
-python3 tests/smoke.py build/Ninja-OS-v0.2.iso bios normal 4096 diagnostics/bios
-python3 tests/smoke.py build/Ninja-OS-v0.2-panic-test.iso uefi panic 4096 diagnostics/uefi-panic
+python3 tests/smoke.py build/Ninja-OS-v0.3.iso bios normal 4096 diagnostics/bios
+python3 tests/smoke.py build/Ninja-OS-v0.3-panic-test.iso uefi panic 4096 diagnostics/uefi-panic
 ```
 The workflow builds both ISO images and tests normal and intentional-error boot
-under BIOS and UEFI. The normal jobs send commands through QEMU keyboard emulation and verify timer advancement. The BIOS matrix also tests an Intel Sandy Bridge CPU model. Only use the normal ISO for hardware smoke testing after
-the VM tests pass. This milestone starts a keyboard-driven shell. Type HELP, MEM, TICKS, CPU, ABOUT, CLEAR or HALT. It is not an installer or desktop. Do not expect Secure Boot support.
+under BIOS and UEFI. The normal jobs send commands through QEMU keyboard emulation and verify timer advancement, high-memory read-back on 4 GiB configurations, PCI enumeration and a known sector checksum on a synthetic IDE disk. BIOS jobs also probe an attached AHCI SATA link; separate 1 GiB boot checks the no-high-RAM path. Original fixture checksums are verified after QEMU exits; all guest disk writes would be redirected to disposable snapshots. The BIOS matrix also tests an Intel Sandy Bridge CPU model. Only use the normal ISO for hardware smoke testing after
+the VM tests pass. This milestone starts a keyboard-driven shell. Type HELP, MEM, TICKS, CPU, PCI, DISKS, READ0, ABOUT, CLEAR or HALT. DISKS identifies supported legacy IDE devices and observes AHCI links; READ0 only reads the first identified ATA IDE disk and prints a checksum and boot signature. It does not read from AHCI or USB storage. It is not an installer or desktop. Do not expect Secure Boot support.
 
 ## Crash reports
 The symbol `ninja_report` holds a bounded 16 KiB log with a reserved area for
@@ -42,4 +45,4 @@ including a dedicated double fault stack, persistent storage and stack traces.
 
 The hardware-targeted console currently handles VGA text and compatible
 24/32-bit RGB framebuffers below 4 GiB. Early failures before the kernel or
-framebuffer is ready may need VM diagnostics. The kernel uses one CPU, has only legacy timer and keyboard drivers; no scheduler, USB, storage, login, NTFS, application loader or graphics API. RAM above 4 GiB is excluded from allocation at this stage. It is only a milestone-2 test kernel, not Windows 11.
+framebuffer is ready may need VM diagnostics. The kernel uses one CPU, legacy timer and keyboard drivers, and read-only storage discovery/legacy IDE I/O. There is no scheduler, USB storage, AHCI data transfer, partitioning, filesystem, installer, login, NTFS, application loader or graphics API. Physical RAM above 64 GiB is not allocated. It is only a milestone-3 test kernel, not Windows 11.

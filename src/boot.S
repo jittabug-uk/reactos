@@ -65,7 +65,7 @@ _start:
     or $0x100,%eax
     wrmsr
     mov %cr0,%eax
-    or $0x80000000,%eax
+    or $0x80010000,%eax
     mov %eax,%cr0
     ljmp $0x08,$long_entry
 unsupported:
@@ -109,6 +109,7 @@ boot_info: .long 0
 .balign 4096
 .global pml4
 pml4: .skip 4096
+.global pdpt
 pdpt: .skip 4096
 pd0: .skip 4*4096
 .balign 16
