@@ -85,14 +85,14 @@ def boot(path,stage):
     log=out/f"create-boot-{stage}.txt";sock=path.parent/f"create{stage}.sock"
     cmd=["qemu-system-x86_64","-machine","pc,accel=tcg","-cpu","SandyBridge,+hypervisor","-m","4096",
          "-smp","1","-display","none","-monitor","none","-serial","none","-no-reboot","-no-shutdown",
-         "-boot","order=d","-cdrom",str(build/"Ninja-OS-v0.9.iso"),"-debugcon",f"file:{log}",
+         "-boot","order=d","-cdrom",str(build/"Ninja-OS-v0.10.iso"),"-debugcon",f"file:{log}",
          "-global","isa-debugcon.iobase=0xe9","-qmp",f"unix:{sock},server=on,wait=off",
          "-device","ich9-ahci,id=sata","-drive",f"file={path},format=raw,if=none,id=createdisk,cache=writeback",
          "-device","ide-hd,drive=createdisk,bus=sata.0,serial=NINJA-CREATE-TEST"]
     with (out/f"create-qemu-{stage}.txt").open("wb") as err:
         q=subprocess.Popen(cmd,stdout=err,stderr=subprocess.STDOUT)
         try:
-            wait(q,log,["NINJA-OS BOOT MILESTONE 9 REACHED","NINJA-OS SHELL READY"],seconds=150)
+            wait(q,log,["NINJA-OS BOOT MILESTONE 10 REACHED","NINJA-OS SHELL READY"],seconds=150)
             with socket.socket(socket.AF_UNIX) as s:
                 s.settimeout(10);s.connect(str(sock))
                 with s.makefile("rwb") as io:
@@ -110,11 +110,19 @@ def boot(path,stage):
                         command("create "+wrong,["CREATE DENIED - NO WRITES"])
                         command("create "+match[1].lower(),["CREATE DENIED - NO WRITES"])
                         text=command("mkfile 0 2 hello.txt "+payload.decode(),["CREATE PREVIEW ONLY - NO WRITES","OR TYPE CANCEL."])
-                    else:
+                    elif stage==2:
                         command("dir 0 2",["FILE HELLO.TXT","DIRECTORY INDEX VALIDATED"])
                         command("cat 0 2 32",[payload.decode(),"FILE BYTES: 29"])
                         command("mkfile 0 2 hello.txt replacement",["CREATE REFUSED - NO WRITES","FILE EXISTS"])
                         text=command("mkfile 0 2 ztest.txt",["CREATE PREVIEW ONLY - NO WRITES","OR TYPE CANCEL."])
+                    else:
+                        text=command("mkdir 0 2 docs",["CREATE PREVIEW ONLY - NO WRITES","OR TYPE CANCEL."])
+                        match=re.search(r"CREATE ([0-9A-F]{8})",text);assert match
+                        command("create "+match[1].lower(),["[OK] NTFS DIRECTORY CREATED AND VERIFIED"])
+                        command("dir 0 2",["DIR DOCS"])
+                        command("dir 0 2 34",["DIRECTORY INDEX VALIDATED; ENTRIES: 0"])
+                        # QEMU's PS/2 input is paced; send a 512-byte payload.
+                        text=command("mkfile 0 2 big.txt "+"a"*512,["CREATE PREVIEW ONLY - NO WRITES","BYTES 512","OR TYPE CANCEL."])
                     match=re.search(r"CREATE ([0-9A-F]{8})",text);assert match
                     command("create "+match[1].lower(),["[OK] NTFS FILE CREATED AND VERIFIED"])
                     command("halt",["HALTING SAFELY."])
@@ -160,3 +168,19 @@ with tempfile.TemporaryDirectory(prefix="ninja-create-") as td:
     assert after==original,"guest and independently host-generated metadata images differ"
     vol.write_bytes(after[start*512:(start+length)*512]);verify(vol)
     print("PASS: native files persisted across QEMU reboot, match host creation byte-for-byte, no changes outside verified metadata")
+
+    # Extended creation, after the original v0.9 regression image is verified.
+    print(run([build/"ntfs-create-test",vol,"extended"]).decode())
+    assert run(["ntfscat",vol,"/BIG.TXT"])==b"a"*512
+    assert "DOCS" in run(["ntfsls","-a",vol]).decode()
+    print(run(["ntfsinfo","-F","/DOCS",vol]).decode())
+    assert not run(["ntfsls","-p","/DOCS",vol]).strip()
+    verify(vol)
+    extended=vol.read_bytes()
+    extended_allowed,_=locations(before,(32,33,34,35))
+    diff_only(before,extended,extended_allowed)
+    assert not dirty(extended,mft)
+    boot(disk,3)
+    original[start*512:(start+length)*512]=extended
+    assert disk.read_bytes()==original,"extended guest metadata differs from host"
+    print("PASS: empty directory and 512-byte resident file validated by independent NTFS tools and QEMU")

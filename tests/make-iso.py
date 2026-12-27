@@ -14,10 +14,11 @@ with tempfile.TemporaryDirectory() as temp:
         source=pathlib.Path(recipe)
         shutil.copyfile(source,root/"boot"/source.name)
         modules+=f" module2 /boot/{source.name} ninja-ntfs\n"
-    normal='menuentry "Ninja-OS" {\n multiboot2 /boot/kernel.elf\n'+modules+' boot\n}\n'
+    normal='menuentry "Ninja-OS" {\n multiboot2 /boot/kernel.elf splash\n'+modules+' boot\n}\n'
+    diagnostic='menuentry "Ninja-OS - text diagnostics" {\n multiboot2 /boot/kernel.elf diagnostic\n'+modules+' boot\n}\n'
     panic='menuentry "Ninja-OS - intentional crash test" {\n multiboot2 /boot/kernel.elf panic-test\n boot\n}\n'
     (root/"boot/grub/grub.cfg").write_text(
-        "set timeout=3\nset default="+("1" if mode=="panic-test" else "0")+"\n"+
-        "set gfxmode=1024x768x32,auto\nset gfxpayload=keep\n"+normal+panic
+        "set timeout=3\nset default="+("2" if mode=="panic-test" else "0")+"\n"+
+        "set gfxmode=1024x768x32,auto\nset gfxpayload=keep\n"+normal+diagnostic+panic
     )
     subprocess.run(["grub-mkrescue","-o",output,str(root)],check=True)

@@ -1,4 +1,4 @@
-# Ninja-OS — independent kernel v0.9
+# Ninja-OS — independent kernel v0.10
 
 This is the new independent AMD64 kernel ninth milestone, separate from the former
 ReactOS-based prototype. No ReactOS, Windows, or Linux kernel source code is
@@ -31,8 +31,8 @@ milestone rather than writing our own firmware loaders immediately.
 sudo apt install gcc binutils make python3 grub-pc-bin grub-efi-amd64-bin grub-common xorriso mtools qemu-system-x86 ovmf dosfstools ntfs-3g
 make test
 make iso panic-iso
-python3 tests/smoke.py build/Ninja-OS-v0.9.iso bios normal 4096 diagnostics/bios
-python3 tests/smoke.py build/Ninja-OS-v0.9-panic-test.iso uefi panic 4096 diagnostics/uefi-panic
+python3 tests/smoke.py build/Ninja-OS-v0.10.iso bios normal 4096 diagnostics/bios
+python3 tests/smoke.py build/Ninja-OS-v0.10-panic-test.iso uefi panic 4096 diagnostics/uefi-panic
 ```
 The workflow builds both ISO images and tests normal and intentional-error boot
 under BIOS and UEFI. The normal jobs send commands through QEMU keyboard emulation and verify timer advancement, high-memory read-back on 4 GiB configurations, PCI enumeration and known sector checksums on synthetic IDE and AHCI disks. BIOS jobs read an attached AHCI SATA fixture and validate its GPT; UEFI validates an IDE MBR; separate 1 GiB boot checks the no-high-RAM path. Original read-only fixture checksums are verified after QEMU exits; those disks use disposable snapshots. The Sandy Bridge job additionally creates a disposable writable MBR disk with an active guard partition and a real mkntfs-created NTFS volume, tests recognition and refusal/cancellation, explicitly formats only the selected volume, verifies all adjacent bytes and the exact MBR type-byte change, and checks the result with fsck.fat and mdir. The BIOS matrix also tests an Intel Sandy Bridge CPU model. Only use the normal ISO for hardware smoke testing after
@@ -40,7 +40,7 @@ the VM tests pass. This milestone starts a keyboard-driven shell. Type HELP, MEM
 
 ## Read-only NTFS access
 The physical Acer Aspire 5750 test of v0.6 completed the selected NTFS quick
-format and kernel read-back verification. v0.9 builds on that snapshot.
+format and kernel read-back verification. v0.10 builds on that snapshot.
 The new kernel reader is independently implemented using public on-disk format
 documentation (Microsoft Master File Table developer notes and libfsntfs
 NTFS format documentation). No third-party kernel filesystem code is included.
@@ -109,7 +109,7 @@ same disposable disk, compares the exact checksums and generated file against
 ntfscat, verifies previous slot preservation and checks that every disk byte
 outside the designated report file is unchanged.
 
-## Experimental native NTFS file creation (v0.9)
+## Experimental native NTFS file creation (v0.10)
 
 `MKFILE 0 2 HELLO.TXT hello world` previews a new root-directory file.
 It shows the target disk/partition, file size, allocated MFT record and
@@ -117,7 +117,7 @@ single-use confirmation token. Type `CREATE <token>` within 120 seconds,
 or `CANCEL`. Other commands cancel the pending preview. Existing names
 are refused (case-insensitive). After creation, `DIR 0 2` lists the file
 and `CAT 0 2 <MFT record>` reads it back. An empty file is supported.
-Payloads are printable ASCII (maximum 256 bytes), names use an 8.3 ASCII
+Payloads are printable ASCII (maximum 512 bytes), names use an 8.3 ASCII
 subset, and files are resident in their MFT record.
 
 This is intentionally restricted to a non-active primary MBR NTFS data
@@ -125,7 +125,7 @@ partition, labeled NINJA-OS, with the seeded reserved report file, an
 empty journal, one root index leaf, simple compatible security descriptor,
 initialized free MFT records and sufficient space in the leaf. The v0.8
 format recipes supply that layout. There is no general MFT expansion,
-cluster allocation, directory split, subdirectory creation, deletion,
+cluster allocation, directory split, subdirectory contents or nested writes, deletion,
 overwrite, append, Unicode filename support or NTFS journal transaction.
 The new file inherits the seed's simple security descriptor and timestamps;
 there is no RTC-derived creation time yet. No partition is automatically
@@ -163,7 +163,7 @@ including a dedicated double fault stack, persistent storage and stack traces.
 
 The hardware-targeted console currently handles VGA text and compatible
 24/32-bit RGB framebuffers below 4 GiB. Early failures before the kernel or
-framebuffer is ready may need VM diagnostics. The kernel uses one CPU, legacy timer and keyboard drivers, and storage discovery, read-only legacy IDE I/O, AHCI DMA, primary partition detection, volume recognition and guarded FAT32 and geometry-specific NTFS quick formatting. There is no scheduler, USB storage, partition creation/deletion, general-purpose filesystem mounting or unrestricted file writes, general-purpose NTFS formatting, installer, login, application loader or graphics API. Physical RAM above 64 GiB is not allocated. It is only a milestone-9 test kernel, not Windows 11.
+framebuffer is ready may need VM diagnostics. The kernel uses one CPU, legacy timer and keyboard drivers, and storage discovery, read-only legacy IDE I/O, AHCI DMA, primary partition detection, volume recognition and guarded FAT32 and geometry-specific NTFS quick formatting. There is no scheduler, USB storage, partition creation/deletion, general-purpose filesystem mounting or unrestricted file writes, general-purpose NTFS formatting, installer, login, application loader or graphics API. Physical RAM above 64 GiB is not allocated. It is only a milestone-10 test kernel, not Windows 11.
 
 ## Destructive operation boundary
 The default boot and ordinary read-only commands perform no media writes. SAVELOG explicitly writes only the reserved report file; CREATE changes only the validated small-file metadata after confirmation. The formatter writes only after a successful
@@ -194,3 +194,16 @@ fixture through FAT32 then NTFS conversion. No general NTFS mount or file
 writing yet. There is no actual installer. Do not confirm a destructive
 format on a physical device without a verified backup and deliberate
 selection of the correct volume.
+
+### Milestone 10: Ninja-OS branding and bounded directory creation
+The normal GRUB option displays the provided ninja logo, without cropping, using
+the validated RGB framebuffer, and a five-stage kernel progress bar. Diagnostic
+mode skips the splash. The crash path restores diagnostic output. No protected
+ReactOS or Windows branding is included. Copyright (C) 2027 Ninja-OS.
+
+`MKDIR DISK PART NAME` previews an empty root directory; confirm with the
+one-use `CREATE` token. The existing `DIR DISK PART MFT` can list that directory.
+`MKFILE` accepts up to 512 printable ASCII bytes if the resident MFT record fits.
+Both operations remain restricted to the prepared clean Ninja-OS NTFS profile.
+No nested writes, nonresident allocation, index splitting, deletion or journal
+replay is implemented. Only use backed-up test volumes.

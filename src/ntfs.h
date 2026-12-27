@@ -6,6 +6,7 @@
 #define NTFS_RUN_LIMIT 128
 #define NTFS_RECORD_LIMIT 4096
 #define NTFS_PREVIEW_LIMIT 1024
+#define NTFS_CREATE_MAX 512
 #define NTFS_DIR_LIMIT 256
 typedef int (*ntfs_reader)(void *ctx,uint64_t sector,uint8_t data[512]);
 struct ntfs_run {uint64_t vcn,lcn,count;};
@@ -37,4 +38,5 @@ typedef int (*ntfs_writer)(void *,uint64_t,unsigned,const uint8_t *);
 typedef int (*ntfs_flusher)(void *);
 int ntfs_create_small(struct ntfs_fs *,const char *,const uint8_t *,unsigned,
                       ntfs_writer,ntfs_flusher,uint64_t *);
+int ntfs_create_directory(struct ntfs_fs *,const char *,ntfs_writer,ntfs_flusher,uint64_t *);
 #endif

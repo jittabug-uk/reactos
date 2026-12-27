@@ -37,7 +37,7 @@ static uint8_t glyph(char c, unsigned r) {
 static volatile uint8_t *pixels;
 static volatile uint16_t *text;
 static uint32_t width,height,stride,white,cols,rows,x,y;
-static unsigned bytes;
+static unsigned bytes, red_shift, green_shift, blue_shift;
 static void clear_screen(void) {
     if (pixels) {
         for(uint32_t j=0;j<height;j++)
@@ -59,6 +59,7 @@ void console_init(uint64_t addr,uint32_t pitch,uint32_t w,uint32_t h,
             if(rgb[i+1]!=8 || (rgb[i]&7) || rgb[i]+8>bpp) return;
         }
         if(rgb[0]==rgb[2]||rgb[0]==rgb[4]||rgb[2]==rgb[4])return;
+        red_shift=rgb[0];green_shift=rgb[2];blue_shift=rgb[4];
         white=(255u<<rgb[0])|(255u<<rgb[2])|(255u<<rgb[4]);
         pixels=(volatile uint8_t *)(uintptr_t)addr;stride=pitch;width=w;height=h;
         bytes=bpp/8;cols=w/12;rows=h/16;
@@ -103,4 +104,56 @@ void console_char(char c) {
         for(unsigned b=0;b<bytes;b++)pixels[pos+b]=(uint8_t)(color>>(b*8));
     }
     x++;
+}
+
+/* Original user-supplied logo, converted without cropping to RGB565. */
+extern const uint8_t ninja_logo_rgb565[640*320*2];
+static uint32_t rgb_color(unsigned r,unsigned g,unsigned b){
+    return (r<<red_shift)|(g<<green_shift)|(b<<blue_shift);
+}
+static void pixel(unsigned px,unsigned py,uint32_t color){
+    uint64_t pos=(uint64_t)py*stride+(uint64_t)px*bytes;
+    for(unsigned b=0;b<bytes;b++)pixels[pos+b]=(uint8_t)(color>>(8*b));
+}
+static void rectangle(unsigned left,unsigned top,unsigned w,unsigned h,uint32_t color){
+    if(left>=width||top>=height)return;
+    if(w>width-left)w=width-left;
+    if(h>height-top)h=height-top;
+    for(unsigned j=0;j<h;j++)for(unsigned i=0;i<w;i++)pixel(left+i,top+j,color);
+}
+static void centered(const char *str,unsigned top,unsigned scale,uint32_t color){
+    unsigned n=0;while(str[n])n++;
+    if(!n||n*6*scale>width||top+7*scale>height)return;
+    unsigned left=(width-n*6*scale)/2;
+    for(unsigned k=0;k<n;k++)for(unsigned j=0;j<7*scale;j++)
+        for(unsigned i=0;i<5*scale;i++)
+            if(glyph(str[k],j/scale)&(1u<<(4-i/scale)))
+                pixel(left+k*6*scale+i,top+j,color);
+}
+int console_splash_begin(void){
+    if(!pixels||width<320||height<200)return 0;
+    clear_screen();
+    unsigned w=width*4/5;
+    if(w>height*11/10)w=height*11/10;
+    w&=~1u;
+    unsigned h=w/2,left=(width-w)/2,top=(height*7/10-h)/2;
+    for(unsigned j=0;j<h;j++)for(unsigned i=0;i<w;i++){
+        unsigned src=((j*320/h)*640+i*640/w)*2;
+        unsigned v=ninja_logo_rgb565[src]|(unsigned)ninja_logo_rgb565[src+1]<<8;
+        pixel(left+i,top+j,rgb_color(((v>>11)&31)*255/31,((v>>5)&63)*255/63,(v&31)*255/31));
+    }
+    centered("COPYRIGHT (C) 2027 NINJA-OS",height*9/10,width>=640?2:1,rgb_color(174,179,187));
+    return 1;
+}
+void console_splash_progress(unsigned completed,unsigned total,const char *status){
+    if(!pixels||width<320||height<200||!total)return;
+    unsigned left=width/5,w=width-left*2,top=height*72/100,h=height/55;
+    if(h<6)h=6;
+    if(completed>total)completed=total;
+    rectangle(left,top,w,h,rgb_color(150,150,157));
+    rectangle(left+1,top+1,w-2,h-2,rgb_color(25,26,30));
+    rectangle(left+1,top+1,(w-2)*completed/total,h-2,rgb_color(230,12,28));
+    unsigned text_top=height*80/100;
+    rectangle(0,text_top,width,16,0);
+    centered(status,text_top,width>=640?2:1,white);
 }

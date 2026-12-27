@@ -301,7 +301,7 @@ int ntfs_report_location(struct ntfs_fs *f,uint64_t *first_sector,uint64_t *reco
 /* Small resident-file creation on the initial, clean Ninja-OS NTFS profile.
  * No cluster allocation, splits, stream growth or journal implementation.
  * All addresses are computed and checked before the first write. */
-#define CREATE_MAX 256u
+/* A directory has only a resident empty $I30; no nested writes. */
 #define CREATE_RECORD 1024u
 enum { CVOLUME, CMIRROR, CFILE, CBITMAP, CINDEX, CCOUNT };
 struct create_extent {
@@ -396,20 +396,29 @@ static unsigned res_attr(uint8_t *a,unsigned type,unsigned id,const uint8_t *val
     a[22]=(uint8_t)indexed;copy(a+24,value,n);return len;
 }
 static int build_file(struct ntfs_fs *f,uint32_t id,unsigned sequence,unsigned nl,uint64_t parent,
-                      const uint8_t *data,unsigned len,unsigned sec_len){
+                      const uint8_t *data,unsigned len,unsigned sec_len,int directory){
     uint8_t *r=create.ext[CFILE].after,*name=create.filename;
     clear(r,CREATE_RECORD);copy(r,(const uint8_t *)"FILE",4);
     put16(r+4,48);put16(r+6,3);put16(r+16,sequence);put16(r+18,1);
-    put16(r+20,56);put16(r+22,1);put32(r+28,CREATE_RECORD);put16(r+40,4);put32(r+44,id);
+    put16(r+20,56);put16(r+22,directory?3:1);put32(r+28,CREATE_RECORD);put16(r+40,4);put32(r+44,id);
     put64(name,parent);copy(name+8,create.stdinfo,32);
-    put64(name+40,align8(len));put64(name+48,len);put32(name+56,0x20);name[64]=(uint8_t)nl;name[65]=3;
+    put64(name+40,align8(len));put64(name+48,len);put32(name+56,directory?0x10000020u:0x20u);name[64]=(uint8_t)nl;name[65]=3;
     unsigned at=56;
-    unsigned need=at+align8(24+48)+align8(24+66+2*nl)+align8(24+sec_len)+align8(24+len)+8;
+    unsigned need=at+align8(24+48)+align8(24+66+2*nl)+align8(24+sec_len)+(directory?80:align8(24+len))+8;
     if(need>CREATE_RECORD)return bad(f,"RESIDENT FILE DOES NOT FIT RECORD");
     at+=res_attr(r+at,0x10,0,create.stdinfo,48,0);
     at+=res_attr(r+at,0x30,1,name,66+2*nl,1);
     at+=res_attr(r+at,0x50,2,create.security,sec_len,0);
-    at+=res_attr(r+at,DATA_ATTR,3,data,len,0);
+    if(directory){
+        /* Named resident $INDEX_ROOT: one empty leaf, no external clusters. */
+        uint8_t *a=r+at,*v=a+32;
+        clear(a,80);put32(a,INDEX_ROOT);put32(a+4,80);
+        a[9]=4;put16(a+10,24);put16(a+14,3);put32(a+16,48);put16(a+20,32);
+        put16(a+24,'$');put16(a+26,'I');put16(a+28,'3');put16(a+30,'0');
+        put32(v,0x30);put32(v+4,1);put32(v+8,CLUSTER);v[12]=1;
+        put32(v+16,16);put32(v+20,32);put32(v+24,32);
+        put16(v+40,16);put16(v+44,2);at+=80;
+    }else at+=res_attr(r+at,DATA_ATTR,3,data,len,0);
     put32(r+at,UINT32_MAX);put32(r+24,at+8);
     return protect_record(r,CREATE_RECORD)?1:bad(f,"NEW RECORD FIXUP ERROR");
 }
@@ -421,25 +430,26 @@ static int write_verified(struct ntfs_fs *f,ntfs_writer write,ntfs_flusher flush
             return bad(f,"METADATA READBACK FAILED");
     return 1;
 }
-struct create_lookup {const char *name;uint64_t id;unsigned found;};
+struct create_lookup {const char *name;uint64_t id;unsigned found;int directory;};
 static void created_entry(void *opaque,uint64_t id,int dir,const char *name){
     struct create_lookup *s=opaque;
-    if(!dir&&!name_cmp(s->name,name)){s->id=id;s->found++;}
+    if(dir==s->directory&&!name_cmp(s->name,name)){s->id=id;s->found++;}
 }
-static int confirm_created(struct ntfs_fs *f,const char *name,uint64_t id,const uint8_t *data,unsigned len){
-    struct create_lookup found={name,0,0};unsigned count,n;uint64_t size;
-    return ntfs_list(f,5,created_entry,&found,&count)&&found.found==1&&found.id==id&&
-           ntfs_preview(f,id,create.preview,&n,&size)&&n==len&&size==len&&bytes_same(create.preview,data,len);
+static int confirm_created(struct ntfs_fs *f,const char *name,uint64_t id,const uint8_t *data,unsigned len,int directory){
+    struct create_lookup found={name,0,0,directory};unsigned count,n;uint64_t size;
+    if(!ntfs_list(f,5,created_entry,&found,&count)||found.found!=1||found.id!=id)return 0;
+    if(directory)return ntfs_list(f,id,NULL,NULL,&count)&&count==0;
+    return ntfs_preview(f,id,create.preview,&n,&size)&&n==len&&size==len&&bytes_same(create.preview,data,len);
 }
-int ntfs_create_small(struct ntfs_fs *f,const char *input,const uint8_t *data,unsigned len,
-                      ntfs_writer write,ntfs_flusher flush,uint64_t *created){
+static int create_node(struct ntfs_fs *f,const char *input,const uint8_t *data,unsigned len,
+                      ntfs_writer write,ntfs_flusher flush,uint64_t *created,int directory){
     char name[13],prev[256],current[256];unsigned nl=create_name(input,name);
     uint8_t *r=create.r;
     struct ntfs_stream *s=&create.s,*t=&create.t;
     uint64_t id=0,lba,log_id,log_sector,parent,mirror_lcn;
     unsigned seq=0,sec_len=0,insert=0;
     if(created)*created=0;
-    if(!created||!nl||len>CREATE_MAX||(!data&&len)||(!write!=!flush))
+    if(!created||!nl||len>NTFS_CREATE_MAX||(!data&&len)||(!write!=!flush))
         return bad(f,"INVALID 8.3 NAME, DATA SIZE OR WRITE CALLBACKS");
     for(unsigned i=0;i<len;i++)if(data[i]<32||data[i]>126)return bad(f,"ONLY PRINTABLE ASCII DATA SUPPORTED");
     if(f->record_bytes!=CREATE_RECORD||!ntfs_report_location(f,&log_sector,&log_id))
@@ -549,11 +559,17 @@ int ntfs_create_small(struct ntfs_fs *f,const char *input,const uint8_t *data,un
            !(allocated&(1u<<(rid%8)))||!record(f,rid,r)||u16(r+16)!=(u16(e+6)))
             return bad(f,"ROOT INDEX REFERENCE INVALID");
         if(rid>=16&&rid!=log_id){
-            /* Keep this first writer on the prepared root with only resident
-             * ordinary user files; no foreign nonresident file allocations. */
+            /* Only resident ordinary files and strictly empty resident directories
+             * are accepted; no new cluster allocation or nested directories. */
             struct ntfs_stream ordinary;
-            if(u16(r+18)!=1||(u16(r+22)&2)||attr(r,0xc0,0)||
-               !get_stream(f,r,DATA_ATTR,0,&ordinary)||!ordinary.resident)
+            if(u16(r+18)!=1||attr(r,0xc0,0))
+                return bad(f,"FOREIGN ROOT FILE OR DIRECTORY UNSUPPORTED");
+            if(u16(r+22)&2){
+                unsigned count;
+                if(attr(r,INDEX_ALLOC,1)||attr(r,BITMAP_ATTR,1)||attr(r,DATA_ATTR,0)||
+                   !ntfs_list(f,rid,NULL,NULL,&count)||count)
+                    return bad(f,"NONEMPTY OR EXTERNAL DIRECTORY UNSUPPORTED");
+            }else if(!get_stream(f,r,DATA_ATTR,0,&ordinary)||!ordinary.resident)
                 return bad(f,"FOREIGN ROOT FILE OR DIRECTORY UNSUPPORTED");
         }
         int cmp=name_cmp(name,current);
@@ -567,7 +583,7 @@ int ntfs_create_small(struct ntfs_fs *f,const char *input,const uint8_t *data,un
     if(entrylen>CLUSTER-limit)return bad(f,"ROOT INDEX FULL; SPLIT NOT IMPLEMENTED");
     clear(create.filename,sizeof(create.filename));
     for(unsigned i=0;i<nl;i++)put16(create.filename+66+i*2,(uint8_t)name[i]);
-    if(!build_file(f,(uint32_t)id,seq,nl,parent,data,len,sec_len))return 0;
+    if(!build_file(f,(uint32_t)id,seq,nl,parent,data,len,sec_len,directory))return 0;
     for(unsigned j=limit;j>insert;j--)ix[j+entrylen-1]=ix[j-1];
     clear(ix+insert,entrylen);put64(ix+insert,id|((uint64_t)seq<<48));
     put16(ix+insert+8,entrylen);put16(ix+insert+10,keylen);
@@ -621,8 +637,17 @@ int ntfs_create_small(struct ntfs_fs *f,const char *input,const uint8_t *data,un
        !write_verified(f,write,flush,CFILE,create.ext[CFILE].after)||
        !write_verified(f,write,flush,CBITMAP,create.ext[CBITMAP].after)||
        !write_verified(f,write,flush,CINDEX,create.ext[CINDEX].after))return -1;
-    if(!confirm_created(f,name,id,data,len)){bad(f,"CREATED FILE VALIDATION FAILED; VOLUME LEFT DIRTY");return -1;}
+    if(!confirm_created(f,name,id,data,len,directory)){bad(f,"CREATED FILE VALIDATION FAILED; VOLUME LEFT DIRTY");return -1;}
     if(!write_verified(f,write,flush,CMIRROR,create.ext[CMIRROR].after)||
        !write_verified(f,write,flush,CVOLUME,create.ext[CVOLUME].after))return -1;
     return 1;
+}
+
+int ntfs_create_small(struct ntfs_fs *f,const char *name,const uint8_t *data,unsigned len,
+                      ntfs_writer write,ntfs_flusher flush,uint64_t *created){
+    return create_node(f,name,data,len,write,flush,created,0);
+}
+int ntfs_create_directory(struct ntfs_fs *f,const char *name,ntfs_writer write,
+                          ntfs_flusher flush,uint64_t *created){
+    return create_node(f,name,NULL,0,write,flush,created,1);
 }

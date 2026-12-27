@@ -22,7 +22,7 @@ static int flush(void *ctx){
     return ++s->flushes!=s->fail_flush&&!fflush(s->f)&&!fsync(fileno(s->f));
 }
 int main(int argc,char **argv){
-    if(argc!=2&&argc!=4)return 2;
+    if(argc!=2&&argc!=3&&argc!=4)return 2;
     FILE *f=fopen(argv[1],"r+b");if(!f)return 2;
     struct stat st;
     if(fstat(fileno(f),&st)||!S_ISREG(st.st_mode)||st.st_size%512||st.st_size<512){fclose(f);return 2;}
@@ -31,6 +31,23 @@ int main(int argc,char **argv){
     struct ntfs_fs fs;uint64_t id=0;unsigned count,n;uint64_t size;
     uint8_t buf[NTFS_PREVIEW_LIMIT];const uint8_t data[]="ninja-os native resident file";
     assert(ntfs_open(&fs,rd,&s,s.sectors));
+    if(argc==3){
+        uint8_t big[NTFS_CREATE_MAX+1];memset(big,'a',sizeof(big));
+        assert(!ntfs_create_small(&fs,"TOOBIG.TXT",big,sizeof(big),wr,flush,&id));
+        assert(ntfs_create_directory(&fs,"DOCS",NULL,NULL,&id)==1);
+        assert(!s.writes&&!s.flushes);
+        uint64_t planned=id;
+        assert(ntfs_create_directory(&fs,"DOCS",wr,flush,&id)==1&&id==planned);
+        assert(ntfs_open(&fs,rd,&s,s.sectors)&&ntfs_list(&fs,id,NULL,NULL,&count)&&count==0);
+        assert(!ntfs_create_directory(&fs,"DOCS",wr,flush,&id));
+        assert(s.writes==7&&s.flushes==7);
+        assert(ntfs_create_small(&fs,"BIG.TXT",big,NTFS_CREATE_MAX,wr,flush,&id)==1);
+        assert(ntfs_open(&fs,rd,&s,s.sectors)&&ntfs_preview(&fs,id,buf,&n,&size)&&
+               n==NTFS_CREATE_MAX&&size==n&&!memcmp(buf,big,n));
+        assert(s.writes==14&&s.flushes==14);
+        printf("PASS: created empty directory and verified %u-byte resident file\n",n);
+        fclose(f);return 0;
+    }
     assert(!ntfs_create_small(&fs,"NINJALOG.BIN",data,sizeof(data)-1,wr,flush,&id));
     assert(!ntfs_create_small(&fs,"CON.TXT",data,sizeof(data)-1,wr,flush,&id));
     assert(!s.writes&&!s.flushes);

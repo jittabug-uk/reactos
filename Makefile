@@ -3,7 +3,7 @@ LD ?= ld
 CFLAGS := -m64 -march=x86-64 -mtune=generic -mno-bmi -mno-bmi2 -ffreestanding -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -mno-red-zone -mgeneral-regs-only -Wall -Wextra -Werror -O2 -g
 LDFLAGS := -m elf_x86_64 -nostdlib -z max-page-size=0x1000 -T src/linker.ld
 BUILD := build
-OBJS := $(BUILD)/boot.o $(BUILD)/interrupts.o $(BUILD)/kernel.o $(BUILD)/report.o $(BUILD)/console.o $(BUILD)/memory.o $(BUILD)/vm.o $(BUILD)/devices.o $(BUILD)/pci.o $(BUILD)/ata.o $(BUILD)/ahci.o $(BUILD)/partition.o $(BUILD)/volume.o $(BUILD)/fat32.o $(BUILD)/ntfs_recipe.o $(BUILD)/ntfs.o $(BUILD)/logstore.o
+OBJS := $(BUILD)/boot.o $(BUILD)/interrupts.o $(BUILD)/kernel.o $(BUILD)/report.o $(BUILD)/console.o $(BUILD)/logo.o $(BUILD)/memory.o $(BUILD)/vm.o $(BUILD)/devices.o $(BUILD)/pci.o $(BUILD)/ata.o $(BUILD)/ahci.o $(BUILD)/partition.o $(BUILD)/volume.o $(BUILD)/fat32.o $(BUILD)/ntfs_recipe.o $(BUILD)/ntfs.o $(BUILD)/logstore.o
 .PHONY: all test iso panic-iso clean
 all: $(BUILD)/kernel.elf
 $(BUILD):
@@ -12,6 +12,9 @@ $(BUILD)/%.o: src/%.c src/report.h src/console.h src/memory.h src/devices.h src/
 	$(CC) $(CFLAGS) -c $< -o $@
 $(BUILD)/%.o: src/%.S | $(BUILD)
 	$(CC) -m64 -march=x86-64 -mtune=generic -ffreestanding -fno-pie -c $< -o $@
+$(BUILD)/ninja-logo.rgb565: assets/ninja-logo.rgb565.zlib.b64 tests/logo_asset.py | $(BUILD)
+	python3 tests/logo_asset.py $< $@
+$(BUILD)/logo.o: $(BUILD)/ninja-logo.rgb565
 $(BUILD)/kernel.elf: $(OBJS) src/linker.ld
 	$(LD) $(LDFLAGS) -o $@ $(OBJS)
 $(BUILD)/report-test: tests/report-test.c src/report.c src/report.h | $(BUILD)
@@ -34,7 +37,10 @@ $(BUILD)/ntfs-create-test: tests/ntfs-create-test.c src/ntfs.c src/ntfs.h src/vo
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/ntfs-create-test.c src/ntfs.c src/volume.c -o $@
 $(BUILD)/logstore-test: tests/logstore-test.c src/logstore.c src/logstore.h | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/logstore-test.c src/logstore.c -o $@
-test: $(BUILD)/logstore-test $(BUILD)/NINJALOG.BIN $(BUILD)/ntfs-test $(BUILD)/kernel.elf $(BUILD)/report-test $(BUILD)/memory-test $(BUILD)/partition-test $(BUILD)/fat32-test $(BUILD)/recipe-test
+$(BUILD)/console-test: tests/console-test.c src/console.c src/console.h $(BUILD)/logo.o | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/console-test.c src/console.c $(BUILD)/logo.o -o $@
+test: $(BUILD)/console-test $(BUILD)/logstore-test $(BUILD)/NINJALOG.BIN $(BUILD)/ntfs-test $(BUILD)/kernel.elf $(BUILD)/report-test $(BUILD)/memory-test $(BUILD)/partition-test $(BUILD)/fat32-test $(BUILD)/recipe-test
+	$(BUILD)/console-test
 	$(BUILD)/report-test
 	$(BUILD)/memory-test
 	python3 tests/disk_fixture.py $(BUILD)
@@ -49,8 +55,8 @@ $(BUILD)/ntfs-recipes.stamp: tests/ntfs_recipe.py tests/log_seed.py $(BUILD)/ntf
 	python3 tests/ntfs_recipe.py $(BUILD)
 	touch $@
 iso: $(BUILD)/NINJALOG.BIN $(BUILD)/kernel.elf $(BUILD)/ntfs-recipes.stamp
-	python3 tests/make-iso.py $(BUILD)/kernel.elf $(BUILD)/Ninja-OS-v0.9.iso normal $(BUILD)/ntfs-small.ntr $(BUILD)/ntfs-acer.ntr
+	python3 tests/make-iso.py $(BUILD)/kernel.elf $(BUILD)/Ninja-OS-v0.10.iso normal $(BUILD)/ntfs-small.ntr $(BUILD)/ntfs-acer.ntr
 panic-iso: $(BUILD)/kernel.elf
-	python3 tests/make-iso.py $(BUILD)/kernel.elf $(BUILD)/Ninja-OS-v0.9-panic-test.iso panic-test
+	python3 tests/make-iso.py $(BUILD)/kernel.elf $(BUILD)/Ninja-OS-v0.10-panic-test.iso panic-test
 clean:
 	rm -rf $(BUILD)
