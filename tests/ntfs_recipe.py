@@ -6,6 +6,7 @@ A recipe includes every allocated cluster (even zero-filled ones), and both boot
 sectors. A separately reconstructed sparse volume is checked with NTFS utilities.
 """
 import pathlib, struct, subprocess, sys, tempfile, zlib
+from log_seed import seed
 
 MAGIC=b"NINJANT1"
 HEAD=struct.Struct("<8sQQIIII")
@@ -42,6 +43,8 @@ def make(name,out):
         with src.open("wb") as f:f.truncate(sectors*512)
         subprocess.run(["mkntfs","-F","-Q","-L","NINJA-OS","-c","4096","-s","512",
                         "-p",str(start),"-H","255","-S","63",str(src)],check=True)
+        report=td/"NINJALOG.BIN";report.write_bytes(seed())
+        subprocess.run(["ntfscp","-f",str(src),str(report),"/NINJALOG.BIN"],check=True)
         checks(src)
         bitmap=subprocess.check_output(["ntfscat","-i","6",str(src)])
         with src.open("rb") as f:
@@ -89,7 +92,7 @@ def make(name,out):
                     f.seek(lba*512);assert f.read(len(payload))==payload
                     g.seek(lba*512);g.write(payload)
             checks(rebuilt)
-            subprocess.run([str(out.parent / "ntfs-image-test"),str(rebuilt)],check=True)
+            subprocess.run([str(out.parent / "ntfs-image-test"),str(rebuilt),"report"],check=True)
             assert subprocess.check_output(["ntfscat","-i","6",str(rebuilt)])==bitmap
             out.write_bytes(recipe)
             print(f"PASS: {name} NTFS recipe start={start} sectors={sectors}, {count} extents, {written} metadata bytes, {len(recipe)} recipe bytes")

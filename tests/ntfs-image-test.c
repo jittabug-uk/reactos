@@ -15,7 +15,7 @@ static void entry(void *ctx,uint64_t id,int dir,const char *name){
     (void)ctx;printf("MFT %llu %s %s\n",(unsigned long long)id,dir?"DIR":"FILE",name);
 }
 int main(int argc,char **argv){
-    if(argc!=2)return 2;
+    if(argc!=2&&argc!=3)return 2;
     FILE *in=fopen(argv[1],"rb");if(!in)return 2;
     struct stat st;
     if(fstat(fileno(in),&st)||!S_ISREG(st.st_mode)||st.st_size<512||st.st_size%512){fclose(in);return 2;}
@@ -25,5 +25,10 @@ int main(int argc,char **argv){
         fprintf(stderr,"FAIL: %s\n",fs.error);fclose(in);return 1;
     }
     printf("PASS: real NTFS image MFT and root directory (%u entries)\n",n);
+    if(argc==3){
+        uint64_t first,id;
+        if(!ntfs_report_location(&fs,&first,&id)){fprintf(stderr,"FAIL: %s\n",fs.error);fclose(in);return 1;}
+        printf("REPORT FILE SECTOR %llu RECORD %llu\n",(unsigned long long)first,(unsigned long long)id);
+    }
     fclose(in);return 0;
 }

@@ -24,8 +24,11 @@ struct ntfs_fs {
     const char *error;
 };
 typedef void (*ntfs_entry_fn)(void *ctx,uint64_t record,int directory,const char *name);
-/* All reads are relative to the selected partition; no write callback exists. */
+/* Reader has no write callback. A separate bounded report-file writer uses the validated mapping. */
 int ntfs_open(struct ntfs_fs *fs,ntfs_reader read,void *ctx,uint64_t sectors);
 int ntfs_list(struct ntfs_fs *fs,uint64_t record,ntfs_entry_fn entry,void *ctx,unsigned *count);
 int ntfs_preview(struct ntfs_fs *fs,uint64_t record,uint8_t out[NTFS_PREVIEW_LIMIT],unsigned *n,uint64_t *size);
+/* Locate the one reserved root report file. The output is partition-relative
+ * sector address for a checked 64 KiB ordinary, contiguous file. */
+int ntfs_report_location(struct ntfs_fs *fs,uint64_t *first_sector,uint64_t *record_id);
 #endif

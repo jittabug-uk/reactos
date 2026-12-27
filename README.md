@@ -1,6 +1,6 @@
-# Ninja-OS — independent kernel v0.7
+# Ninja-OS — independent kernel v0.8
 
-This is the new independent AMD64 kernel seventh milestone, separate from the former
+This is the new independent AMD64 kernel eighth milestone, separate from the former
 ReactOS-based prototype. No ReactOS, Windows, or Linux kernel source code is
 included. The code is freestanding C and assembly with a small Multiboot2
 bootstrap. GRUB is used as a separate third-party bootloader for the first
@@ -15,7 +15,7 @@ milestone rather than writing our own firmware loaders immediately.
 - Safe physical page allocation in mapped RAM up to 64 GiB, including firmware-remapped RAM above 4 GiB: firmware memory map, kernel, modules, loader data and video buffer reservations.
 - Tested high-half virtual page alias mapped and unmapped without retaining frames.
 - Read-only PCI configuration enumeration and storage-controller detection.
-- AHCI SATA DMA IDENTIFY, bounded LBA28/LBA48 reads, and guarded LBA48 writes/flushes exclusively for the formatter; requires a firmware-enabled AHCI controller, memory decoding, bus mastering, active directly attached ATA link and an idle port. BIOS handoff when supported; no reset, ATAPI, NCQ or new bus-master enable. DMA buffers are permanently reserved if an engine fails to quiesce.
+- AHCI SATA DMA IDENTIFY, bounded LBA28/LBA48 reads, and guarded LBA48 writes/flushes exclusively for the formatter and reserved report file; requires a firmware-enabled AHCI controller, memory decoding, bus mastering, active directly attached ATA link and an idle port. BIOS handoff when supported; no reset, ATAPI, NCQ or new bus-master enable. DMA buffers are permanently reserved if an engine fails to quiesce.
 - Legacy-compatible PCI IDE probing and read-only ATA PIO IDENTIFY and one-sector LBA28 reads. No ATA write commands.
 - Read-only MBR primary and GPT primary partition detection with GPT header and entry-array CRC validation. Supports 512-byte logical sectors and up to 128 standard GPT entries; no EBR traversal, backup recovery or partition creation/deletion.
 - NTFS and FAT32 boot-sector recognition.
@@ -31,16 +31,16 @@ milestone rather than writing our own firmware loaders immediately.
 sudo apt install gcc binutils make python3 grub-pc-bin grub-efi-amd64-bin grub-common xorriso mtools qemu-system-x86 ovmf dosfstools ntfs-3g
 make test
 make iso panic-iso
-python3 tests/smoke.py build/Ninja-OS-v0.7.iso bios normal 4096 diagnostics/bios
-python3 tests/smoke.py build/Ninja-OS-v0.7-panic-test.iso uefi panic 4096 diagnostics/uefi-panic
+python3 tests/smoke.py build/Ninja-OS-v0.8.iso bios normal 4096 diagnostics/bios
+python3 tests/smoke.py build/Ninja-OS-v0.8-panic-test.iso uefi panic 4096 diagnostics/uefi-panic
 ```
 The workflow builds both ISO images and tests normal and intentional-error boot
 under BIOS and UEFI. The normal jobs send commands through QEMU keyboard emulation and verify timer advancement, high-memory read-back on 4 GiB configurations, PCI enumeration and known sector checksums on synthetic IDE and AHCI disks. BIOS jobs read an attached AHCI SATA fixture and validate its GPT; UEFI validates an IDE MBR; separate 1 GiB boot checks the no-high-RAM path. Original read-only fixture checksums are verified after QEMU exits; those disks use disposable snapshots. The Sandy Bridge job additionally creates a disposable writable MBR disk with an active guard partition and a real mkntfs-created NTFS volume, tests recognition and refusal/cancellation, explicitly formats only the selected volume, verifies all adjacent bytes and the exact MBR type-byte change, and checks the result with fsck.fat and mdir. The BIOS matrix also tests an Intel Sandy Bridge CPU model. Only use the normal ISO for hardware smoke testing after
-the VM tests pass. This milestone starts a keyboard-driven shell. Type HELP, MEM, TICKS, CPU, PCI, DISKS, READ0, IDE0, PARTS, VOLUMES, NTFS, DIR, CAT, FORMAT, CANCEL, ABOUT, CLEAR or HALT. DISKS identifies readable IDE and AHCI disks; READ0 reads the first supported AHCI disk or IDE fallback and prints a checksum; IDE0 explicitly selects the first legacy IDE disk. PARTS validates the primary table on the first AHCI disk or IDE fallback. VOLUMES [disk] recognizes filesystem boot sectors on AHCI disks. FORMAT FAT32 disk partition previews a destructive quick-format operation; the exact one-time ERASE confirmation expires after 120 seconds and is cancelled by any other command. It reidentifies the disk and rechecks MBR/VBR before writing. FORMAT NTFS disk partition previews an NTFS quick format only when an exact verified recipe is present. A preview is non-destructive; cancel with CANCEL. The same one-time confirmation and device/table checks apply. No USB block I/O yet. It is not an installer or desktop. Do not expect Secure Boot support.
+the VM tests pass. This milestone starts a keyboard-driven shell. Type HELP, MEM, TICKS, CPU, PCI, DISKS, READ0, IDE0, PARTS, VOLUMES, NTFS, DIR, CAT, LOGINFO, SAVELOG, SHOWLOG, FORMAT, CANCEL, ABOUT, CLEAR or HALT. DISKS identifies readable IDE and AHCI disks; READ0 reads the first supported AHCI disk or IDE fallback and prints a checksum; IDE0 explicitly selects the first legacy IDE disk. PARTS validates the primary table on the first AHCI disk or IDE fallback. VOLUMES [disk] recognizes filesystem boot sectors on AHCI disks. FORMAT FAT32 disk partition previews a destructive quick-format operation; the exact one-time ERASE confirmation expires after 120 seconds and is cancelled by any other command. It reidentifies the disk and rechecks MBR/VBR before writing. FORMAT NTFS disk partition previews an NTFS quick format only when an exact verified recipe is present. A preview is non-destructive; cancel with CANCEL. The same one-time confirmation and device/table checks apply. No USB block I/O yet. It is not an installer or desktop. Do not expect Secure Boot support.
 
 ## Read-only NTFS access
 The physical Acer Aspire 5750 test of v0.6 completed the selected NTFS quick
-format and kernel read-back verification. v0.7 builds on that snapshot.
+format and kernel read-back verification. v0.8 builds on that snapshot.
 The new kernel reader is independently implemented using public on-disk format
 documentation (Microsoft Master File Table developer notes and libfsntfs
 NTFS format documentation). No third-party kernel filesystem code is included.
@@ -54,7 +54,8 @@ nonresident file data; uninitialized bytes are zero-filled. Compressed,
 encrypted, sparse, reparse, attribute-list and dirty volumes are refused;
 no journal recovery, alternate streams, ACL enforcement, path traversal or
 general mount. Non-ASCII filenames are displayed as question marks. The
-reader has no write callback; only the earlier explicit formatter can write.
+reader has no write callback; a separate writer can access only the validated
+reserved report file.
 
 Commands use AHCI disk number and partition index from DISKS and PARTS:
 - `NTFS 0 2` validates MFT/root and prints stream information.
@@ -76,23 +77,55 @@ sizes and checksums and proves the source disk has not changed. It then
 repeats the earlier guarded formatting tests, including the exact Acer
 geometry, and verifies the new root directories.
 
+## Persistent report file (v0.8)
+The kernel can save the current live boot/diagnostic report inside the reserved
+root file `NINJALOG.BIN`. No general NTFS allocation, creation, resizing,
+metadata writes, timestamp updates, journal replay or panic-time disk I/O are
+implemented. The reserved file must be an ordinary single-link, fully
+initialized 64 KiB nonresident file, with one contiguous allocated run and
+valid initial report-slot headers. The kernel checks its exact root name,
+file record and cluster allocation bitmap, plus common system-file extents.
+The new format recipes create this file automatically. Existing NTFS volumes
+can be provisioned **without formatting** by copying the supplied
+`NINJALOG.BIN` from the build archive to the root of the desired partition
+using a working Windows or Linux NTFS implementation, then safely unmounting
+the volume. Do not overwrite an existing saved log or enable compression,
+encryption, sparse allocation or hard links. The physical v0.6 formatted
+volume does not already contain this file. If the file is absent or the
+allocation is unsupported, the commands refuse without writes.
+
+- `LOGINFO 0 2`: validate file/slots, show latest saved generation.
+- `SAVELOG 0 2`: explicitly save current live report to the alternate slot.
+- `SHOWLOG 0 2`: read latest report and show its last 1024 bytes.
+
+Each half of the file is a 32 KiB slot. The writer invalidates the target
+slot header, flushes and verifies its data, then publishes a header containing
+sequence, length, dropped-byte count, payload CRC32 and header CRC32. The
+previous valid slot is not overwritten during an update. This is a bounded
+application-level recovery scheme, not general NTFS transaction logging or
+a guarantee against hardware failures. The host test injects I/O failures
+at each write/flush stage. The CI persistence job boots QEMU twice with the
+same disposable disk, compares the exact checksums and generated file against
+ntfscat, verifies previous slot preservation and checks that every disk byte
+outside the designated report file is unchanged.
+
 ## Crash reports
 The symbol `ninja_report` holds a bounded 16 KiB log with a reserved area for
 panic details. The VM test writes `NinjaOS-Boot.txt` or `NinjaOS-Crash.txt`
 using the QEMU debug console. This is a host-created file, not an OS file
 system feature. On real hardware, use the onscreen report if available.
-No filesystem file-export or USB writes are implemented; the log is volatile and disappears
-on power loss. Future work: a safe log export to a designated removable FAT32
-volume after the storage driver is working, and additional crash recovery
+Fatal exception reports still remain volatile; there is no safe panic-context
+disk writer or USB export. Use SAVELOG during normal shell operation for
+persistent diagnostic output. Future work: safe crash-time export and additional crash recovery
 including a dedicated double fault stack, persistent storage and stack traces.
 
 The hardware-targeted console currently handles VGA text and compatible
 24/32-bit RGB framebuffers below 4 GiB. Early failures before the kernel or
-framebuffer is ready may need VM diagnostics. The kernel uses one CPU, legacy timer and keyboard drivers, and storage discovery, read-only legacy IDE I/O, AHCI DMA, primary partition detection, volume recognition and guarded FAT32 and geometry-specific NTFS quick formatting. There is no scheduler, USB storage, partition creation/deletion, general-purpose filesystem mounting/file writes, general-purpose NTFS formatting, installer, login, application loader or graphics API. Physical RAM above 64 GiB is not allocated. It is only a milestone-7 test kernel, not Windows 11.
+framebuffer is ready may need VM diagnostics. The kernel uses one CPU, legacy timer and keyboard drivers, and storage discovery, read-only legacy IDE I/O, AHCI DMA, primary partition detection, volume recognition and guarded FAT32 and geometry-specific NTFS quick formatting. There is no scheduler, USB storage, partition creation/deletion, general-purpose filesystem mounting/file writes, general-purpose NTFS formatting, installer, login, application loader or graphics API. Physical RAM above 64 GiB is not allocated. It is only a milestone-8 test kernel, not Windows 11.
 
 ## Destructive operation boundary
-The default boot and ordinary commands perform no media writes. Only a successful
-explicit ERASE confirmation after FORMAT FAT32 or FORMAT NTFS can write sectors. This is a quick
+The default boot and ordinary commands perform no media writes. SAVELOG explicitly writes only the reserved report file; the formatter writes only after a successful
+explicit ERASE confirmation after FORMAT FAT32 or FORMAT NTFS. Formatting is a quick
 format, not a secure erase. Existing files will become inaccessible and a power
 loss or I/O fault may leave the selected partition damaged. Back up data first.
 The formatter refuses active entries, GPT, extended partitions, small/unsupported

@@ -236,3 +236,64 @@ int ntfs_preview(struct ntfs_fs *f,uint64_t id,uint8_t out[NTFS_PREVIEW_LIMIT],u
     if(!stream_read(f,&s,0,take,out))return 0;
     *size=s.size;*n=take;return 1;
 }
+
+/* Reserved report file, not a general write interface. No attribute, directory,
+ * bitmap, timestamp or other NTFS metadata is changed by the report writer. */
+#define REPORT_NAME "NINJALOG.BIN"
+#define REPORT_BYTES 65536u
+struct report_search {uint64_t id;unsigned found;};
+static void find_report(void *opaque,uint64_t id,int dir,const char *name){
+    struct report_search *s=opaque;
+    const char *wanted=REPORT_NAME;
+    while(*name&&*name==*wanted){name++;wanted++;}
+    if(!*name&&!*wanted&&!dir){s->id=id;s->found++;}
+}
+static int intersects(const struct ntfs_stream *s,uint64_t first,uint64_t n){
+    for(unsigned i=0;i<s->count;i++){
+        const struct ntfs_run *r=&s->run[i];
+        if(first<r->lcn+r->count&&r->lcn<first+n)return 1;
+    }
+    return 0;
+}
+int ntfs_report_location(struct ntfs_fs *f,uint64_t *first_sector,uint64_t *record_id){
+    struct report_search search={0,0};unsigned count;
+    if(!ntfs_list(f,5,find_report,&search,&count))return 0;
+    if(search.found!=1||search.id<16)return bad(f,"RESERVED NINJALOG.BIN NOT FOUND OR AMBIGUOUS");
+    static uint8_t r[NTFS_RECORD_LIMIT];static struct ntfs_stream s;
+    if(!record(f,search.id,r)||u16(r+18)!=1||(u16(r+22)&2)||attr(r,0xc0,0))
+        return bad(f,"REPORT FILE MUST BE A SINGLE-LINK ORDINARY FILE");
+    const uint8_t *a=attr(r,0x30,0);
+    if(!a||!stream(f,a,u32(a+4),&s)||!s.resident||s.size<66+2*12||
+       (u64(s.resident)&RECORD_ID_MASK)!=5||s.resident[64]!=12)
+        return bad(f,"REPORT FILE NAME OR PARENT INVALID");
+    uint64_t parent=u64(s.resident);
+    for(unsigned i=0;i<12;i++)if(u16(s.resident+66+2*i)!=(uint8_t)REPORT_NAME[i])
+        return bad(f,"REPORT FILE NAME INVALID");
+    if(!get_stream(f,r,0x10,0,&s)||!s.resident||s.size<36||
+       (u32(s.resident+32)&0x00004e01u))return bad(f,"REPORT FILE FLAGS UNSUPPORTED");
+    if(!get_stream(f,r,DATA_ATTR,0,&s)||s.resident||s.size!=REPORT_BYTES||
+       s.initialized!=REPORT_BYTES||s.count!=1||s.run[0].count!=REPORT_BYTES/CLUSTER)
+        return bad(f,"REPORT FILE MUST BE FULLY INITIALIZED CONTIGUOUS 64 KIB");
+    uint64_t first=s.run[0].lcn,n=s.run[0].count;
+    if(!first||intersects(&f->mft,first,n))return bad(f,"REPORT RUN OVERLAPS MFT OR BOOT");
+    /* Check the root reference and directory allocation against the target. */
+    if(!record(f,5,r)||parent!=(UINT64_C(5)|((uint64_t)u16(r+16)<<48)))
+        return bad(f,"REPORT ROOT REFERENCE INVALID");
+    a=attr(r,INDEX_ALLOC,1);
+    if(a&&(!stream(f,a,u32(a+4),&s)||intersects(&s,first,n)))
+        return bad(f,"REPORT RUN OVERLAPS DIRECTORY INDEX");
+    /* Protect common NTFS system data streams and require allocation bitmap
+     * membership. No attempt to repair a dirty or malicious filesystem. */
+    const unsigned metadata[]={1,2,4,6,7,10};
+    for(unsigned i=0;i<sizeof(metadata)/sizeof(metadata[0]);i++){
+        if(!record(f,metadata[i],r)||!get_stream(f,r,DATA_ATTR,0,&s)||
+           intersects(&s,first,n))return bad(f,"REPORT RUN OVERLAPS OR CANNOT VALIDATE SYSTEM DATA");
+        if(metadata[i]==6){
+            for(uint64_t l=first;l<first+n;l++){
+                uint8_t bit;
+                if(!stream_read(f,&s,l/8,1,&bit)||!(bit&(1u<<(l%8))))return bad(f,"REPORT CLUSTER NOT ALLOCATED");
+            }
+        }
+    }
+    *first_sector=first*8;*record_id=search.id;return 1;
+}

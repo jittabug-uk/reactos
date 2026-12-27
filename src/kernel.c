@@ -12,10 +12,11 @@
 #include "fat32.h"
 #include "ntfs_recipe.h"
 #include "ntfs.h"
+#include "logstore.h"
 #define MULTIBOOT2_MAGIC 0x36d76289U
 #define MAP_LIMIT 0x100000000ULL
 #define MAX_MBI 0x100000U
-#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.7"
+#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.8"
 
 struct __attribute__((packed)) idt_gate {
     uint16_t offset_low,selector;
@@ -413,6 +414,63 @@ static void shell_ntfs(const char *cmd,char *args){
     }
     logstr("READ ONLY - NO DISK WRITES\n");
 }
+/* The callbacks are restricted to the one validated preallocated report
+ * stream. No generic sector-write command and no writes from panic context. */
+struct report_file_context {const struct ahci_disk *disk;uint64_t first;};
+static uint8_t saved_text[LOG_TEXT_MAX];
+static int report_file_read(void *ctx,unsigned off,unsigned count,uint8_t *data){
+    struct report_file_context *c=ctx;
+    return count&&off<LOG_FILE_BYTES/512&&count<=LOG_FILE_BYTES/512-off&&
+        ahci_read_many(c->disk,c->first+off,count,data);
+}
+static int report_file_write(void *ctx,unsigned off,unsigned count,const uint8_t *data){
+    struct report_file_context *c=ctx;
+    return count&&off<LOG_FILE_BYTES/512&&count<=LOG_FILE_BYTES/512-off&&
+        ahci_write_many(c->disk,c->first+off,count,data);
+}
+static int report_file_flush(void *ctx){return ahci_flush(((struct report_file_context *)ctx)->disk);}
+static void shell_report_file(const char *cmd,char *args){
+    unsigned disk,part;
+    if(!number(next_word(&args),&disk)||!number(next_word(&args),&part)||!part||next_word(&args)){
+        logstr("USAGE: LOGINFO|SAVELOG|SHOWLOG DISK PART\n");return;
+    }
+    int save=equal(cmd,"savelog"),show=equal(cmd,"showlog");
+    if(!ntfs_select(disk,part))return;
+    uint64_t first,id;
+    if(!ntfs_report_location(&ntfs,&first,&id)||first>=ntfs_ctx.sectors||
+       LOG_FILE_BYTES/512>ntfs_ctx.sectors-first){
+        logstr("REPORT FILE REFUSED: ");logstr(ntfs.error?ntfs.error:"BOUNDS");emit('\n');return;
+    }
+    const struct ahci_disk *d=ntfs_ctx.disk;
+    if(save&&(!d->lba48||!d->flush_ext)){logstr("REPORT WRITE REQUIRES ATA LBA48 AND FLUSH CACHE EXT\n");return;}
+    struct report_file_context c={d,ntfs_ctx.first+first};
+    const struct log_ops ops={report_file_read,save?report_file_write:NULL,save?report_file_flush:NULL};
+    struct log_info info;
+    if(save){
+        if(!logstore_save(&ops,&c,(const uint8_t *)ninja_report.text,ninja_report.length,ninja_report.dropped,&info)){
+            logstr("REPORT SAVE REFUSED OR INCOMPLETE; PREVIOUS VALID SLOT RETAINED IF I/O PERMITS\n");return;
+        }
+        logstr("[OK] NTFS REPORT FILE SAVED AND VERIFIED\n");
+    }else{
+        if(!logstore_read(&ops,&c,&info,saved_text)){logstr("NO VALID REPORT SLOT OR READ FAILED\n");return;}
+        logstr("[OK] NTFS REPORT FILE VALIDATED\n");
+    }
+    logstr("REPORT MFT RECORD: ");logdec(id);emit('\n');
+    logstr("REPORT GENERATION: ");logdec(info.sequence);emit('\n');
+    logstr("REPORT BYTES: ");logdec(info.length);emit('\n');
+    logstr("REPORT DROPPED BYTES: ");logdec(info.dropped);emit('\n');
+    logstr("REPORT CRC32: ");short_hex(info.checksum,8);emit('\n');
+    if(show&&info.length){
+        unsigned from=info.length>1024?info.length-1024:0;
+        logstr("===== SAVED REPORT TAIL =====\n");
+        for(unsigned j=from;j<info.length;j++){
+            uint8_t c0=saved_text[j];if(c0=='\r')continue;
+            echo(c0=='\n'?'\n':c0>=32&&c0<127?(char)c0:'.');
+        }
+        logstr("\n===== END SAVED REPORT TAIL =====\n");
+    }
+    logstr(save?"ONLY REPORT FILE DATA WRITTEN\n":"READ ONLY - NO DISK WRITES\n");
+}
 static struct ntfs_recipe recipes[4];
 static unsigned recipe_count;
 static const struct ntfs_recipe *find_recipe(uint64_t first,uint64_t len){
@@ -535,6 +593,7 @@ static void command_execute(char *line){
     pending.active=0; /* any other command cancels the prior preview */
     if(equal(cmd,"format")){format_preview(args);return;}
     if(equal(cmd,"cancel")){logstr("FORMAT CANCELLED - NO WRITES\n");return;}
+    if(equal(cmd,"loginfo")||equal(cmd,"savelog")||equal(cmd,"showlog")){shell_report_file(cmd,args);return;}
     if(equal(cmd,"ntfs")||equal(cmd,"dir")||equal(cmd,"cat")){shell_ntfs(cmd,args);return;}
     if(equal(cmd,"volumes")){
         char *arg=next_word(&args);unsigned disk=0;
@@ -542,7 +601,7 @@ static void command_execute(char *line){
         shell_volumes(disk);return;
     }
     if(next_word(&args)){logstr("UNEXPECTED COMMAND ARGUMENT\n");return;}
-    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT FORMAT CANCEL ABOUT CLEAR HALT\n");
+    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG FORMAT CANCEL ABOUT CLEAR HALT\n");
     else if(equal(cmd,"mem"))shell_memory();
     else if(equal(cmd,"ticks")){logstr("PIT TICKS: ");logdec(timer_ticks());emit('\n');}
     else if(equal(cmd,"cpu"))log_cpu();
@@ -551,7 +610,7 @@ static void command_execute(char *line){
     else if(equal(cmd,"read0"))shell_read0(0);
     else if(equal(cmd,"ide0"))shell_read0(1);
     else if(equal(cmd,"parts"))shell_parts();
-    else if(equal(cmd,"about"))logstr(BUILD_ID "\nDISK WRITES ONLY AFTER EXPLICIT FORMAT CONFIRMATION\n");
+    else if(equal(cmd,"about"))logstr(BUILD_ID "\nDISK WRITES ONLY ON CONFIRMED FORMAT OR EXPLICIT SAVELOG\n");
     else if(equal(cmd,"clear"))console_clear();
     else if(equal(cmd,"halt")){logstr("HALTING SAFELY.\n");halt_forever();}
     else logstr("UNKNOWN COMMAND. TYPE HELP.\n");
@@ -732,6 +791,6 @@ __attribute__((noreturn)) void kernel_main(uint32_t magic,uint32_t info){
     ahci_set_framebuffer(framebuffer_base,framebuffer_size);
     pci_scan();
     logstr("[OK] PCI HARDWARE ENUMERATED: ");logdec(pci_total());emit('\n');
-    logstr("NINJA-OS BOOT MILESTONE 7 REACHED\n");
+    logstr("NINJA-OS BOOT MILESTONE 8 REACHED\n");
     shell_loop();
 }
