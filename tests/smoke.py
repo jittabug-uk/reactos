@@ -94,7 +94,7 @@ if a.firmware=="uefi":
     if not fw:raise SystemExit("OVMF firmware files not found")
     vars=out/"OVMF_VARS.fd";shutil.copyfile(fw[1],vars)
     cmd+=["-drive",f"if=pflash,format=raw,readonly=on,file={fw[0]}","-drive",f"if=pflash,format=raw,file={vars}"]
-common=["NINJA-OS INDEPENDENT KERNEL V0.11","[OK] X86-64 LONG MODE","[OK] EXCEPTION HANDLERS INSTALLED","[OK] BOOT TAGS VALIDATED",
+common=["NINJA-OS INDEPENDENT KERNEL V0.12","[OK] X86-64 LONG MODE","[OK] EXCEPTION HANDLERS INSTALLED","[OK] BOOT TAGS VALIDATED",
         "[OK] EARLY REPORT BUFFER READY",
         "FIRMWARE: UEFI" if a.firmware=="uefi" else "FIRMWARE: LEGACY OR UNSPECIFIED"]
 if a.cpu=="SandyBridge": common+=["CPU VENDOR: GenuineIntel"]
@@ -139,7 +139,7 @@ with (out/"qemu.log").open("wb") as qlog:
                        "[OK] PS/2 KEYBOARD INITIALIZED","[OK] TIMER INTERRUPTS RECEIVED",
                        "[OK] PCI HARDWARE ENUMERATED:","VERIFIED NTFS FORMAT RECIPES: 2",
                        "[OK] HIGH MEMORY ABOVE 4 GiB SELF TEST" if a.memory>=4096 else "NO USABLE RAM ABOVE 4 GiB",
-                       "NINJA-OS SPLASH READY","NINJA-OS SPLASH COMPLETE","NINJA-OS BOOT MILESTONE 11 REACHED","NINJA-OS SHELL READY","NINJA> "],150)
+                       "NINJA-OS SPLASH READY","NINJA-OS SPLASH COMPLETE","NINJA-OS BOOT MILESTONE 12 REACHED","NINJA-OS SHELL READY","NINJA> "],150)
             with socket.socket(socket.AF_UNIX) as s:
                 s.settimeout(10);s.connect(str(sock))
                 with s.makefile("rwb") as io:
@@ -147,7 +147,7 @@ with (out/"qemu.log").open("wb") as qlog:
                     if "QMP" not in hello:raise RuntimeError("invalid QMP greeting")
                     qmp_call(io,"qmp_capabilities")
                     send_command(io,"help")
-                    wait_markers(q,["NINJA> help","COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT CANCEL ABOUT CLEAR HALT"],10)
+                    wait_markers(q,["NINJA> help","COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL CANCEL ABOUT CLEAR HALT"],10)
                     send_command(io,"mem")
                     wait_markers(q,["NINJA> mem\nFREE MAPPED 4K PAGES: ","FREE MAPPED RAM MiB: "],10)
                     send_command(io,"ticks")

@@ -16,7 +16,7 @@
 #define MULTIBOOT2_MAGIC 0x36d76289U
 #define MAP_LIMIT 0x100000000ULL
 #define MAX_MBI 0x100000U
-#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.11"
+#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.12"
 
 struct __attribute__((packed)) idt_gate {
     uint16_t offset_low,selector;
@@ -367,6 +367,48 @@ static int ntfs_select(unsigned disk,unsigned part){
     }
     logstr("NO SUCH PRIMARY PARTITION\n");return 0;
 }
+/* Read-only installation planning. No write or confirmation command exists.
+ * v0.12 proves a separate FAT32 boot partition in disposable disk images. */
+static void install_preview(char *args){
+    unsigned disk,part;
+    logstr("INSTALL PREVIEW ONLY - NO WRITES\n");
+    if(!number(next_word(&args),&disk)||!number(next_word(&args),&part)||part!=1||next_word(&args)){
+        logstr("USAGE: INSTALL DISK 1\n");return;
+    }
+    if(disk>=ahci_probe()){logstr("NO SUCH AHCI DISK\n");return;}
+    const struct ahci_disk *d=ahci_get(disk);
+    logstr("DISK ");logdec(disk);emit(' ');logstr(d->model);emit('\n');
+    if(partition_read(read_sata,(void *)d,d->sectors,&partitions)!=PART_MBR||
+       partitions.count!=2){
+        logstr("INSTALL PLAN REFUSED: REQUIRES TWO VALID PRIMARY MBR PARTITIONS\n");return;
+    }
+    struct partition boot=partitions.entries[0],data=partitions.entries[1];
+    if(boot.index!=1||boot.first!=2048||boot.last!=206847||
+       (boot.mbr_type!=7&&boot.mbr_type!=0x0b&&boot.mbr_type!=0x0c&&boot.mbr_type!=0xef)||
+       data.index!=2||data.first<206848||data.mbr_type!=7){
+        logstr("INSTALL PLAN REFUSED: UNSUPPORTED PARTITION LAYOUT\n");return;
+    }
+    uint8_t mbr[512],sector[512];
+    if(!ahci_read(d,0,mbr)||mbr[462]!=0||!ahci_read(d,boot.first,sector)){
+        logstr("INSTALL PLAN REFUSED: BOOT OR DATA PARTITION CHECK FAILED\n");return;
+    }
+    /* Reject hidden nonempty MBR entries even when their type is zero. */
+    for(unsigned i=478;i<510;i++)if(mbr[i]){
+        logstr("INSTALL PLAN REFUSED: UNUSED MBR ENTRY NOT EMPTY\n");return;
+    }
+    logstr("BOOT PARTITION 1: LBA 2048, SECTORS 204800 (100 MiB)\n");
+    show_volume(sector,204800);
+    if(!ntfs_select(disk,2)){
+        logstr("INSTALL PLAN REFUSED: DATA PARTITION NOT VALIDATED\n");return;
+    }
+    logstr("[OK] NTFS DATA PARTITION 2 MFT AND ROOT VALIDATED\n");
+    logstr("PRESERVE LBA ");logdec(data.first);logstr(" THROUGH ");logdec(data.last);emit('\n');
+    logstr("PROPOSED: FAT32 BOOT PARTITION 1, BIOS/UEFI LOADER\n");
+    logstr("FUTURE INSTALL WOULD ERASE PARTITION 1 AND REPLACE MBR BOOT CODE/GAP.\n");
+    logstr("BACK UP BOTH PARTITIONS FIRST. PARTITION 2 WILL NOT BE FORMATTED.\n");
+    logstr("[OK] INSTALL LAYOUT PREVIEW; NO DISK WRITES\n");
+    logstr("PHYSICAL INSTALL NOT ENABLED IN THIS MILESTONE.\n");
+}
 static void ntfs_entry(void *ctx,uint64_t id,int directory,const char *name){
     (void)ctx;
     logstr("MFT ");logdec(id);logstr(directory?" DIR ":" FILE ");logstr(name);emit('\n');
@@ -707,6 +749,7 @@ static void command_execute(char *line){
     pending_create.active=0;
     if(equal(cmd,"mkfile")||equal(cmd,"mkdir")||equal(cmd,"mkdata")){create_preview(args,equal(cmd,"mkdir"),equal(cmd,"mkdata"));return;}
     if(equal(cmd,"format")){format_preview(args);return;}
+    if(equal(cmd,"install")){install_preview(args);return;}
     if(equal(cmd,"cancel")){logstr("FORMAT CANCELLED - NO WRITES\n");return;}
     if(equal(cmd,"loginfo")||equal(cmd,"savelog")||equal(cmd,"showlog")){shell_report_file(cmd,args);return;}
     if(equal(cmd,"ntfs")||equal(cmd,"dir")||equal(cmd,"cat")){shell_ntfs(cmd,args);return;}
@@ -716,7 +759,7 @@ static void command_execute(char *line){
         shell_volumes(disk);return;
     }
     if(next_word(&args)){logstr("UNEXPECTED COMMAND ARGUMENT\n");return;}
-    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT CANCEL ABOUT CLEAR HALT\n");
+    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL CANCEL ABOUT CLEAR HALT\n");
     else if(equal(cmd,"mem"))shell_memory();
     else if(equal(cmd,"ticks")){logstr("PIT TICKS: ");logdec(timer_ticks());emit('\n');}
     else if(equal(cmd,"cpu"))log_cpu();
@@ -885,6 +928,8 @@ __attribute__((noreturn)) void kernel_main(uint32_t magic,uint32_t info){
     }
     logstr("[OK] BOOT TAGS VALIDATED\n");
     logstr(efi?"FIRMWARE: UEFI\n":"FIRMWARE: LEGACY OR UNSPECIFIED\n");
+    logstr(cmd&&contains_word(cmd+8,read32(cmd+4)-8,"disk-installed")?
+           "BOOT SOURCE: INSTALLED DISK\n":"BOOT SOURCE: REMOVABLE MEDIA\n");
     log_cpu();
     if(mmap&&read32(mmap+4)>=16){
         uint32_t size=read32(mmap+4),entry=read32(mmap+8);
@@ -932,6 +977,6 @@ __attribute__((noreturn)) void kernel_main(uint32_t magic,uint32_t info){
         for(unsigned i=0;i<100000000&&timer_ticks()-start<100;i++)__asm__ volatile("pause");
         finish_splash();
     }
-    logstr("NINJA-OS BOOT MILESTONE 11 REACHED\n");
+    logstr("NINJA-OS BOOT MILESTONE 12 REACHED\n");
     shell_loop();
 }

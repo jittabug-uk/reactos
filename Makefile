@@ -55,8 +55,8 @@ $(BUILD)/ntfs-recipes.stamp: tests/ntfs_recipe.py tests/log_seed.py $(BUILD)/ntf
 	python3 tests/ntfs_recipe.py $(BUILD)
 	touch $@
 iso: $(BUILD)/NINJALOG.BIN $(BUILD)/kernel.elf $(BUILD)/ntfs-recipes.stamp
-	python3 tests/make-iso.py $(BUILD)/kernel.elf $(BUILD)/Ninja-OS-v0.11.iso normal $(BUILD)/ntfs-small.ntr $(BUILD)/ntfs-acer.ntr
+	python3 tests/make-iso.py $(BUILD)/kernel.elf $(BUILD)/Ninja-OS-v0.12.iso normal $(BUILD)/ntfs-small.ntr $(BUILD)/ntfs-acer.ntr
 panic-iso: $(BUILD)/kernel.elf
-	python3 tests/make-iso.py $(BUILD)/kernel.elf $(BUILD)/Ninja-OS-v0.11-panic-test.iso panic-test
+	python3 tests/make-iso.py $(BUILD)/kernel.elf $(BUILD)/Ninja-OS-v0.12-panic-test.iso panic-test
 clean:
 	rm -rf $(BUILD)

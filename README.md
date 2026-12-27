@@ -238,3 +238,18 @@ reads both files using independent NTFS tools, reboots, checks that read-only
 navigation does not alter the disk, and injects 18 nonresident write/flush
 failures in addition to the original resident-file fault tests.
 Only use an expendable, backed-up test volume.
+
+## Milestone 12: bootable virtual hard disk and installation preview
+
+The independent v0.12 kernel targets a standalone FAT32 boot partition
+(LBA 2048, 204800 sectors) with standard BIOS GRUB and UEFI fallback loader,
+and a separate NTFS data volume. The CI virtual disk is a newly built regular
+file with a disposable NTFS fixture: **never flash this whole image over an
+existing physical SSD**. The disk boot jobs boot with no ISO/DVD/USB and check
+that the NTFS file is readable and that SHA-256 of the whole disk stays identical.
+The live ISO supports `INSTALL 0 1` as a **read-only** layout preview for a
+validated two-primary-partition MBR AHCI disk. It neither erases nor installs.
+The existing format and native NTFS operations retain their own confirmations.
+A future real installer must preserve partition 2, explicitly confirm destruction
+of the old boot partition and boot code, validate every write extent, and be
+tested against fault paths. This milestone does not deliver a physical installer.
