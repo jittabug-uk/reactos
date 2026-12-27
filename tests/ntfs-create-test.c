@@ -22,7 +22,7 @@ static int flush(void *ctx){
     return ++s->flushes!=s->fail_flush&&!fflush(s->f)&&!fsync(fileno(s->f));
 }
 int main(int argc,char **argv){
-    if(argc!=2&&argc!=3&&argc!=4)return 2;
+    if(argc!=2&&argc!=3&&argc!=4&&argc!=5)return 2;
     FILE *f=fopen(argv[1],"r+b");if(!f)return 2;
     struct stat st;
     if(fstat(fileno(f),&st)||!S_ISREG(st.st_mode)||st.st_size%512||st.st_size<512){fclose(f);return 2;}
@@ -31,6 +31,50 @@ int main(int argc,char **argv){
     struct ntfs_fs fs;uint64_t id=0;unsigned count,n;uint64_t size;
     uint8_t buf[NTFS_PREVIEW_LIMIT];const uint8_t data[]="ninja-os native resident file";
     assert(ntfs_open(&fs,rd,&s,s.sectors));
+    if(argc==5&&!strcmp(argv[2],"large-fault")){
+        uint8_t big[NTFS_LARGE_MAX];
+        for(unsigned i=0;i<sizeof(big);i++)big[i]=(uint8_t)('A'+i%26);
+        s.fail_write=(unsigned)atoi(argv[3]);s.fail_flush=(unsigned)atoi(argv[4]);
+        uint64_t planned;
+        assert(ntfs_create_large(&fs,"DOCS/LARGE.BIN",big,sizeof(big),NULL,NULL,&planned));
+        assert(!s.writes&&!s.flushes);
+        int result=ntfs_create_large(&fs,"DOCS/LARGE.BIN",big,sizeof(big),wr,flush,&id);
+        assert(result==(s.fail_write||s.fail_flush?-1:1));
+        printf("PASS: large transfer result %d writes=%u flushes=%u\n",result,s.writes,s.flushes);
+        fclose(f);return 0;
+    }
+    if(argc==3&&!strcmp(argv[2],"v11")){
+        uint64_t dir,note,large;
+        uint8_t big[NTFS_LARGE_MAX];
+        for(unsigned i=0;i<sizeof(big);i++)big[i]=(uint8_t)('A'+i%26);
+        assert(ntfs_resolve(&fs,"docs",1,&dir)&&dir==34);
+        assert(!ntfs_create_small(&fs,"MISSING/NOTE.TXT",data,6,wr,flush,&id));
+        assert(ntfs_create_small(&fs,"docs/note.txt",(const uint8_t *)"nested",6,NULL,NULL,&note)&&note==36);
+        assert(!s.writes&&!s.flushes);
+        assert(ntfs_create_small(&fs,"docs/note.txt",(const uint8_t *)"nested",6,wr,flush,&id)&&id==note);
+        assert(ntfs_open(&fs,rd,&s,s.sectors)&&ntfs_resolve(&fs,"DOCS/NOTE.TXT",0,&id)&&id==note);
+        assert(ntfs_preview(&fs,id,buf,&n,&size)&&n==6&&size==6&&!memcmp(buf,"nested",6));
+        assert(!ntfs_create_small(&fs,"docs/NOTE.TXT",data,6,wr,flush,&id));
+        assert(!ntfs_create_directory(&fs,"docs/sub",wr,flush,&id));
+        assert(s.writes==7&&s.flushes==7);
+        if(!ntfs_create_large(&fs,"docs/large.bin",big,sizeof(big),NULL,NULL,&large)){
+            fprintf(stderr,"large preview refused: %s\n",fs.error);return 1;
+        }
+        assert(large==37&&s.writes==7);
+        int result=ntfs_create_large(&fs,"docs/large.bin",big,sizeof(big),wr,flush,&id);
+        if(result!=1){fprintf(stderr,"large create refused: %s\n",fs.error);return 1;}
+        assert(id==large&&s.writes==16&&s.flushes==16);
+        assert(ntfs_open(&fs,rd,&s,s.sectors)&&ntfs_list(&fs,dir,NULL,NULL,&count)&&count==2);
+        assert(ntfs_resolve(&fs,"DOCS/LARGE.BIN",0,&id)&&id==large);
+        assert(ntfs_preview(&fs,id,buf,&n,&size)&&n==sizeof(buf)&&size==sizeof(big)&&!memcmp(buf,big,n));
+        assert(!ntfs_create_large(&fs,"docs/large.bin",big,sizeof(big),wr,flush,&id));
+        assert(s.writes==16);
+        /* Revalidate the nonempty directory and allocated file before another
+         * root creation. Preview only, to preserve deterministic images. */
+        assert(ntfs_create_small(&fs,"AFTER.TXT",data,6,NULL,NULL,&id)&&id==38);
+        printf("PASS: nested file and 4096-byte file; exact path resolution, no overwrite, root preview after child allocation\n");
+        fclose(f);return 0;
+    }
     if(argc==3){
         uint8_t big[NTFS_CREATE_MAX+1];memset(big,'a',sizeof(big));
         assert(!ntfs_create_small(&fs,"TOOBIG.TXT",big,sizeof(big),wr,flush,&id));

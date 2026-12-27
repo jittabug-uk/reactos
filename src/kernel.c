@@ -16,7 +16,7 @@
 #define MULTIBOOT2_MAGIC 0x36d76289U
 #define MAP_LIMIT 0x100000000ULL
 #define MAX_MBI 0x100000U
-#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.10"
+#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.11"
 
 struct __attribute__((packed)) idt_gate {
     uint16_t offset_low,selector;
@@ -385,13 +385,16 @@ static void shell_ntfs(const char *cmd,char *args){
     uint64_t id=5;
     int info=equal(cmd,"ntfs"),cat=equal(cmd,"cat");
     if(!number(next_word(&args),&disk)||!number(next_word(&args),&part)||!part){
-        logstr("USAGE: NTFS DISK PART; DIR DISK PART [MFT]; CAT DISK PART MFT\n");return;
+        logstr("USAGE: NTFS DISK PART; DIR DISK PART [MFT OR PATH]; CAT DISK PART MFT OR PATH\n");return;
     }
     char *arg=next_word(&args);
-    if((info&&arg)||(cat&&!arg)||(arg&&!record_number(arg,&id))||next_word(&args)){
-        logstr("USAGE: NTFS DISK PART; DIR DISK PART [MFT]; CAT DISK PART MFT\n");return;
+    if((info&&arg)||(cat&&!arg)||next_word(&args)){
+        logstr("USAGE: NTFS DISK PART; DIR DISK PART [MFT OR PATH]; CAT DISK PART MFT OR PATH\n");return;
     }
     if(!ntfs_select(disk,part))return;
+    if(arg&&!record_number(arg,&id)&&!ntfs_resolve(&ntfs,arg,!cat,&id)){
+        logstr("NTFS PATH REFUSED: ");logstr(ntfs.error);emit('\n');return;
+    }
     logstr("[OK] NTFS MFT AND ROOT RECORD VALIDATED\n");
     if(info){
         logstr("MFT RECORD BYTES: ");logdec(ntfs.record_bytes);emit('\n');
@@ -599,8 +602,8 @@ static struct {
     uint32_t token;
     uint64_t deadline,first,sectors,id;
     struct ahci_disk identity;
-    char name[13];
-    uint8_t text[NTFS_CREATE_MAX],mbr[512],vbr[512];
+    char name[26];
+    uint8_t text[NTFS_LARGE_MAX],mbr[512],vbr[512];
 } pending_create;
 static int create_write(void *opaque,uint64_t lba,unsigned count,const uint8_t *data){
     struct ntfs_context *c=opaque;
@@ -610,20 +613,31 @@ static int create_write(void *opaque,uint64_t lba,unsigned count,const uint8_t *
 static int create_flush(void *opaque){return ahci_flush(((struct ntfs_context *)opaque)->disk);}
 static int create_dispatch(const char *name,const uint8_t *data,unsigned len,int directory,
                            ntfs_writer write,ntfs_flusher flush,uint64_t *id){
-    return directory?ntfs_create_directory(&ntfs,name,write,flush,id):ntfs_create_small(&ntfs,name,data,len,write,flush,id);
+    if(directory)return ntfs_create_directory(&ntfs,name,write,flush,id);
+    if(len>NTFS_CREATE_MAX)return ntfs_create_large(&ntfs,name,data,len,write,flush,id);
+    return ntfs_create_small(&ntfs,name,data,len,write,flush,id);
 }
-static void create_preview(char *args,int directory){
+static void create_preview(char *args,int directory,int generated){
     unsigned disk,part,n=0,len=0;
     pending_create.active=0;
     if(!number(next_word(&args),&disk)||!number(next_word(&args),&part)||!part||part>4){
-        logstr("USAGE: MKFILE DISK PART NAME.TXT [TEXT]; MKDIR DISK PART NAME\n");return;
+        logstr("USAGE: MKFILE DISK PART [FOLDER/]NAME.TXT [TEXT]; MKDIR DISK PART NAME; MKDATA DISK PART [FOLDER/]NAME.BIN SIZE\n");return;
     }
     char *name=next_word(&args);
-    if(!name){logstr("USAGE: MKFILE DISK PART NAME.TXT [TEXT]; MKDIR DISK PART NAME\n");return;}
-    while(name[n]&&n<12)n++;
+    if(!name){logstr("USAGE: MKFILE DISK PART [FOLDER/]NAME.TXT [TEXT]; MKDIR DISK PART NAME; MKDATA DISK PART [FOLDER/]NAME.BIN SIZE\n");return;}
+    while(name[n]&&n<25)n++;
     while(*args==' ')args++;
-    while(args[len]&&len<NTFS_CREATE_MAX)len++;
-    if(name[n]||args[len]||(directory&&len)){logstr("NAME OR TEXT TOO LONG - NO WRITES\n");return;}
+    if(name[n]){logstr("PATH TOO LONG - NO WRITES\n");return;}
+    if(generated){
+        if(!number(next_word(&args),&len)||next_word(&args)||len<=NTFS_CREATE_MAX||len>NTFS_LARGE_MAX){
+            logstr("MKDATA SIZE MUST BE 513 TO 4096 BYTES - NO WRITES\n");return;
+        }
+        for(unsigned i=0;i<len;i++)pending_create.text[i]=(uint8_t)('A'+i%26);
+    }else{
+        while(args[len]&&len<NTFS_CREATE_MAX)len++;
+        if(args[len]||(directory&&len)){logstr("TEXT TOO LONG - NO WRITES\n");return;}
+        for(unsigned i=0;i<len;i++)pending_create.text[i]=(uint8_t)args[i];
+    }
     if(!ntfs_select(disk,part))return;
     const struct ahci_disk *d=ntfs_ctx.disk;
     if(!d->lba48||!d->flush_ext||
@@ -634,21 +648,20 @@ static void create_preview(char *args,int directory){
         logstr("CREATE REQUIRES NON-ACTIVE PRIMARY MBR NTFS DATA PARTITION AND LBA48 FLUSH\n");return;
     }
     uint64_t id;
-    if(!create_dispatch(name,(const uint8_t *)args,len,directory,NULL,NULL,&id)){
+    if(!create_dispatch(name,pending_create.text,len,directory,NULL,NULL,&id)){
         logstr("CREATE REFUSED - NO WRITES: ");logstr(ntfs.error);emit('\n');return;
     }
     uint32_t token=2166136261u;
     for(unsigned i=0;i<512;i++)token=(token^pending_create.vbr[i])*16777619u;
     for(unsigned i=0;i<20;i++)token=(token^d->serial[i])*16777619u;
     for(unsigned i=0;i<n;i++)token=(token^(uint8_t)name[i])*16777619u;
-    for(unsigned i=0;i<len;i++)token=(token^(uint8_t)args[i])*16777619u;
+    for(unsigned i=0;i<len;i++)token=(token^pending_create.text[i])*16777619u;
     token^=(uint32_t)timer_ticks()^(disk<<20)^part^(directory?0x4d4b4449u:0);
     pending_create.directory=directory;pending_create.disk=disk;pending_create.part=part;pending_create.length=len;
     pending_create.first=ntfs_ctx.first;pending_create.sectors=ntfs_ctx.sectors;
     pending_create.id=id;pending_create.identity=*d;pending_create.token=token;
     pending_create.deadline=timer_ticks()+12000;
     for(unsigned i=0;i<=n;i++)pending_create.name[i]=name[i];
-    for(unsigned i=0;i<len;i++)pending_create.text[i]=(uint8_t)args[i];
     pending_create.active=1;
     logstr("CREATE PREVIEW ONLY - NO WRITES\nDISK ");logdec(disk);emit(' ');logstr(d->model);
     logstr(" PART ");logdec(part);emit('\n');
@@ -662,7 +675,7 @@ static void create_confirm(char *args){
     int active=pending_create.active;pending_create.active=0;
     if(!active||timer_ticks()>pending_create.deadline||!hex_token(next_word(&args),&token)||
        next_word(&args)||token!=pending_create.token){
-        logstr("CREATE DENIED - NO WRITES; RUN MKFILE OR MKDIR AGAIN\n");return;
+        logstr("CREATE DENIED - NO WRITES; RUN MKFILE, MKDIR OR MKDATA AGAIN\n");return;
     }
     uint8_t mbr[512],vbr[512];uint64_t id=0;
     if(!ntfs_select(pending_create.disk,pending_create.part)||
@@ -692,7 +705,7 @@ static void command_execute(char *line){
     pending.active=0; /* any other command cancels the prior preview */
     if(equal(cmd,"create")){create_confirm(args);return;}
     pending_create.active=0;
-    if(equal(cmd,"mkfile")||equal(cmd,"mkdir")){create_preview(args,equal(cmd,"mkdir"));return;}
+    if(equal(cmd,"mkfile")||equal(cmd,"mkdir")||equal(cmd,"mkdata")){create_preview(args,equal(cmd,"mkdir"),equal(cmd,"mkdata"));return;}
     if(equal(cmd,"format")){format_preview(args);return;}
     if(equal(cmd,"cancel")){logstr("FORMAT CANCELLED - NO WRITES\n");return;}
     if(equal(cmd,"loginfo")||equal(cmd,"savelog")||equal(cmd,"showlog")){shell_report_file(cmd,args);return;}
@@ -703,7 +716,7 @@ static void command_execute(char *line){
         shell_volumes(disk);return;
     }
     if(next_word(&args)){logstr("UNEXPECTED COMMAND ARGUMENT\n");return;}
-    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR CREATE FORMAT CANCEL ABOUT CLEAR HALT\n");
+    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT CANCEL ABOUT CLEAR HALT\n");
     else if(equal(cmd,"mem"))shell_memory();
     else if(equal(cmd,"ticks")){logstr("PIT TICKS: ");logdec(timer_ticks());emit('\n');}
     else if(equal(cmd,"cpu"))log_cpu();
@@ -919,6 +932,6 @@ __attribute__((noreturn)) void kernel_main(uint32_t magic,uint32_t info){
         for(unsigned i=0;i<100000000&&timer_ticks()-start<100;i++)__asm__ volatile("pause");
         finish_splash();
     }
-    logstr("NINJA-OS BOOT MILESTONE 10 REACHED\n");
+    logstr("NINJA-OS BOOT MILESTONE 11 REACHED\n");
     shell_loop();
 }

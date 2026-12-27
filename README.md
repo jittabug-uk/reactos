@@ -1,4 +1,4 @@
-# Ninja-OS — independent kernel v0.10
+# Ninja-OS — independent kernel v0.11
 
 This is the new independent AMD64 kernel ninth milestone, separate from the former
 ReactOS-based prototype. No ReactOS, Windows, or Linux kernel source code is
@@ -31,8 +31,8 @@ milestone rather than writing our own firmware loaders immediately.
 sudo apt install gcc binutils make python3 grub-pc-bin grub-efi-amd64-bin grub-common xorriso mtools qemu-system-x86 ovmf dosfstools ntfs-3g
 make test
 make iso panic-iso
-python3 tests/smoke.py build/Ninja-OS-v0.10.iso bios normal 4096 diagnostics/bios
-python3 tests/smoke.py build/Ninja-OS-v0.10-panic-test.iso uefi panic 4096 diagnostics/uefi-panic
+python3 tests/smoke.py build/Ninja-OS-v0.11.iso bios normal 4096 diagnostics/bios
+python3 tests/smoke.py build/Ninja-OS-v0.11-panic-test.iso uefi panic 4096 diagnostics/uefi-panic
 ```
 The workflow builds both ISO images and tests normal and intentional-error boot
 under BIOS and UEFI. The normal jobs send commands through QEMU keyboard emulation and verify timer advancement, high-memory read-back on 4 GiB configurations, PCI enumeration and known sector checksums on synthetic IDE and AHCI disks. BIOS jobs read an attached AHCI SATA fixture and validate its GPT; UEFI validates an IDE MBR; separate 1 GiB boot checks the no-high-RAM path. Original read-only fixture checksums are verified after QEMU exits; those disks use disposable snapshots. The Sandy Bridge job additionally creates a disposable writable MBR disk with an active guard partition and a real mkntfs-created NTFS volume, tests recognition and refusal/cancellation, explicitly formats only the selected volume, verifies all adjacent bytes and the exact MBR type-byte change, and checks the result with fsck.fat and mdir. The BIOS matrix also tests an Intel Sandy Bridge CPU model. Only use the normal ISO for hardware smoke testing after
@@ -109,7 +109,7 @@ same disposable disk, compares the exact checksums and generated file against
 ntfscat, verifies previous slot preservation and checks that every disk byte
 outside the designated report file is unchanged.
 
-## Experimental native NTFS file creation (v0.10)
+## Experimental native NTFS file creation
 
 `MKFILE 0 2 HELLO.TXT hello world` previews a new root-directory file.
 It shows the target disk/partition, file size, allocated MFT record and
@@ -117,15 +117,16 @@ single-use confirmation token. Type `CREATE <token>` within 120 seconds,
 or `CANCEL`. Other commands cancel the pending preview. Existing names
 are refused (case-insensitive). After creation, `DIR 0 2` lists the file
 and `CAT 0 2 <MFT record>` reads it back. An empty file is supported.
-Payloads are printable ASCII (maximum 512 bytes), names use an 8.3 ASCII
-subset, and files are resident in their MFT record.
+MKFILE payloads are printable ASCII (maximum 512 bytes), names use an 8.3 ASCII
+subset, and these files are resident in their MFT record. See milestone 11 for
+first-level directory paths and bounded nonresident test files.
 
 This is intentionally restricted to a non-active primary MBR NTFS data
 partition, labeled NINJA-OS, with the seeded reserved report file, an
 empty journal, one root index leaf, simple compatible security descriptor,
 initialized free MFT records and sufficient space in the leaf. The v0.8
 format recipes supply that layout. There is no general MFT expansion,
-cluster allocation, directory split, subdirectory contents or nested writes, deletion,
+unrestricted cluster allocation, directory split, deep nesting, deletion,
 overwrite, append, Unicode filename support or NTFS journal transaction.
 The new file inherits the seed's simple security descriptor and timestamps;
 there is no RTC-derived creation time yet. No partition is automatically
@@ -205,5 +206,35 @@ ReactOS or Windows branding is included. Copyright (C) 2027 Ninja-OS.
 one-use `CREATE` token. The existing `DIR DISK PART MFT` can list that directory.
 `MKFILE` accepts up to 512 printable ASCII bytes if the resident MFT record fits.
 Both operations remain restricted to the prepared clean Ninja-OS NTFS profile.
-No nested writes, nonresident allocation, index splitting, deletion or journal
-replay is implemented. Only use backed-up test volumes.
+In v0.10, nested writes and nonresident allocation were not implemented.
+Index splitting, deletion and journal replay remain unsupported. Only use backed-up test volumes.
+
+
+### Milestone 11: files inside folders and one-cluster data
+No reformat is required for a compatible, clean v0.9/v0.10 prepared data volume.
+The existing root directory and all its first-level directories are inspected
+before writing. All commands use the existing disk and partition selectors.
+
+- `MKFILE 0 2 DOCS/NOTE.TXT hello ninja` previews a resident file in an existing
+  first-level folder. `CREATE <token>` confirms once within 120 seconds.
+- `DIR 0 2 DOCS` lists that directory; `CAT 0 2 DOCS/NOTE.TXT` previews the file.
+  Numeric MFT selectors remain supported.
+- `MKDATA 0 2 DOCS/LARGE.BIN 4096` previews a 513–4096 byte test file filled
+  with a deterministic A–Z pattern, stored in one newly allocated cluster.
+  The read preview remains limited to 1024 bytes; creation verifies the entire payload.
+- The writer validates existing user record references, filename keys and allocation
+  bits. It refuses unsupported records, multiple links, index splits, nonempty
+  bad-cluster maps, overlaps, and orphan allocated user records. The bounded
+  volume-bitmap search and all target extents are checked before writing.
+  Nonresident creation has two additional verified writes (data and volume bitmap).
+- Child directories use resident indexes only; their capacity is deliberately
+  limited. No deep directory creation, arbitrary binary import, file replacement,
+  multi-cluster allocation, general NTFS recovery, or OS installation exists yet.
+  A real installer will require a bootable on-disk loader and safe multi-cluster
+  file installation. The current ISO remains a removable-media boot image.
+
+CI compares independently generated host and QEMU disk images byte for byte,
+reads both files using independent NTFS tools, reboots, checks that read-only
+navigation does not alter the disk, and injects 18 nonresident write/flush
+failures in addition to the original resident-file fault tests.
+Only use an expendable, backed-up test volume.

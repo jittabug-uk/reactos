@@ -298,12 +298,12 @@ int ntfs_report_location(struct ntfs_fs *f,uint64_t *first_sector,uint64_t *reco
     *first_sector=first*8;*record_id=search.id;return 1;
 }
 
-/* Small resident-file creation on the initial, clean Ninja-OS NTFS profile.
- * No cluster allocation, splits, stream growth or journal implementation.
+/* Bounded creation on a prepared, clean Ninja-OS NTFS profile.
+ * Root or one-level resident directory; one cluster for larger files.
+ * No index splits, MFT growth, overwrite or general journal implementation.
  * All addresses are computed and checked before the first write. */
-/* A directory has only a resident empty $I30; no nested writes. */
 #define CREATE_RECORD 1024u
-enum { CVOLUME, CMIRROR, CFILE, CBITMAP, CINDEX, CCOUNT };
+enum { CVOLUME, CMIRROR, CFILE, CBITMAP, CINDEX, CDATA, CVBITMAP, CCOUNT };
 struct create_extent {
     uint64_t sector;
     unsigned count;
@@ -312,7 +312,11 @@ struct create_extent {
 static struct {
     struct create_extent ext[CCOUNT];
     uint8_t dirty[CREATE_RECORD],scratch[CLUSTER],r[NTFS_RECORD_LIMIT],
-            filename[90],stdinfo[48],security[256],preview[NTFS_PREVIEW_LIMIT];
+            filename[90],stdinfo[48],security[256],root_index[CLUSTER],
+            child[CREATE_RECORD],ordinary[CREATE_RECORD];
+    uint64_t user_lcn[64];
+    unsigned user_count;
+    uint8_t seen[512];
     struct ntfs_stream s,t;
 } create;
 static void put16(uint8_t *p,unsigned v){p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8);}
@@ -348,6 +352,37 @@ static unsigned create_name(const char *name,char out[13]){
 static int name_cmp(const char *a,const char *b){
     while(*a&&*b&&upper((uint8_t)*a)==upper((uint8_t)*b)){a++;b++;}
     return (int)upper((uint8_t)*a)-(int)upper((uint8_t)*b);
+}
+/* Resolve simple, unambiguous ASCII path components without modifying disk. */
+struct path_lookup {const char *name;uint64_t id;unsigned found;int directory;};
+static void path_entry(void *opaque,uint64_t id,int dir,const char *name){
+    struct path_lookup *p=opaque;
+    if(!name_cmp(p->name,name)){p->id=id;p->found++;p->directory=dir;}
+}
+static int lookup_component(struct ntfs_fs *f,uint64_t parent,const char *name,
+                            uint64_t *id,int directory){
+    struct path_lookup p={.name=name};unsigned count;
+    if(!ntfs_list(f,parent,path_entry,&p,&count)||p.found!=1||p.id<16||
+       p.directory!=directory)return bad(f,"PATH NOT FOUND OR AMBIGUOUS");
+    *id=p.id;return 1;
+}
+static int split_path(const char *input,char folder[13],char name[13]){
+    char part[13];unsigned n=0;
+    if(!input)return 0;
+    while(input[n]&&input[n]!='/'&&n<12){part[n]=input[n];n++;}
+    part[n]=0;
+    if(input[n]=='/'){
+        if(!create_name(part,folder))return 0;
+        return create_name(input+n+1,name)!=0;
+    }
+    if(input[n])return 0;
+    folder[0]=0;return create_name(part,name)!=0;
+}
+int ntfs_resolve(struct ntfs_fs *f,const char *path,int directory,uint64_t *id){
+    char folder[13],name[13];uint64_t parent=5;
+    if(!split_path(path,folder,name))return bad(f,"ONLY SIMPLE 8.3 PATHS SUPPORTED");
+    if(folder[0]&&!lookup_component(f,5,folder,&parent,1))return 0;
+    return lookup_component(f,parent,name,id,directory);
 }
 static int ascii_key(const uint8_t *key,unsigned n,char out[256]){
     if(n<66||!key[64]||66u+2u*key[64]!=n)return 0;
@@ -402,9 +437,9 @@ static int build_file(struct ntfs_fs *f,uint32_t id,unsigned sequence,unsigned n
     put16(r+4,48);put16(r+6,3);put16(r+16,sequence);put16(r+18,1);
     put16(r+20,56);put16(r+22,directory?3:1);put32(r+28,CREATE_RECORD);put16(r+40,4);put32(r+44,id);
     put64(name,parent);copy(name+8,create.stdinfo,32);
-    put64(name+40,align8(len));put64(name+48,len);put32(name+56,directory?0x10000020u:0x20u);name[64]=(uint8_t)nl;name[65]=3;
+    put64(name+40,len>NTFS_CREATE_MAX?CLUSTER:align8(len));put64(name+48,len);put32(name+56,directory?0x10000020u:0x20u);name[64]=(uint8_t)nl;name[65]=3;
     unsigned at=56;
-    unsigned need=at+align8(24+48)+align8(24+66+2*nl)+align8(24+sec_len)+(directory?80:align8(24+len))+8;
+    unsigned need=at+align8(24+48)+align8(24+66+2*nl)+align8(24+sec_len)+(directory||len>NTFS_CREATE_MAX?80:align8(24+len))+8;
     if(need>CREATE_RECORD)return bad(f,"RESIDENT FILE DOES NOT FIT RECORD");
     at+=res_attr(r+at,0x10,0,create.stdinfo,48,0);
     at+=res_attr(r+at,0x30,1,name,66+2*nl,1);
@@ -418,6 +453,12 @@ static int build_file(struct ntfs_fs *f,uint32_t id,unsigned sequence,unsigned n
         put32(v,0x30);put32(v+4,1);put32(v+8,CLUSTER);v[12]=1;
         put32(v+16,16);put32(v+20,32);put32(v+24,32);
         put16(v+40,16);put16(v+44,2);at+=80;
+    }else if(len>NTFS_CREATE_MAX){
+        uint8_t *a=r+at;
+        clear(a,80);put32(a,DATA_ATTR);put32(a+4,80);a[8]=1;put16(a+14,3);
+        put16(a+32,64);put64(a+40,CLUSTER);put64(a+48,len);put64(a+56,len);
+        a[64]=0x81;a[65]=1;put64(a+66,create.ext[CDATA].sector/8);
+        at+=80;
     }else at+=res_attr(r+at,DATA_ATTR,3,data,len,0);
     put32(r+at,UINT32_MAX);put32(r+24,at+8);
     return protect_record(r,CREATE_RECORD)?1:bad(f,"NEW RECORD FIXUP ERROR");
@@ -435,25 +476,182 @@ static void created_entry(void *opaque,uint64_t id,int dir,const char *name){
     struct create_lookup *s=opaque;
     if(dir==s->directory&&!name_cmp(s->name,name)){s->id=id;s->found++;}
 }
-static int confirm_created(struct ntfs_fs *f,const char *name,uint64_t id,const uint8_t *data,unsigned len,int directory){
-    struct create_lookup found={name,0,0,directory};unsigned count,n;uint64_t size;
-    if(!ntfs_list(f,5,created_entry,&found,&count)||found.found!=1||found.id!=id)return 0;
+static int confirm_created(struct ntfs_fs *f,uint64_t parent,const char *name,uint64_t id,const uint8_t *data,unsigned len,int directory){
+    struct create_lookup found={name,0,0,directory};unsigned count;
+    if(!ntfs_list(f,parent,created_entry,&found,&count)||found.found!=1||found.id!=id)return 0;
     if(directory)return ntfs_list(f,id,NULL,NULL,&count)&&count==0;
-    return ntfs_preview(f,id,create.preview,&n,&size)&&n==len&&size==len&&bytes_same(create.preview,data,len);
+    return record(f,id,create.r)&&get_stream(f,create.r,DATA_ATTR,0,&create.s)&&
+        create.s.size==len&&stream_read(f,&create.s,0,len,create.scratch)&&bytes_same(create.scratch,data,len);
+}
+/* Validate a generated ordinary record, including matching filename key,
+ * single link, no unrecognized attributes and at most one data cluster. */
+static int validate_ordinary(struct ntfs_fs *f,const uint8_t *r,const uint8_t *key,unsigned keylen,int directory){
+    struct ntfs_stream ordinary;
+    unsigned seen=0;
+    if(u16(r+18)!=1||u16(r+22)!=(directory?3:1))return bad(f,"FOREIGN USER RECORD UNSUPPORTED");
+    for(unsigned at=u16(r+20);u32(r+at)!=UINT32_MAX;at+=u32(r+at+4)){
+        const uint8_t *a=r+at;unsigned type=u32(a),bit=0;
+        if(type==0x10&&!a[9])bit=1;
+        else if(type==0x30&&!a[9])bit=2;
+        else if(type==0x50&&!a[9])bit=4;
+        else if(type==(directory?INDEX_ROOT:DATA_ATTR)&&a==attr(r,type,directory))bit=8;
+        if(!bit||seen&bit)return bad(f,"FOREIGN USER ATTRIBUTES UNSUPPORTED");
+        seen|=bit;
+    }
+    if(seen!=15||!get_stream(f,r,0x30,0,&ordinary)||!ordinary.resident||
+       ordinary.size!=keylen||!bytes_same(ordinary.resident,key,keylen))
+        return bad(f,"USER FILENAME REFERENCE MISMATCH");
+    if(directory)return 1;
+    if(!get_stream(f,r,DATA_ATTR,0,&ordinary)||ordinary.size>NTFS_LARGE_MAX||
+       ordinary.size!=ordinary.initialized)return bad(f,"FOREIGN FILE DATA UNSUPPORTED");
+    if(ordinary.resident)return ordinary.size<=NTFS_CREATE_MAX?1:bad(f,"RESIDENT DATA TOO LARGE");
+    if(ordinary.size<=NTFS_CREATE_MAX||ordinary.count!=1||ordinary.run[0].count!=1||
+       !ordinary.run[0].lcn||create.user_count>=64)
+        return bad(f,"FOREIGN NONRESIDENT FILE UNSUPPORTED");
+    uint64_t c=ordinary.run[0].lcn;
+    for(unsigned i=0;i<create.user_count;i++)if(create.user_lcn[i]==c)return bad(f,"USER DATA CLUSTER SHARED");
+    create.user_lcn[create.user_count++]=c;
+    return 1;
+}
+/* Validate an entire root or child leaf; existing user records must be
+ * generated by the bounded writer. No alias, deep tree or hardlink support. */
+static int validate_leaf(struct ntfs_fs *f,uint8_t *ix,unsigned off,unsigned limit,uint64_t parent,
+                         uint64_t id,uint64_t log_id,const struct ntfs_stream *t,
+                         const char *name,unsigned *insert,int child);
+static int validate_child(struct ntfs_fs *f,uint64_t rid,uint64_t id,uint64_t log_id,
+                          const struct ntfs_stream *t,const char *name,unsigned *insert){
+    uint8_t *r=create.child;
+    if(!record(f,rid,r))return 0;
+    const uint8_t *a=attr(r,INDEX_ROOT,1);struct ntfs_stream root;
+    if(!a||!stream(f,a,u32(a+4),&root)||!root.resident||root.size<48||
+       u16(a+20)!=32||u32(a+4)!=32+root.size||
+       u32(r+24)!=(unsigned)(a-r)+u32(a+4)+8||
+       u32(a+u32(a+4))!=UINT32_MAX||u32(root.resident)!=0x30||
+       u32(root.resident+4)!=1||u32(root.resident+8)!=CLUSTER||root.resident[12]!=1||
+       u32(root.resident+16)!=16||u32(root.resident+20)!=root.size-16||
+       u32(root.resident+24)!=root.size-16||root.resident[28])
+        return bad(f,"CHILD DIRECTORY LAYOUT UNSUPPORTED");
+    unsigned off=(unsigned)(root.resident-r)+32,limit=(unsigned)(root.resident-r)+root.size;
+    return validate_leaf(f,r,off,limit,rid|((uint64_t)u16(r+16)<<48),id,log_id,t,name,insert,1);
+}
+static int validate_leaf(struct ntfs_fs *f,uint8_t *ix,unsigned off,unsigned limit,uint64_t parent,
+                         uint64_t id,uint64_t log_id,const struct ntfs_stream *t,
+                         const char *name,unsigned *insert,int child){
+    char prev[256]={0},current[256];
+    while(off+16<=limit){
+        uint8_t *e=ix+off;unsigned el=u16(e+8),key=u16(e+10),flags=u16(e+12);
+        if(el<16||(el&7)||el>limit-off||key>el-16)return bad(f,"INDEX ENTRY BOUNDS");
+        if(flags==2){
+            if(el!=16||key||off+el!=limit)return bad(f,"INDEX END INVALID");
+            if(!*insert)*insert=off;
+            return 1;
+        }
+        if(flags||!ascii_key(e+16,key,current)||u64(e+16)!=parent||
+           (prev[0]&&name_cmp(prev,current)>=0))return bad(f,"INDEX COLLATION UNSUPPORTED");
+        uint64_t rid=u64(e)&RECORD_ID_MASK;uint8_t allocated;
+        uint8_t *r=create.ordinary;
+        if(rid==id||rid>=f->mft.initialized/CREATE_RECORD||!stream_read(f,t,rid/8,1,&allocated)||
+           !(allocated&(1u<<(rid%8)))||!record(f,rid,r)||u16(r+16)!=u16(e+6))
+            return bad(f,"INDEX REFERENCE INVALID");
+        if(rid>=16&&rid!=log_id){
+            int dir=(u16(r+22)&2)!=0;
+            char canonical[13];
+            if(rid>=4096||create.seen[rid/8]&(1u<<(rid%8))||
+               !create_name(current,canonical)||name_cmp(current,canonical)||
+               dir!=((u32(e+16+56)&0x10000000u)!=0)||
+               !validate_ordinary(f,r,e+16,key,dir))return bad(f,"USER RECORD NOT IN PREPARED PROFILE");
+            create.seen[rid/8]|=(uint8_t)(1u<<(rid%8));
+            if(dir){
+                unsigned ignored=0;
+                if(child||!validate_child(f,rid,id,log_id,t,NULL,&ignored))
+                    return bad(f,"UNSUPPORTED CHILD DIRECTORY");
+            }
+        }else if(child)return bad(f,"SYSTEM RECORD IN CHILD DIRECTORY");
+        if(name){
+            int cmp=name_cmp(name,current);
+            if(!cmp)return bad(f,"FILE EXISTS; NEVER OVERWRITE");
+            if(cmp<0&&!*insert)*insert=off;
+        }
+        unsigned j=0;do{prev[j]=current[j];}while(current[j++]);
+        off+=el;
+    }
+    return bad(f,"INDEX END MISSING");
+}
+/* Locate a free, fully addressable cluster near the middle of this prepared
+ * volume; bounded search, never overwrite a previously allocated cluster. */
+/* The volume bitmap alone is not proof that a range is safe on a damaged
+ * filesystem. Check every allocated system record and every nonresident
+ * attribute, including named $Secure streams. Only an entirely sparse
+ * $BadClus:$Bad stream is supported by the prepared profile. */
+static int data_cluster_safe(struct ntfs_fs *f,const struct ntfs_stream *mft_bitmap,uint64_t c){
+    struct ntfs_stream stream_map;
+    uint8_t *r=create.r;
+    for(unsigned id=0;id<32;id++){
+        uint8_t allocated;
+        if(!stream_read(f,mft_bitmap,id/8,1,&allocated))return 0;
+        if(!(allocated&(1u<<(id%8))))continue;
+        if(!record(f,id,r))return 0;
+        for(unsigned at=u16(r+20);u32(r+at)!=UINT32_MAX;at+=u32(r+at+4)){
+            const uint8_t *a=r+at;unsigned len=u32(a+4);
+            if(!a[8])continue;
+            if(id==8&&u32(a)==DATA_ATTR&&a[9]==4){
+                unsigned name=u16(a+10),off=u16(a+32);
+                if(u16(a+name)!='$'||u16(a+name+2)!='B'||u16(a+name+4)!='a'||
+                   u16(a+name+6)!='d'||off<64||off>=len)
+                    return bad(f,"BAD CLUSTER MAP UNSUPPORTED");
+                unsigned n=a[off];
+                if(!n||n>8||off+1+n>=len||a[off+1+n]||
+                   bytes_le(a+off+1,n)!=f->clusters)
+                    return bad(f,"NONEMPTY BAD CLUSTER MAP UNSUPPORTED");
+                continue;
+            }
+            if(!stream(f,a,len,&stream_map)||intersects(&stream_map,c,1))
+                return bad(f,"DATA CLUSTER OVERLAPS OR CANNOT VALIDATE SYSTEM STREAM");
+        }
+    }
+    return 1;
+}
+static int allocate_data(struct ntfs_fs *f,const uint8_t *data,unsigned len){
+    struct ntfs_stream *s=&create.s;
+    if(!record(f,6,create.r)||!get_stream(f,create.r,DATA_ATTR,0,s)||s->resident)
+        return bad(f,"VOLUME BITMAP UNSUPPORTED");
+    uint64_t start=f->clusters/2;
+    for(unsigned i=0;i<16;i++){
+        uint64_t page=start/4096+i,lba;
+        if(page>=f->clusters/4096||!map_sectors(f,s,page*512,1,&lba))break;
+        if(!get_extent(f,CVBITMAP,lba,1))return 0;
+        for(unsigned j=0;j<4096;j++){
+            uint64_t c=page*4096+j;
+            if(c<start||c>=f->clusters-1||create.ext[CVBITMAP].before[j/8]&(1u<<(j%8)))continue;
+            if(!get_extent(f,CDATA,c*8,8))return 0;
+            create.ext[CVBITMAP].after[j/8]|=(uint8_t)(1u<<(j%8));
+            clear(create.ext[CDATA].after,CLUSTER);
+            copy(create.ext[CDATA].after,data,len);
+            return 1;
+        }
+    }
+    return bad(f,"NO FREE DATA CLUSTER IN BOUNDED SEARCH");
 }
 static int create_node(struct ntfs_fs *f,const char *input,const uint8_t *data,unsigned len,
                       ntfs_writer write,ntfs_flusher flush,uint64_t *created,int directory){
-    char name[13],prev[256],current[256];unsigned nl=create_name(input,name);
+    char name[13],folder[13];unsigned nl;
     uint8_t *r=create.r;
     struct ntfs_stream *s=&create.s,*t=&create.t;
-    uint64_t id=0,lba,log_id,log_sector,parent,mirror_lcn;
+    uint64_t id=0,lba,log_id,log_sector,parent,mirror_lcn,parent_id=5;
     unsigned seq=0,sec_len=0,insert=0;
     if(created)*created=0;
-    if(!created||!nl||len>NTFS_CREATE_MAX||(!data&&len)||(!write!=!flush))
-        return bad(f,"INVALID 8.3 NAME, DATA SIZE OR WRITE CALLBACKS");
+    for(unsigned i=0;i<CCOUNT;i++)create.ext[i].count=0;
+    create.user_count=0;clear(create.seen,sizeof(create.seen));
+    if(!created||!split_path(input,folder,name)||len>NTFS_LARGE_MAX||(!data&&len)||(!write!=!flush)||
+       (directory&&(folder[0]||len)))
+        return bad(f,"INVALID 8.3 PATH, DATA SIZE OR WRITE CALLBACKS");
+    for(nl=0;name[nl];nl++);
     for(unsigned i=0;i<len;i++)if(data[i]<32||data[i]>126)return bad(f,"ONLY PRINTABLE ASCII DATA SUPPORTED");
     if(f->record_bytes!=CREATE_RECORD||!ntfs_report_location(f,&log_sector,&log_id))
         return bad(f,"PREPARED NINJA-OS NTFS WITH RESERVED LOG FILE REQUIRED");
+    if(folder[0]&&!lookup_component(f,5,folder,&parent_id,1))return 0;
+    if(parent_id!=5&&(parent_id<32||parent_id==log_id||parent_id>=4096))
+        return bad(f,"ONLY PREPARED FIRST-LEVEL DIRECTORIES SUPPORTED");
     /* Require clean, freshly initialized log rather than replaying NTFS transactions. */
     if(!record(f,2,r)||!get_stream(f,r,DATA_ATTR,0,s)||s->size<8192||
        !stream_read(f,s,0,CLUSTER,create.scratch))return bad(f,"UNSUPPORTED LOGFILE");
@@ -537,71 +735,106 @@ static int create_node(struct ntfs_fs *f,const char *input,const uint8_t *data,u
     if(!get_stream(f,r,BITMAP_ATTR,1,s)||!s->resident||!s->size||!stream_read(f,s,0,1,&bit)||bit!=1)
         return bad(f,"ROOT INDEX BITMAP UNSUPPORTED");
     for(unsigned i=1;i<s->size;i++)if(s->resident[i])return bad(f,"ROOT INDEX HAS MORE THAN ONE LEAF");
-    uint8_t *ix=create.ext[CINDEX].after;
+    uint8_t *ix=create.root_index;
+    copy(ix,create.ext[CINDEX].before,CLUSTER);
     if(!fixup(f,ix,CLUSTER,"INDX",40)||u64(ix+16)||ix[36]||u32(ix+32)!=CLUSTER-24)
         return bad(f,"ROOT LEAF HEADER INVALID");
     unsigned off=u32(ix+24),used=u32(ix+28);
     if(off<40||(off&7)||off+24<u16(ix+4)+u16(ix+6)*2u||used>CLUSTER-24||off>used)
         return bad(f,"ROOT LEAF BOUNDS");
-    unsigned limit=24+used;prev[0]=0;off+=24;
-    while(off+16<=limit){
-        uint8_t *e=ix+off;unsigned el=u16(e+8),key=u16(e+10),flags=u16(e+12);
-        if(el<16||(el&7)||el>limit-off||key>el-16)return bad(f,"ROOT INDEX ENTRY BOUNDS");
-        if(flags==2){
-            if(el!=16||key||off+el!=limit)return bad(f,"ROOT INDEX END INVALID");
-            if(!insert)insert=off;
-            break;
-        }
-        if(flags||!ascii_key(e+16,key,current)||u64(e+16)!=parent||
-           (prev[0]&&name_cmp(prev,current)>=0))return bad(f,"ROOT INDEX COLLATION UNSUPPORTED");
-        uint64_t rid=u64(e)&RECORD_ID_MASK;uint8_t allocated;
-        if(rid==id||rid>=f->mft.initialized/CREATE_RECORD||!stream_read(f,t,rid/8,1,&allocated)||
-           !(allocated&(1u<<(rid%8)))||!record(f,rid,r)||u16(r+16)!=(u16(e+6)))
-            return bad(f,"ROOT INDEX REFERENCE INVALID");
-        if(rid>=16&&rid!=log_id){
-            /* Only resident ordinary files and strictly empty resident directories
-             * are accepted; no new cluster allocation or nested directories. */
-            struct ntfs_stream ordinary;
-            if(u16(r+18)!=1||attr(r,0xc0,0))
-                return bad(f,"FOREIGN ROOT FILE OR DIRECTORY UNSUPPORTED");
-            if(u16(r+22)&2){
-                unsigned count;
-                if(attr(r,INDEX_ALLOC,1)||attr(r,BITMAP_ATTR,1)||attr(r,DATA_ATTR,0)||
-                   !ntfs_list(f,rid,NULL,NULL,&count)||count)
-                    return bad(f,"NONEMPTY OR EXTERNAL DIRECTORY UNSUPPORTED");
-            }else if(!get_stream(f,r,DATA_ATTR,0,&ordinary)||!ordinary.resident)
-                return bad(f,"FOREIGN ROOT FILE OR DIRECTORY UNSUPPORTED");
-        }
-        int cmp=name_cmp(name,current);
-        if(!cmp)return bad(f,"FILE EXISTS; NEVER OVERWRITE");
-        if(cmp<0&&!insert)insert=off;
-        unsigned i=0;do{prev[i]=current[i];}while(current[i++]);
-        off+=el;
+    unsigned limit=24+used;
+    uint64_t root_sector=create.ext[CINDEX].sector;
+    if(!validate_leaf(f,ix,24+off,limit,parent,id,log_id,t,parent_id==5?name:NULL,&insert,0))return 0;
+    /* Reject allocated user records not reachable from the verified tree. */
+    for(uint64_t rid=32;rid<end;rid++){
+        uint8_t allocated;
+        if(!stream_read(f,t,rid/8,1,&allocated))return 0;
+        if(rid!=log_id&&(allocated&(1u<<(rid%8)))&&!(create.seen[rid/8]&(1u<<(rid%8))))
+            return bad(f,"UNREACHABLE ALLOCATED USER RECORD");
     }
-    if(off+16!=limit||u16(ix+off+12)!=2||!insert)return bad(f,"ROOT INDEX END MISSING");
+    if(parent_id!=5){
+        if(!(create.seen[parent_id/8]&(1u<<(parent_id%8))))return bad(f,"PARENT NOT VALIDATED");
+        if(!map_sectors(f,&f->mft,parent_id*CREATE_RECORD,2,&lba)||!get_extent(f,CINDEX,lba,2))return 0;
+        copy(create.child,create.ext[CINDEX].before,CREATE_RECORD);
+        if(!record_valid(f,create.child))return 0;
+        /* Already verified every existing child while checking the root.
+         * Revalidate the parent index to compute the insertion offset,
+         * preserving the global allocated-cluster accounting. */
+        const uint8_t *a=attr(create.child,INDEX_ROOT,1);
+        struct ntfs_stream pr;
+        if(!a||!stream(f,a,u32(a+4),&pr)||!pr.resident||pr.size<48||
+           u16(a+20)!=32||u32(a+4)!=32+pr.size||
+           u32(create.child+24)!=(unsigned)(a-create.child)+u32(a+4)+8||
+           u32(a+u32(a+4))!=UINT32_MAX||u32(pr.resident+16)!=16||
+           u32(pr.resident+20)!=pr.size-16||u32(pr.resident+24)!=pr.size-16||pr.resident[28])
+            return bad(f,"PARENT INDEX CHANGED");
+        unsigned attr_off=(unsigned)(a-create.child),value_off=attr_off+32;
+        limit=value_off+u32(a+16);
+        insert=0;off=value_off+32;
+        while(off+16<=limit){
+            const uint8_t *e=create.child+off;
+            unsigned el=u16(e+8),key=u16(e+10),flags=u16(e+12);
+            if(el<16||(el&7)||el>limit-off||key>el-16)return bad(f,"PARENT INDEX CHANGED");
+            if(flags==2){if(el!=16||key||off+el!=limit)return bad(f,"PARENT INDEX END INVALID");
+                if(!insert)insert=off;
+                break;
+            }
+            if(flags)return bad(f,"PARENT INDEX CHANGED");
+            char existing[256];
+            if(!ascii_key(e+16,u16(e+10),existing))return bad(f,"PARENT INDEX CHANGED");
+            int cmp=name_cmp(name,existing);
+            if(!cmp)return bad(f,"FILE EXISTS; NEVER OVERWRITE");
+            if(cmp<0&&!insert)insert=off;
+            off+=u16(e+8);
+        }
+        if(!insert||off+16!=limit||u16(create.child+off+12)!=2)return bad(f,"PARENT INDEX END MISSING");
+        unsigned entrylen=align8(16+66+2*nl);
+        if(entrylen>CREATE_RECORD-u32(create.child+24))
+            return bad(f,"CHILD DIRECTORY FULL; INDEX SPLIT NOT IMPLEMENTED");
+        ix=create.ext[CINDEX].after;
+        copy(ix,create.child,CREATE_RECORD);
+        parent=parent_id|((uint64_t)u16(ix+16)<<48);
+        /* Move the attribute's end marker as well as the index entries. */
+        unsigned oldused=u32(ix+24);
+        for(unsigned j=oldused;j>insert;j--)ix[j+entrylen-1]=ix[j-1];
+        put32(ix+24,oldused+entrylen);
+        put32(ix+attr_off+4,u32(ix+attr_off+4)+entrylen);
+        put32(ix+attr_off+16,u32(ix+attr_off+16)+entrylen);
+        put32(ix+value_off+20,u32(ix+value_off+20)+entrylen);
+        put32(ix+value_off+24,u32(ix+value_off+24)+entrylen);
+    }else{
+        unsigned entrylen=align8(16+66+2*nl);
+        if(entrylen>CLUSTER-limit)return bad(f,"ROOT INDEX FULL; SPLIT NOT IMPLEMENTED");
+        ix=create.ext[CINDEX].after;
+        copy(ix,create.root_index,CLUSTER);
+        for(unsigned j=limit;j>insert;j--)ix[j+entrylen-1]=ix[j-1];
+        put32(ix+28,used+entrylen);
+    }
+    if(len>NTFS_CREATE_MAX&&(!allocate_data(f,data,len)||
+       !data_cluster_safe(f,t,create.ext[CDATA].sector/8)))return 0;
     unsigned keylen=66+2*nl,entrylen=align8(16+keylen);
-    if(entrylen>CLUSTER-limit)return bad(f,"ROOT INDEX FULL; SPLIT NOT IMPLEMENTED");
     clear(create.filename,sizeof(create.filename));
     for(unsigned i=0;i<nl;i++)put16(create.filename+66+i*2,(uint8_t)name[i]);
     if(!build_file(f,(uint32_t)id,seq,nl,parent,data,len,sec_len,directory))return 0;
-    for(unsigned j=limit;j>insert;j--)ix[j+entrylen-1]=ix[j-1];
     clear(ix+insert,entrylen);put64(ix+insert,id|((uint64_t)seq<<48));
     put16(ix+insert+8,entrylen);put16(ix+insert+10,keylen);
-    copy(ix+insert+16,create.filename,keylen);put32(ix+28,used+entrylen);
-    if(!protect_record(ix,CLUSTER))return bad(f,"ROOT INDEX FIXUP FAILED");
+    copy(ix+insert+16,create.filename,keylen);
+    if(!protect_record(ix,parent_id==5?CLUSTER:CREATE_RECORD))return bad(f,"INDEX FIXUP FAILED");
     /* Distinct non-MFT ranges must be outside the MFT, and all targets
      * must avoid common system data streams and the root security stream. */
     for(unsigned i=0;i<CCOUNT;i++){
         const struct create_extent *e=&create.ext[i];
         uint64_t first=e->sector/8,clusters=(e->sector%8+e->count+7)/8;
-        if(i!=CVOLUME&&i!=CFILE&&intersects(&f->mft,first,clusters))
+        if(!e->count)continue;
+        if(i!=CVOLUME&&i!=CFILE&&!(i==CINDEX&&parent_id!=5)&&intersects(&f->mft,first,clusters))
             return bad(f,"NON-MFT TARGET OVERLAPS MFT");
     }
-    const unsigned system_data[]={2,4,6,7,10};
+    const unsigned system_data[]={1,2,4,6,7,10};
     for(unsigned k=0;k<sizeof(system_data)/sizeof(system_data[0]);k++){
         if(!record(f,system_data[k],r)||!get_stream(f,r,DATA_ATTR,0,s))return 0;
         for(unsigned i=0;i<CCOUNT;i++){
             const struct create_extent *e=&create.ext[i];
+            if(!e->count||(i==CMIRROR&&system_data[k]==1)||(i==CVBITMAP&&system_data[k]==6))continue;
             if(intersects(s,e->sector/8,(e->sector%8+e->count+7)/8))
                 return bad(f,"METADATA TARGET OVERLAPS SYSTEM DATA");
         }
@@ -609,21 +842,33 @@ static int create_node(struct ntfs_fs *f,const char *input,const uint8_t *data,u
     if(!record(f,5,r)||!get_stream(f,r,0x50,0,s))return 0;
     for(unsigned i=0;i<CCOUNT;i++){
         const struct create_extent *e=&create.ext[i];
-        if(intersects(s,e->sector/8,(e->sector%8+e->count+7)/8))
+        if(e->count&&intersects(s,e->sector/8,(e->sector%8+e->count+7)/8))
             return bad(f,"METADATA TARGET OVERLAPS ROOT SECURITY");
     }
     /* Verify disjoint target sectors, not the report file, and allocated clusters. */
     if(!record(f,6,r)||!get_stream(f,r,DATA_ATTR,0,s))return 0;
+    for(unsigned j=0;j<create.user_count;j++){
+        uint8_t b;uint64_t c=create.user_lcn[j];
+        if(!stream_read(f,s,c/8,1,&b)||!(b&(1u<<(c%8))))return bad(f,"EXISTING USER CLUSTER UNALLOCATED");
+    }
     for(unsigned i=0;i<CCOUNT;i++){
         struct create_extent *e=&create.ext[i];uint64_t last=e->sector+e->count;
+        if(!e->count)continue;
+        if(i!=CINDEX&&e->sector<root_sector+8&&root_sector<last)return bad(f,"WRITE OVERLAPS ROOT INDEX");
+        for(unsigned j=0;j<create.user_count;j++){
+            uint64_t c=create.user_lcn[j]*8;
+            if(e->sector<c+8&&c<last)return bad(f,"WRITE OVERLAPS USER DATA");
+        }
+        if(i==CDATA&&intersects(t,e->sector/8,1))return bad(f,"DATA OVERLAPS MFT BITMAP");
         if(e->sector<log_sector+128&&log_sector<last)return bad(f,"WRITE OVERLAPS REPORT FILE");
         for(unsigned j=0;j<i;j++){
             struct create_extent *other=&create.ext[j];
-            if(e->sector<other->sector+other->count&&other->sector<last)return bad(f,"METADATA WRITE OVERLAP");
+            if(other->count&&e->sector<other->sector+other->count&&other->sector<last)return bad(f,"METADATA WRITE OVERLAP");
         }
         for(uint64_t c=e->sector/8;c<=(last-1)/8;c++){
             uint8_t b;
-            if(!stream_read(f,s,c/8,1,&b)||!(b&(1u<<(c%8))))return bad(f,"METADATA CLUSTER UNALLOCATED");
+            if(!stream_read(f,s,c/8,1,&b)||((b&(1u<<(c%8)))!=0)==(i==CDATA))
+                return bad(f,"TARGET ALLOCATION BIT MISMATCH");
         }
         for(unsigned j=0;j<e->count;j++)
             if(!sector(f,e->sector+j,create.scratch)||!bytes_same(create.scratch,e->before+j*512,512))
@@ -634,10 +879,12 @@ static int create_node(struct ntfs_fs *f,const char *input,const uint8_t *data,u
      * write leave dirty and refuse further NTFS operations. No journal replay. */
     if(!write_verified(f,write,flush,CVOLUME,create.dirty)||
        !write_verified(f,write,flush,CMIRROR,create.dirty)||
+       (len>NTFS_CREATE_MAX&&(!write_verified(f,write,flush,CDATA,create.ext[CDATA].after)||
+                              !write_verified(f,write,flush,CVBITMAP,create.ext[CVBITMAP].after)))||
        !write_verified(f,write,flush,CFILE,create.ext[CFILE].after)||
        !write_verified(f,write,flush,CBITMAP,create.ext[CBITMAP].after)||
        !write_verified(f,write,flush,CINDEX,create.ext[CINDEX].after))return -1;
-    if(!confirm_created(f,name,id,data,len,directory)){bad(f,"CREATED FILE VALIDATION FAILED; VOLUME LEFT DIRTY");return -1;}
+    if(!confirm_created(f,parent_id,name,id,data,len,directory)){bad(f,"CREATED FILE VALIDATION FAILED; VOLUME LEFT DIRTY");return -1;}
     if(!write_verified(f,write,flush,CMIRROR,create.ext[CMIRROR].after)||
        !write_verified(f,write,flush,CVOLUME,create.ext[CVOLUME].after))return -1;
     return 1;
@@ -645,9 +892,16 @@ static int create_node(struct ntfs_fs *f,const char *input,const uint8_t *data,u
 
 int ntfs_create_small(struct ntfs_fs *f,const char *name,const uint8_t *data,unsigned len,
                       ntfs_writer write,ntfs_flusher flush,uint64_t *created){
+    if(len>NTFS_CREATE_MAX)return bad(f,"RESIDENT FILE SIZE LIMIT");
     return create_node(f,name,data,len,write,flush,created,0);
 }
 int ntfs_create_directory(struct ntfs_fs *f,const char *name,ntfs_writer write,
                           ntfs_flusher flush,uint64_t *created){
     return create_node(f,name,NULL,0,write,flush,created,1);
+}
+
+int ntfs_create_large(struct ntfs_fs *f,const char *name,const uint8_t *data,unsigned len,
+                      ntfs_writer write,ntfs_flusher flush,uint64_t *created){
+    if(len<=NTFS_CREATE_MAX||len>NTFS_LARGE_MAX)return bad(f,"LARGE FILE SIZE LIMIT");
+    return create_node(f,name,data,len,write,flush,created,0);
 }

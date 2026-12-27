@@ -1,8 +1,8 @@
-name: Ninja-OS Independent Kernel v0.10
+name: Ninja-OS Independent Kernel v0.11
 on:
   workflow_dispatch:
   push:
-    branches: [ninja-independent-kernel-v0.10]
+    branches: [ninja-independent-kernel-v0.11]
 permissions:
   contents: read
 jobs:
@@ -23,10 +23,10 @@ jobs:
           sha256sum build/*.iso > build/SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: Ninja-OS-independent-v0.10
+          name: Ninja-OS-independent-v0.11
           path: |
-            build/Ninja-OS-v0.10.iso
-            build/Ninja-OS-v0.10-panic-test.iso
+            build/Ninja-OS-v0.11.iso
+            build/Ninja-OS-v0.11-panic-test.iso
             build/kernel.elf
             build/SHA256SUMS
             build/splash-preview.ppm
@@ -52,7 +52,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: Ninja-OS-independent-v0.10
+          name: Ninja-OS-independent-v0.11
           path: build
       - name: Install QEMU and UEFI firmware
         run: |
@@ -60,13 +60,13 @@ jobs:
           sudo apt-get install -y qemu-system-x86 ovmf dosfstools mtools ntfs-3g
       - name: Test independent boot and crash capture
         run: |
-          iso=build/Ninja-OS-v0.10.iso
-          if [ "${{ matrix.mode }}" = panic ]; then iso=build/Ninja-OS-v0.10-panic-test.iso; fi
+          iso=build/Ninja-OS-v0.11.iso
+          if [ "${{ matrix.mode }}" = panic ]; then iso=build/Ninja-OS-v0.11-panic-test.iso; fi
           python3 tests/smoke.py "$iso" "${{ matrix.firmware }}" "${{ matrix.mode }}" "${{ matrix.memory }}" diagnostics --cpu "${{ matrix.cpu }}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Ninja-OS-v0.10-${{ matrix.firmware }}-${{ matrix.mode }}-${{ matrix.cpu }}-${{ matrix.memory }}mb
+          name: Ninja-OS-v0.11-${{ matrix.firmware }}-${{ matrix.mode }}-${{ matrix.cpu }}-${{ matrix.memory }}mb
           path: diagnostics/
           retention-days: 30
   report-persistence:
@@ -77,7 +77,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: Ninja-OS-independent-v0.10
+          name: Ninja-OS-independent-v0.11
           path: build
       - name: Install report test tools
         run: |
@@ -89,7 +89,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Ninja-OS-v0.10-report-persistence
+          name: Ninja-OS-v0.11-report-persistence
           path: diagnostics/
           retention-days: 30
   native-file-create:
@@ -100,7 +100,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: Ninja-OS-independent-v0.10
+          name: Ninja-OS-independent-v0.11
           path: build
       - name: Install file-creation test tools
         run: |
@@ -112,6 +112,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Ninja-OS-v0.10-native-file-create
+          name: Ninja-OS-v0.11-native-file-create
           path: diagnostics/
           retention-days: 30

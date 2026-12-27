@@ -77,7 +77,7 @@ def call(io,cmd,args=None):
         if "error" in res:raise RuntimeError(str(res["error"]))
         if "return" in res:return
 def send(io,word):
-    keys={" ":"spc",".":"dot","-":"minus"}
+    keys={" ":"spc",".":"dot","-":"minus","/":"slash"}
     for key in [*word,"ret"]:
         call(io,"send-key",{"keys":[{"type":"qcode","data":keys.get(key,key)}],"hold-time":50})
         time.sleep(.10)
@@ -85,14 +85,14 @@ def boot(path,stage):
     log=out/f"create-boot-{stage}.txt";sock=path.parent/f"create{stage}.sock"
     cmd=["qemu-system-x86_64","-machine","pc,accel=tcg","-cpu","SandyBridge,+hypervisor","-m","4096",
          "-smp","1","-display","none","-monitor","none","-serial","none","-no-reboot","-no-shutdown",
-         "-boot","order=d","-cdrom",str(build/"Ninja-OS-v0.10.iso"),"-debugcon",f"file:{log}",
+         "-boot","order=d","-cdrom",str(build/"Ninja-OS-v0.11.iso"),"-debugcon",f"file:{log}",
          "-global","isa-debugcon.iobase=0xe9","-qmp",f"unix:{sock},server=on,wait=off",
          "-device","ich9-ahci,id=sata","-drive",f"file={path},format=raw,if=none,id=createdisk,cache=writeback",
          "-device","ide-hd,drive=createdisk,bus=sata.0,serial=NINJA-CREATE-TEST"]
     with (out/f"create-qemu-{stage}.txt").open("wb") as err:
         q=subprocess.Popen(cmd,stdout=err,stderr=subprocess.STDOUT)
         try:
-            wait(q,log,["NINJA-OS BOOT MILESTONE 10 REACHED","NINJA-OS SHELL READY"],seconds=150)
+            wait(q,log,["NINJA-OS BOOT MILESTONE 11 REACHED","NINJA-OS SHELL READY"],seconds=150)
             with socket.socket(socket.AF_UNIX) as s:
                 s.settimeout(10);s.connect(str(sock))
                 with s.makefile("rwb") as io:
@@ -115,7 +115,7 @@ def boot(path,stage):
                         command("cat 0 2 32",[payload.decode(),"FILE BYTES: 29"])
                         command("mkfile 0 2 hello.txt replacement",["CREATE REFUSED - NO WRITES","FILE EXISTS"])
                         text=command("mkfile 0 2 ztest.txt",["CREATE PREVIEW ONLY - NO WRITES","OR TYPE CANCEL."])
-                    else:
+                    elif stage==3:
                         text=command("mkdir 0 2 docs",["CREATE PREVIEW ONLY - NO WRITES","OR TYPE CANCEL."])
                         match=re.search(r"CREATE ([0-9A-F]{8})",text);assert match
                         command("create "+match[1].lower(),["[OK] NTFS DIRECTORY CREATED AND VERIFIED"])
@@ -123,6 +123,20 @@ def boot(path,stage):
                         command("dir 0 2 34",["DIRECTORY INDEX VALIDATED; ENTRIES: 0"])
                         # QEMU's PS/2 input is paced; send a 512-byte payload.
                         text=command("mkfile 0 2 big.txt "+"a"*512,["CREATE PREVIEW ONLY - NO WRITES","BYTES 512","OR TYPE CANCEL."])
+                    elif stage==4:
+                        command("dir 0 2 docs",["DIRECTORY INDEX VALIDATED; ENTRIES: 0"])
+                        text=command("mkfile 0 2 docs/note.txt nested",["CREATE PREVIEW ONLY - NO WRITES","OR TYPE CANCEL."])
+                        match=re.search(r"CREATE ([0-9A-F]{8})",text);assert match
+                        command("create "+match[1].lower(),["[OK] NTFS FILE CREATED AND VERIFIED"])
+                        command("cat 0 2 docs/note.txt",["FILE BYTES: 6","nested"])
+                        command("mkfile 0 2 docs/note.txt wrong",["CREATE REFUSED - NO WRITES","FILE EXISTS"])
+                        text=command("mkdata 0 2 docs/large.bin 4096",["CREATE PREVIEW ONLY - NO WRITES","BYTES 4096","OR TYPE CANCEL."])
+                    else:
+                        command("dir 0 2 docs",["FILE LARGE.BIN","FILE NOTE.TXT","DIRECTORY INDEX VALIDATED; ENTRIES: 2"])
+                        command("cat 0 2 docs/large.bin",["FILE BYTES: 4096","PREVIEW BYTES: 1024","PREVIEW TRUNCATED"])
+                        command("cat 0 2 docs/note.txt",["FILE BYTES: 6","nested"])
+                        command("halt",["HALTING SAFELY."])
+                        return
                     match=re.search(r"CREATE ([0-9A-F]{8})",text);assert match
                     command("create "+match[1].lower(),["[OK] NTFS FILE CREATED AND VERIFIED"])
                     command("halt",["HALTING SAFELY."])
@@ -188,3 +202,50 @@ with tempfile.TemporaryDirectory(prefix="ninja-create-") as td:
     original[start*512:(start+length)*512]=extended
     assert disk.read_bytes()==original,"extended guest metadata differs from host"
     print("PASS: empty directory and 512-byte resident file validated by independent NTFS tools and QEMU")
+
+
+    # One-level child directory insertion and bounded nonresident data.
+    print(run([build/"ntfs-create-test",vol,"v11"]).decode())
+    full=vol.read_bytes()
+    assert run(["ntfscat",vol,"/DOCS/NOTE.TXT"])==b"nested"
+    pattern=bytes(65+i%26 for i in range(4096))
+    assert run(["ntfscat",vol,"/DOCS/LARGE.BIN"])==pattern
+    names=run(["ntfsls","-a","-p","/DOCS",vol]).decode()
+    assert "NOTE.TXT" in names and "LARGE.BIN" in names,names
+    print(run(["ntfsinfo","-F","/DOCS/LARGE.BIN",vol]).decode())
+    print(run(["ntfsfix","-n",vol]).decode())
+    rec=lambda image,n:fixed(image[(mft+n*2)*512:(mft+n*2+2)*512])
+    data_lba=first_run(attr(rec(full,37),0x80))
+    vb=first_run(attr(rec(full,6),0x80))+(data_lba//8)//4096
+    child_allowed={mft+6,mft+7,u64(before,56)*8+6,u64(before,56)*8+7,
+                   first_run(attr(rec(before,0),0xb0)),mft+68,mft+69,
+                   mft+72,mft+73,mft+74,mft+75,vb,*range(data_lba,data_lba+8)}
+    diff_only(extended,full,child_allowed)
+    assert not dirty(full,mft)
+    boot(disk,4)
+    original[start*512:(start+length)*512]=full
+    assert disk.read_bytes()==original,"nested guest differs from independent host result"
+    boot(disk,5)
+    assert disk.read_bytes()==original,"read-only reboot changed disk"
+    print("PASS: nested and nonresident files persisted after full reboot, external reader confirmed all 4096 bytes")
+
+    # Independently exercise every nonresident write/flush interruption on
+    # the prior image. Determine exact permitted ranges from a successful run.
+    vol.write_bytes(extended)
+    print(run([build/"ntfs-create-test",vol,"large-fault",0,0]).decode())
+    fault_good=vol.read_bytes()
+    flba=first_run(attr(rec(fault_good,36),0x80))
+    fbitmap=first_run(attr(rec(fault_good,6),0x80))+(flba//8)//4096
+    fault_allowed={mft+6,mft+7,u64(before,56)*8+6,u64(before,56)*8+7,
+                   first_run(attr(rec(before,0),0xb0)),mft+68,mft+69,
+                   mft+72,mft+73,fbitmap,*range(flba,flba+8)}
+    assert run(["ntfscat",vol,"/DOCS/LARGE.BIN"])==pattern
+    diff_only(extended,fault_good,fault_allowed);assert not dirty(fault_good,mft)
+    for mode in ("write","flush"):
+        for i in range(1,10):
+            vol.write_bytes(extended)
+            print(run([build/"ntfs-create-test",vol,"large-fault",i if mode=="write" else 0,i if mode=="flush" else 0]).decode())
+            after=vol.read_bytes();diff_only(extended,after,fault_allowed)
+            if mode=="write" and i==1:assert after==extended
+            elif not(mode=="flush" and i==9):assert dirty(after,mft)
+    print("PASS: all 18 nonresident fault paths contained within approved extents")
