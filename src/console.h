@@ -9,5 +9,7 @@ int console_splash_begin(void);
 void console_splash_progress(unsigned completed, unsigned total, const char *status);
 int console_graphics_size(unsigned *w,unsigned *h);
 uint8_t console_glyph_row(char c,unsigned row);
+int console_present_rect(const uint32_t *image,unsigned w,unsigned h,
+                         unsigned x,unsigned y,unsigned rw,unsigned rh);
 int console_present(const uint32_t *image,unsigned w,unsigned h);
 #endif

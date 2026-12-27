@@ -22,7 +22,33 @@ int main(void){
     struct desktop d;
     assert(!desktop_init(&d,320,200,0,0,""));
     assert(desktop_init(&d,1024,768,3930,18,"GenuineIntel"));
-    assert(d.active==-1);
+    assert(d.active==-1&&d.pointer_speed==2);
+    desktop_render(&d);
+    int mx=d.mx,my=d.my;
+    assert(desktop_mouse(&d,1,-2,0)==DESKTOP_CURSOR&&d.mx==mx+2&&d.my==my-4);
+    struct desktop_rect dirty[2];
+    const uint32_t *fast=desktop_cursor_update(&d,dirty);
+    static uint32_t expected[DESKTOP_W*DESKTOP_H];
+    assert(fast&&dirty[0].x==(unsigned)mx&&dirty[0].y==(unsigned)my);
+    assert(dirty[1].x==(unsigned)d.mx&&dirty[1].y==(unsigned)d.my);
+    assert(dirty[0].w*dirty[0].h+dirty[1].w*dirty[1].h<=324);
+    memcpy(expected,fast,sizeof(expected));
+    assert(!memcmp(expected,desktop_render(&d),sizeof(expected)));
+    /* Overlapping cursor bounds, corners and repeated displacement. */
+    const int edge[][2]={{1,1},{-1024,-768},{1024,768},{-3,-5},{-200,-100}};
+    for(unsigned i=0;i<sizeof(edge)/sizeof(edge[0]);i++){
+        assert(desktop_mouse(&d,edge[i][0],edge[i][1],0)==DESKTOP_CURSOR);
+        fast=desktop_cursor_update(&d,dirty);assert(fast);
+        for(unsigned j=0;j<2;j++)assert(dirty[j].x+dirty[j].w<=1024&&dirty[j].y+dirty[j].h<=768);
+        memcpy(expected,fast,sizeof(expected));
+        assert(!memcmp(expected,desktop_render(&d),sizeof(expected)));
+    }
+    assert(desktop_key(&d,DESKTOP_KEY_F3)==DESKTOP_APPEARANCE);
+    assert(desktop_key(&d,'6')==DESKTOP_SPEED&&d.pointer_speed==3);
+    mx=d.mx;assert(desktop_mouse(&d,1,0,0)==DESKTOP_CURSOR&&d.mx==mx+3);
+    assert(desktop_key(&d,'4')==DESKTOP_SPEED&&d.pointer_speed==1);
+    assert(desktop_key(&d,DESKTOP_KEY_F5)==DESKTOP_CLOSED);
+    point(&d,512,384,0);
     capture(&d,"build/desktop-preview.ppm");
     assert(desktop_key(&d,DESKTOP_KEY_F1)==DESKTOP_SYSTEM&&d.windows[0].open);
     int oldx=d.windows[0].x,oldy=d.windows[0].y;
@@ -39,6 +65,10 @@ int main(void){
     assert(desktop_key(&d,DESKTOP_KEY_F3)==DESKTOP_APPEARANCE);
     assert(desktop_key(&d,'2')==DESKTOP_WALLPAPER&&d.wallpaper==1);
     assert(desktop_key(&d,'1')==DESKTOP_WALLPAPER&&d.wallpaper==0);
+    struct desktop_window *app=&d.windows[2];
+    int cell=(app->w-64)/3;
+    assert(point(&d,app->x+18+cell+13+5,app->y+200,1)==DESKTOP_SPEED&&d.pointer_speed==2);
+    desktop_mouse(&d,0,0,0);
     capture(&d,"build/desktop-windows.ppm");
     assert(desktop_key(&d,DESKTOP_KEY_F5)==DESKTOP_CLOSED&&!d.windows[2].open);
     assert(desktop_key(&d,27)==DESKTOP_QUIT);
@@ -58,5 +88,5 @@ int main(void){
     for(unsigned i=0;i<4096;i++)assert(fb[size+i]==0xa5);
     assert(fb[0]==(p[0]>>16&255)&&fb[1]==(p[0]>>8&255)&&fb[2]==(p[0]&255));
     assert(munmap(fb,size+4096)==0);
-    puts("PASS: native desktop render, keyboard and mouse windows, focus, dragging, close, notes, wallpaper and framebuffer clipping");
+    puts("PASS: native desktop, windows, dragging, pointer speed, bounded saved-under cursor, pixel-exact redraw and framebuffer clipping");
 }

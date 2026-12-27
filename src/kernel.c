@@ -18,7 +18,7 @@
 #define MULTIBOOT2_MAGIC 0x36d76289U
 #define MAP_LIMIT 0x100000000ULL
 #define MAX_MBI 0x100000U
-#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.14"
+#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.14.1"
 
 struct __attribute__((packed)) idt_gate {
     uint16_t offset_low,selector;
@@ -793,6 +793,7 @@ static void desktop_log(enum desktop_event ev){
         case DESKTOP_MOVED:logstr("DESKTOP WINDOW MOVED\n");break;
         case DESKTOP_CLOSED:logstr("DESKTOP WINDOW CLOSED\n");break;
         case DESKTOP_WALLPAPER:logstr("DESKTOP WALLPAPER CHANGED\n");break;
+        case DESKTOP_SPEED:logstr("DESKTOP POINTER SPEED CHANGED\n");break;
         default:break;
     }
 }
@@ -811,7 +812,7 @@ static void desktop_session(void){
     logstr("NINJA-OS GRAPHICAL DESKTOP READY\n");
     int quit=0,moved=0;
     while(!quit){
-        int redraw=0,key;
+        int redraw=0,pointer=0,key;
         while((key=keyboard_read())>=0){
             enum desktop_event ev=desktop_key(&workspace,key);
             if(ev==DESKTOP_QUIT){quit=1;break;}
@@ -823,9 +824,19 @@ static void desktop_session(void){
             if(ev==DESKTOP_QUIT){quit=1;break;}
             if(ev==DESKTOP_MOVED){if(!moved)desktop_log(ev);moved=1;}
             else {desktop_log(ev);if(!(mouse.buttons&1))moved=0;}
-            if(ev!=DESKTOP_NONE)redraw=1;
+            if(ev==DESKTOP_CURSOR)pointer=1;
+            else if(ev!=DESKTOP_NONE)redraw=1;
         }
         if(!quit&&redraw)console_present(desktop_render(&workspace),(unsigned)workspace.w,(unsigned)workspace.h);
+        else if(!quit&&pointer){
+            struct desktop_rect dirty[2];
+            const uint32_t *image=desktop_cursor_update(&workspace,dirty);
+            if(image){
+                for(unsigned i=0;i<2;i++)
+                    console_present_rect(image,(unsigned)workspace.w,(unsigned)workspace.h,
+                                         dirty[i].x,dirty[i].y,dirty[i].w,dirty[i].h);
+            }else console_present(desktop_render(&workspace),(unsigned)workspace.w,(unsigned)workspace.h);
+        }
         if(!quit)__asm__ volatile("hlt");
     }
     mouse_stop();

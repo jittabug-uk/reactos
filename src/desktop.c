@@ -2,6 +2,17 @@
 #include "console.h"
 /* All drawing is into a bounded, native RGB RAM backbuffer. No disk I/O. */
 static uint32_t canvas[DESKTOP_W*DESKTOP_H];
+/* Saved-under cursor: normal pointer motion must not repaint the wallpaper. */
+#define CURSOR_W 9
+#define CURSOR_H 18
+static struct {
+    struct desktop_rect area;
+    unsigned w,h;
+    int valid;
+    uint32_t saved[CURSOR_W*CURSOR_H];
+} cursor;
+static uint32_t backdrop[DESKTOP_W*DESKTOP_H];
+static int backdrop_w,backdrop_h,backdrop_theme=-1;
 extern const uint8_t ninja_logo_rgb565[640*320*2];
 static const char *titles[3]={"SYSTEM","NOTES","APPEARANCE"};
 static const char *shortcuts[3]={"F1","F2","F3"};
@@ -53,7 +64,8 @@ int desktop_init(struct desktop *d,unsigned w,unsigned h,unsigned mem,unsigned p
     if(h>DESKTOP_H){w=(uint64_t)w*DESKTOP_H/h;h=DESKTOP_H;}
     if(w<640||h<400)return 0;
     *d=(struct desktop){0};d->w=(int)w;d->h=(int)h;d->mx=d->w/2;d->my=d->h/2;
-    d->free_mib=mem;d->pci_devices=pci;d->active=-1;d->drag=-1;
+    d->free_mib=mem;d->pci_devices=pci;d->active=-1;d->drag=-1;d->pointer_speed=2;
+    cursor.valid=0;
     for(unsigned i=0;i<12&&vendor&&vendor[i];i++)d->vendor[i]=vendor[i];
     for(int i=0;i<3;i++){
         d->z[i]=i;d->windows[i].w=min(526,d->w-126);
@@ -63,6 +75,11 @@ int desktop_init(struct desktop *d,unsigned w,unsigned h,unsigned mem,unsigned p
     return 1;
 }
 static void wallpaper(const struct desktop *d){
+    /* Cache the costly scaled logo and gradient for window drags. */
+    if(backdrop_w==d->w&&backdrop_h==d->h&&backdrop_theme==d->wallpaper){
+        for(int i=0;i<d->w*d->h;i++)canvas[i]=backdrop[i];
+        return;
+    }
     int ww=min(d->w-140,780),hh=ww/2;
     if(hh>d->h-110){hh=d->h-110;ww=hh*2;}
     for(int y=0;y<d->h;y++){
@@ -79,6 +96,8 @@ static void wallpaper(const struct desktop *d){
         unsigned r=((v>>11)&31)*255/31,g=((v>>5)&63)*255/63,b=(v&31)*255/31;
         if(r+g+b>20)canvas[(ly+y)*d->w+lx+x]=(r<<16)|(g<<8)|b;
     }
+    for(int i=0;i<d->w*d->h;i++)backdrop[i]=canvas[i];
+    backdrop_w=d->w;backdrop_h=d->h;backdrop_theme=d->wallpaper;
 }
 static void icon(const struct desktop *d,int id,int x,int y,uint32_t color){
     if(id==0){rect(d,x,y,24,16,color);rect(d,x+2,y+2,20,12,0x1c222c);rect(d,x+9,y+16,6,5,color);rect(d,x+4,y+21,16,2,color);}
@@ -95,7 +114,7 @@ static void draw_window(const struct desktop *d,int id){
     label(d,x+16,y+12,titles[id],2,0xf1f4f9);
     rect(d,x+w-34,y+6,25,24,0x4a313b);label(d,x+w-26,y+12,"X",2,0xffc8ce);
     if(id==0){
-        label(d,x+20,y+52,"NINJA-OS / 0.14",2,a);
+        label(d,x+20,y+52,"NINJA-OS / 0.14.1",2,a);
         label(d,x+20,y+79,"INDEPENDENT X86-64 KERNEL",1,0xb7c3d5);
         rect(d,x+20,y+99,w-40,1,0x394450);
         label(d,x+20,y+116,"CPU VENDOR",1,0xaebacb);label(d,x+155,y+113,d->vendor,2,0xf0f3f8);
@@ -125,11 +144,40 @@ static void draw_window(const struct desktop *d,int id){
             rect(d,l+12,y+104,cell-24,4,accents[i]);
             label(d,l+9,y+156,i==0?"CRIMSON":i==1?"STEEL":"VIOLET",1,0xe3e9f2);
         }
-        label(d,x+18,y+h-25,"PRESS 1 / 2 / 3 OR SELECT A SWATCH",1,0xaebacb);
+        label(d,x+18,y+176,"POINTER SPEED",1,0xb7c3d5);
+        for(int i=0;i<3;i++){
+            int l=x+18+i*(cell+13);
+            rect(d,l,y+190,cell,27,d->pointer_speed==i+1?a:0x414b5a);
+            rect(d,l+2,y+192,cell-4,23,0x202833);
+            label(d,l+8,y+200,i==0?"4 - 1X":i==1?"5 - 2X":"6 - 3X",1,0xf1f4f9);
+        }
+        label(d,x+18,y+h-25,"1-3 BACKDROP / 4-6 POINTER SPEED",1,0xaebacb);
     }
+}
+static void cursor_draw(const struct desktop *d){
+    unsigned x=(unsigned)d->mx,y=(unsigned)d->my;
+    cursor.area=(struct desktop_rect){x,y,(unsigned)min(CURSOR_W,d->w-d->mx),
+                                    (unsigned)min(CURSOR_H,d->h-d->my)};
+    cursor.w=(unsigned)d->w;cursor.h=(unsigned)d->h;cursor.valid=1;
+    for(unsigned j=0;j<cursor.area.h;j++)for(unsigned i=0;i<cursor.area.w;i++){
+        unsigned at=(y+j)*cursor.w+x+i;
+        cursor.saved[j*CURSOR_W+i]=canvas[at];
+        if(i<=(unsigned)min((int)j/2,8))
+            canvas[at]=(i==0||i==(unsigned)min((int)j/2,8)||j==17)?0x080a0e:0xf8fafc;
+    }
+}
+const uint32_t *desktop_cursor_update(const struct desktop *d,struct desktop_rect dirty[2]){
+    if(!d||!dirty||!cursor.valid||cursor.w!=(unsigned)d->w||cursor.h!=(unsigned)d->h||
+       d->mx<0||d->my<0||d->mx>=d->w||d->my>=d->h)return 0;
+    dirty[0]=cursor.area;
+    for(unsigned j=0;j<cursor.area.h;j++)for(unsigned i=0;i<cursor.area.w;i++)
+        canvas[(cursor.area.y+j)*cursor.w+cursor.area.x+i]=cursor.saved[j*CURSOR_W+i];
+    cursor_draw(d);dirty[1]=cursor.area;
+    return canvas;
 }
 const uint32_t *desktop_render(const struct desktop *d){
     if(!d||d->w<640||d->w>DESKTOP_W||d->h<400||d->h>DESKTOP_H)return 0;
+    cursor.valid=0;
     wallpaper(d);
     uint32_t a=accents[d->wallpaper];
     rect(d,0,0,d->w,36,0x131820);rect(d,0,35,d->w,1,0x404956);
@@ -146,12 +194,10 @@ const uint32_t *desktop_render(const struct desktop *d){
         label(d,37,y+51,shortcuts[i],1,0x94a4b9);
     }
     rect(d,86,d->h-28,d->w-86,28,0x141a23);
-    label(d,102,d->h-18,"NINJA-OS 0.14",1,0xb9c6d8);
+    label(d,102,d->h-18,"NINJA-OS 0.14.1",1,0xb9c6d8);
     label(d,d->w-160,d->h-18,"F5 CLOSE / ESC CONSOLE",1,0xb9c6d8);
     for(int i=0;i<3;i++)if(d->windows[d->z[i]].open)draw_window(d,d->z[i]);
-    /* Pixel cursor, black outline with white interior. */
-    for(int y=0;y<18;y++)for(int x=0;x<=min(y/2,8);x++)
-        rect(d,d->mx+x,d->my+y,1,1,(x==0||x==min(y/2,8)||y==17)?0x080a0e:0xf8fafc);
+    cursor_draw(d);
     return canvas;
 }
 enum desktop_event desktop_key(struct desktop *d,int key){
@@ -165,6 +211,7 @@ enum desktop_event desktop_key(struct desktop *d,int key){
                     v->y+(key==DESKTOP_KEY_DOWN?16:key==DESKTOP_KEY_UP?-16:0));return DESKTOP_MOVED;
     }
     if(d->active==2&&key>='1'&&key<='3'){d->wallpaper=key-'1';return DESKTOP_WALLPAPER;}
+    if(d->active==2&&key>='4'&&key<='6'){d->pointer_speed=key-'3';return DESKTOP_SPEED;}
     if(d->active==1){
         if(key=='\b'&&d->note_len){d->notes[--d->note_len]=0;return DESKTOP_REDRAW;}
         if((key=='\n'||(key>=32&&key<127))&&d->note_len<sizeof(d->notes)-1){
@@ -174,12 +221,20 @@ enum desktop_event desktop_key(struct desktop *d,int key){
     return DESKTOP_NONE;
 }
 enum desktop_event desktop_mouse(struct desktop *d,int dx,int dy,unsigned buttons){
-    d->mx=clamp(d->mx+clamp(dx,-1024,1024),0,d->w-1);
-    d->my=clamp(d->my+clamp(dy,-768,768),0,d->h-1);
+    int ox=d->mx,oy=d->my,speed=clamp(d->pointer_speed,1,3);
+    d->mx=clamp(d->mx+clamp(dx,-1024,1024)*speed,0,d->w-1);
+    d->my=clamp(d->my+clamp(dy,-768,768)*speed,0,d->h-1);
+    int moved=ox!=d->mx||oy!=d->my;
     int pressed=(buttons&1)&&!(d->buttons&1);
     d->buttons=(int)buttons;
     if(!(buttons&1))d->drag=-1;
-    if(d->drag>=0){move_window(d,d->drag,d->mx-d->dx,d->my-d->dy);return DESKTOP_MOVED;}
+    if(d->drag>=0){
+        struct desktop_window *v=&d->windows[d->drag];
+        int x=v->x,y=v->y;
+        move_window(d,d->drag,d->mx-d->dx,d->my-d->dy);
+        if(x!=v->x||y!=v->y)return DESKTOP_MOVED;
+        return moved?DESKTOP_CURSOR:DESKTOP_NONE;
+    }
     if(pressed){
         for(int i=2;i>=0;i--){
             int id=d->z[i];struct desktop_window *v=&d->windows[id];
@@ -192,11 +247,14 @@ enum desktop_event desktop_mouse(struct desktop *d,int dx,int dy,unsigned button
                 for(int k=0;k<3;k++)if(hit(d->mx,d->my,v->x+18+k*(cell+13),v->y+77,cell,72)){
                     d->wallpaper=k;return DESKTOP_WALLPAPER;
                 }
+                for(int k=0;k<3;k++)if(hit(d->mx,d->my,v->x+18+k*(cell+13),v->y+190,cell,27)){
+                    d->pointer_speed=k+1;return DESKTOP_SPEED;
+                }
             }
             return DESKTOP_REDRAW;
         }
         if(hit(d->mx,d->my,d->w-135,5,127,26))return DESKTOP_QUIT;
         for(int i=0;i<3;i++)if(hit(d->mx,d->my,8,54+i*76,70,65))return open_window(d,i);
     }
-    return dx||dy||pressed?DESKTOP_REDRAW:DESKTOP_NONE;
+    return moved?DESKTOP_CURSOR:DESKTOP_NONE;
 }

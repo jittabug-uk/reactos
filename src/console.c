@@ -165,14 +165,52 @@ int console_graphics_size(unsigned *w,unsigned *h){
     *w=width;*h=height;return 1;
 }
 uint8_t console_glyph_row(char c,unsigned r){return r<7?glyph(c,r):0;}
-int console_present(const uint32_t *image,unsigned w,unsigned h){
+/* Clip in logical coordinates, then map to destination bounds using ceil:
+ * floor(dest * source / destination) is inside the logical dirty rectangle.
+ * The validated framebuffer pitch and pixel format are unchanged. */
+static unsigned present_xmap[4096],present_ymap[2160];
+static unsigned map_w,map_h,map_dst_w,map_dst_h;
+static unsigned ceil_scaled(unsigned n,unsigned dst,unsigned src){
+    return (unsigned)(((uint64_t)n*dst+src-1)/src);
+}
+int console_present_rect(const uint32_t *image,unsigned w,unsigned h,
+                         unsigned left,unsigned top,unsigned rw,unsigned rh){
     if(!pixels||!image||!w||!h||w>1024||h>768)return 0;
-    for(unsigned j=0;j<height;j++){
-        unsigned sy=(uint64_t)j*h/height;
-        for(unsigned i=0;i<width;i++){
-            uint32_t c=image[sy*w+(uint64_t)i*w/width];
-            pixel(i,j,rgb_color((c>>16)&255,(c>>8)&255,c&255));
+    if(left>=w||top>=h||!rw||!rh)return 1;
+    if(rw>w-left)rw=w-left;
+    if(rh>h-top)rh=h-top;
+    if(map_w!=w||map_h!=h||map_dst_w!=width||map_dst_h!=height){
+        for(unsigned i=0;i<width;i++)present_xmap[i]=(unsigned)((uint64_t)i*w/width);
+        for(unsigned j=0;j<height;j++)present_ymap[j]=(unsigned)((uint64_t)j*h/height);
+        map_w=w;map_h=h;map_dst_w=width;map_dst_h=height;
+    }
+    unsigned x0=ceil_scaled(left,width,w),x1=ceil_scaled(left+rw,width,w);
+    unsigned y0=ceil_scaled(top,height,h),y1=ceil_scaled(top+rh,height,h);
+    int native=red_shift==16&&green_shift==8&&blue_shift==0;
+    int aligned=bytes==4&&!(stride&3)&&!((uintptr_t)pixels&3);
+    for(unsigned j=y0;j<y1;j++){
+        const uint32_t *src=image+present_ymap[j]*w;
+        volatile uint8_t *dst=pixels+(uint64_t)j*stride;
+        if(aligned){
+            volatile uint32_t *dst32=(volatile uint32_t *)dst;
+            if(native){
+                for(unsigned i=x0;i<x1;i++)dst32[i]=src[present_xmap[i]]&0xffffffu;
+            }else{
+                for(unsigned i=x0;i<x1;i++){
+                    uint32_t c=src[present_xmap[i]];
+                    dst32[i]=rgb_color((c>>16)&255,(c>>8)&255,c&255);
+                }
+            }
+        }else{
+            for(unsigned i=x0;i<x1;i++){
+                uint32_t c=src[present_xmap[i]];
+                c=native?c&0xffffffu:rgb_color((c>>16)&255,(c>>8)&255,c&255);
+                for(unsigned b=0;b<bytes;b++)dst[(uint64_t)i*bytes+b]=(uint8_t)(c>>(8*b));
+            }
         }
     }
     return 1;
+}
+int console_present(const uint32_t *image,unsigned w,unsigned h){
+    return console_present_rect(image,w,h,0,0,w,h);
 }

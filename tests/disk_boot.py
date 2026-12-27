@@ -37,7 +37,7 @@ def send(io,word):
 
 with tempfile.TemporaryDirectory(prefix="ninja-diskboot-") as td:
     td=pathlib.Path(td);disk=td/"disk.raw";sock=td/"qmp.sock"
-    shutil.copyfile(pathlib.Path(sys.argv[4]) if len(sys.argv)>4 else build/"Ninja-OS-v0.14-virtual-disk.raw",disk)
+    shutil.copyfile(pathlib.Path(sys.argv[4]) if len(sys.argv)>4 else build/"Ninja-OS-v0.14.1-virtual-disk.raw",disk)
     before=digest(disk)
     cmd=["qemu-system-x86_64","-machine","pc,accel=tcg","-cpu","SandyBridge,+hypervisor",
          "-m","4096","-smp","1","-display","none","-monitor","none","-serial","none",

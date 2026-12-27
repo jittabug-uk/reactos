@@ -94,7 +94,7 @@ if a.firmware=="uefi":
     if not fw:raise SystemExit("OVMF firmware files not found")
     vars=out/"OVMF_VARS.fd";shutil.copyfile(fw[1],vars)
     cmd+=["-drive",f"if=pflash,format=raw,readonly=on,file={fw[0]}","-drive",f"if=pflash,format=raw,file={vars}"]
-common=["NINJA-OS INDEPENDENT KERNEL V0.14","[OK] X86-64 LONG MODE","[OK] EXCEPTION HANDLERS INSTALLED","[OK] BOOT TAGS VALIDATED",
+common=["NINJA-OS INDEPENDENT KERNEL V0.14.1","[OK] X86-64 LONG MODE","[OK] EXCEPTION HANDLERS INSTALLED","[OK] BOOT TAGS VALIDATED",
         "[OK] EARLY REPORT BUFFER READY",
         "FIRMWARE: UEFI" if a.firmware=="uefi" else "FIRMWARE: LEGACY OR UNSPECIFIED"]
 if a.cpu=="SandyBridge": common+=["CPU VENDOR: GenuineIntel"]

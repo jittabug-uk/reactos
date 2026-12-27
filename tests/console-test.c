@@ -11,6 +11,32 @@ static unsigned color(unsigned i,unsigned j){
     unsigned v=ninja_logo_rgb565[src]|(unsigned)ninja_logo_rgb565[src+1]<<8;
     return (((v>>11)&31)*255/31)<<16 | (((v>>5)&63)*255/63)<<8 | (v&31)*255/31;
 }
+static void test_rect(uint8_t *fb,unsigned pitch,unsigned w,unsigned h,unsigned depth,const uint8_t rgb[6]){
+    static uint32_t image[1024*768];
+    unsigned sw=17,sh=11,bytes=depth/8;
+    console_init((uintptr_t)fb,pitch,w,h,depth,1,rgb,0);
+    memset(fb,0xa5,pitch*h+4096);
+    for(unsigned i=0;i<sw*sh;i++)image[i]=0xab000000u|(i*0x010307u&0xffffffu);
+    /* A scaled dirty rectangle, including a clipped right/lower edge. */
+    assert(console_present_rect(image,sw,sh,14,7,400,400));
+    for(unsigned y=0;y<h;y++)for(unsigned x=0;x<w;x++){
+        unsigned sx=x*sw/w,sy=y*sh/h;
+        uint8_t *p=fb+y*pitch+x*bytes;
+        if(sx>=14&&sy>=7){
+            uint32_t c=image[sy*sw+sx],v=(((c>>16)&255)<<rgb[0])|(((c>>8)&255)<<rgb[2])|((c&255)<<rgb[4]);
+            for(unsigned b=0;b<bytes;b++)assert(p[b]==(uint8_t)(v>>(8*b)));
+        }else for(unsigned b=0;b<bytes;b++)assert(p[b]==0xa5);
+    }
+    for(unsigned y=0;y<h;y++)for(unsigned i=w*bytes;i<pitch;i++)assert(fb[y*pitch+i]==0xa5);
+    for(unsigned i=0;i<4096;i++)assert(fb[pitch*h+i]==0xa5);
+    assert(console_present_rect(image,sw,sh,sw,sh,10,10));
+    assert(!console_present_rect(image,0,sh,0,0,1,1));
+    assert(console_present(image,sw,sh));
+    for(unsigned y=0;y<h;y++)for(unsigned x=0;x<w;x++){
+        uint32_t c=image[(y*sh/h)*sw+x*sw/w],v=(((c>>16)&255)<<rgb[0])|(((c>>8)&255)<<rgb[2])|((c&255)<<rgb[4]);
+        for(unsigned b=0;b<bytes;b++)assert(fb[y*pitch+x*bytes+b]==(uint8_t)(v>>(8*b)));
+    }
+}
 int main(void){
     const unsigned w=1024,h=768,pitch=w*4+32;
     uint8_t *fb=mmap(NULL,pitch*h+4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_32BIT,-1,0);
@@ -46,6 +72,10 @@ int main(void){
     for(unsigned y=0;y<h2;y++)for(unsigned x=w2*3;x<p2;x++)assert(fb[y*p2+x]==0xA5);
     unsigned pos=(h2*72/100+2)*p2+(w2/5+2)*3;
     assert(fb[pos]==230&&fb[pos+1]==12&&fb[pos+2]==28);
+    test_rect(fb,pitch,w,h,32,rgb);
+    test_rect(fb,pitch,w,h,32,reverse);
+    test_rect(fb,p2,w2,h2,24,reverse);
+    test_rect(fb,p2+1,w2,h2,24,rgb);
     assert(munmap(fb,pitch*h+4096)==0);
-    puts("PASS: user logo pixel-exact scaling, progress, 24/32-bit channel order, framebuffer bounds");
+    puts("PASS: user logo pixel-exact scaling, progress, 24/32-bit channel order, framebuffer bounds and scaled dirty rectangle presentation");
 }

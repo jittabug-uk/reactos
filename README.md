@@ -1,4 +1,4 @@
-## v0.14 — native graphical desktop (experimental)
+## v0.14.1 — native graphical desktop (experimental)
 
 Choose **Ninja-OS - graphical desktop** in the ISO menu, or type
 `DESKTOP` at the normal Ninja shell. The installed-disk boot menu also
@@ -13,6 +13,11 @@ window, and three selectable wallpaper color schemes. F1–F3 open the
 built-ins, arrows move the active window, F5 closes it, and F4/Escape
 returns to the shell. PS/2 mouse support is initialized only during the
 GUI, with keyboard operation retained if no mouse is available.
+v0.14.1 restores and repaints only the old and new cursor rectangles
+during pointer-only movement, caches the wallpaper for window redraws, and
+uses cached scaling coordinates and aligned 32-bit framebuffer stores.
+Appearance (F3) offers pointer speeds 1x, 2x (default), and 3x, selectable
+with keys 4/5/6 or the corresponding buttons. Settings are session-local.
 Notes are discarded on session exit. USB input, GPU acceleration,
 general app processes and Windows application APIs are not implemented.
 Guest tests capture real QEMU framebuffers and exercise mouse/keyboard input;

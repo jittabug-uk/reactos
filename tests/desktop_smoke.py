@@ -48,7 +48,7 @@ with tempfile.TemporaryDirectory(prefix="ninja-desktop-") as td:
     td=pathlib.Path(td);sock=td/"qmp.sock"
     cmd=["qemu-system-x86_64","-machine","pc,accel=tcg","-cpu","SandyBridge,+hypervisor",
          "-m","4096","-smp","1","-display","none","-monitor","none","-serial","none",
-         "-no-reboot","-no-shutdown","-boot","order=d","-cdrom",str(build/"Ninja-OS-v0.14.iso"),
+         "-no-reboot","-no-shutdown","-boot","order=d","-cdrom",str(build/"Ninja-OS-v0.14.1.iso"),
          "-debugcon",f"file:{log}","-global","isa-debugcon.iobase=0xe9",
          "-qmp",f"unix:{sock},server=on,wait=off"]
     if firmware=="uefi":
@@ -86,6 +86,20 @@ with tempfile.TemporaryDirectory(prefix="ninja-desktop-") as td:
                     # for a firmware that supplies a different supported size.
                     if w>1024:h=h*1024//w;w=1024
                     if h>768:w=w*768//h;h=768
+                    # Speed selection must work before exact-coordinate mouse tests.
+                    command(["f3"],["DESKTOP APPEARANCE OPEN"])
+                    command(["6"],["DESKTOP POINTER SPEED CHANGED"])
+                    command(["4"],["DESKTOP POINTER SPEED CHANGED"])
+                    command(["f5"],["DESKTOP WINDOW CLOSED"])
+                    before=snap(io,"cursor-before")
+                    move(io,12,9)
+                    after=snap(io,"cursor-after")
+                    aw,ah=before[:2]
+                    changed_pixels=sum(before[3][i:i+3]!=after[3][i:i+3] for i in range(0,len(before[3]),3))
+                    # Only the old/new cursor areas should be changed.
+                    assert 0<changed_pixels<=2*((9*aw+w-1)//w+1)*((18*ah+h-1)//h+1),changed_pixels
+                    move(io,-12,-9)
+                    assert snap(io,"cursor-restored")[2]==before[2]
                     move(io,42-w//2,158-h//2)
                     offset=len(log.read_text(errors="replace"));button(io,True);button(io,False)
                     wait(q,["DESKTOP NOTES OPEN"],offset,40)
@@ -105,7 +119,7 @@ with tempfile.TemporaryDirectory(prefix="ninja-desktop-") as td:
                     assert changed[2]!=base[2]
                     command(["f5"],["DESKTOP WINDOW CLOSED"])
                     command(["esc"],["NINJA-OS DESKTOP CLOSED; DIAGNOSTIC SHELL","NINJA> "])
-                    command([*"about","ret"],["NINJA-OS INDEPENDENT KERNEL V0.14"])
+                    command([*"about","ret"],["NINJA-OS INDEPENDENT KERNEL V0.14.1"])
                     command([*"halt","ret"],["HALTING SAFELY"])
         finally:
             q.terminate()

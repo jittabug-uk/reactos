@@ -62,11 +62,11 @@ $(BUILD)/ntfs-recipes.stamp: tests/ntfs_recipe.py tests/log_seed.py $(BUILD)/ntf
 	touch $@
 $(BUILD)/boot.nbr: $(BUILD)/kernel.elf $(BUILD)/NINJALOG.BIN $(BUILD)/install-test tests/make-disk.py tests/boot_recipe.py
 	python3 tests/make-disk.py $(BUILD)
-	python3 tests/boot_recipe.py $(BUILD)/Ninja-OS-v0.14-virtual-disk.raw $@
+	python3 tests/boot_recipe.py $(BUILD)/Ninja-OS-v0.14.1-virtual-disk.raw $@
 	$(BUILD)/install-test $@
 iso: $(BUILD)/NINJALOG.BIN $(BUILD)/kernel.elf $(BUILD)/ntfs-recipes.stamp $(BUILD)/boot.nbr
-	python3 tests/make-iso.py $(BUILD)/kernel.elf $(BUILD)/Ninja-OS-v0.14.iso normal $(BUILD)/ntfs-small.ntr $(BUILD)/ntfs-acer.ntr $(BUILD)/boot.nbr
+	python3 tests/make-iso.py $(BUILD)/kernel.elf $(BUILD)/Ninja-OS-v0.14.1.iso normal $(BUILD)/ntfs-small.ntr $(BUILD)/ntfs-acer.ntr $(BUILD)/boot.nbr
 panic-iso: $(BUILD)/kernel.elf
-	python3 tests/make-iso.py $(BUILD)/kernel.elf $(BUILD)/Ninja-OS-v0.14-panic-test.iso panic-test
+	python3 tests/make-iso.py $(BUILD)/kernel.elf $(BUILD)/Ninja-OS-v0.14.1-panic-test.iso panic-test
 clean:
 	rm -rf $(BUILD)
