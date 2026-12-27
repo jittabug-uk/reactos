@@ -330,14 +330,6 @@ typedef struct _USBPORT_DEVICE_EXTENSION {
   /* Dma Adapter */
   PDMA_ADAPTER DmaAdapter;
   ULONG NumberMapRegs;
-#ifdef _M_AMD64
-  PVOID DmaBounceVa;
-  ULONG DmaBouncePa;
-  RTL_BITMAP DmaBounceBitmap;
-  ULONG DmaBounceBits[USBPORT_DMA_BOUNCE_PAGES / 32];
-  KSPIN_LOCK DmaBounceLock;
-  LONG DmaBounceReported;
-#endif
   /* Interrupt */
   PKINTERRUPT InterruptObject;
   KDPC IsrDpc;
@@ -413,6 +405,22 @@ typedef struct _USBPORT_DEVICE_EXTENSION {
   /* Miniport extension should be aligned on 0x100 */
 #ifndef _WIN64
   ULONG Padded[64];
+#elif defined(_M_AMD64)
+  /* Use the existing reserved tail without moving the miniport extension.
+   * The fixed-size union retains the original 0x700-byte FDO ABI. */
+  union
+  {
+    ULONG Padded[30];
+    struct
+    {
+      PVOID DmaBounceVa;
+      ULONG DmaBouncePa;
+      RTL_BITMAP DmaBounceBitmap;
+      ULONG DmaBounceBits[USBPORT_DMA_BOUNCE_PAGES / 32];
+      KSPIN_LOCK DmaBounceLock;
+      LONG DmaBounceReported;
+    };
+  };
 #else
   ULONG Padded[30];
 #endif
