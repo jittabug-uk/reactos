@@ -87,8 +87,10 @@ static void newline(void) {
     }
     y=rows-1;
 }
+void console_clear(void) { clear_screen(); }
 void console_char(char c) {
     if(!text && !pixels)return;
+    if(c=='\b'){if(!x){if(!y)return;y--;x=cols;}x--;console_char(' ');x--;return;}
     if(c=='\r'){x=0;return;}
     if(c=='\n'){newline();return;}
     if(x>=cols)newline();

@@ -2,10 +2,12 @@
 #include <stdint.h>
 #include "report.h"
 #include "console.h"
+#include "memory.h"
+#include "devices.h"
 #define MULTIBOOT2_MAGIC 0x36d76289U
 #define MAP_LIMIT 0x100000000ULL
 #define MAX_MBI 0x100000U
-#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.1"
+#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.2"
 
 struct __attribute__((packed)) idt_gate {
     uint16_t offset_low,selector;
@@ -49,8 +51,8 @@ static __attribute__((noreturn)) void halt_forever(void){
     __asm__ volatile("cli");for(;;)__asm__ volatile("hlt");
 }
 static void load_idt(void){
-    for(unsigned i=0;i<32;i++) {
-        uintptr_t a=exception_stubs[i];
+    for(unsigned i=0;i<48;i++) {
+        uintptr_t a=i<32?exception_stubs[i]:irq_stubs[i-32];
         idt[i]=(struct idt_gate){.offset_low=(uint16_t)a,.selector=8,
             .attributes=0x8e,.offset_mid=(uint16_t)(a>>16),.offset_high=(uint32_t)(a>>32)};
     }
@@ -58,6 +60,7 @@ static void load_idt(void){
     __asm__ volatile("lidt %0"::"m"(ptr):"memory");
 }
 static void panic_header(void){
+    __asm__ volatile("cli":::"memory");
     if(in_panic)halt_forever();
     in_panic=1;
     /* Reserve room for the exception details even after a large boot log. */
@@ -125,6 +128,88 @@ static void log_cpu(void){
     emit('\n');
     if(highest_leaf>=1){cpuid(1,&a,&b,&c,&d);field("CPUID SIGNATURE ",a);}
 }
+/* Main-loop keyboard input is echoed but not retained in the crash report. */
+static void echo(char c){
+    if(qemu_debugcon)outb(0xe9,(uint8_t)c);
+    if(console_ready)console_char(c);
+}
+static int equal(const char *a,const char *b){
+    while(*a&&*a==*b){a++;b++;}
+    return *a==*b;
+}
+static void shell_memory(void){
+    logstr("FREE MAPPED 4K PAGES: ");logdec(pmm_free_count());emit('\n');
+    logstr("FREE MAPPED RAM MiB: ");logdec(pmm_free_count()/256);emit('\n');
+    logstr("ABOVE 4 GiB NOT ALLOCATED IN V0.2\n");
+}
+static void command_execute(char *line){
+    while(*line==' ')line++;
+    unsigned len=0;while(line[len])len++;
+    while(len&&line[len-1]==' ')line[--len]=0;
+    for(unsigned i=0;i<len;i++)if(line[i]>='A'&&line[i]<='Z')line[i]+=32;
+    if(!*line)return;
+    if(equal(line,"help"))logstr("COMMANDS: HELP MEM TICKS CPU ABOUT CLEAR HALT\n");
+    else if(equal(line,"mem"))shell_memory();
+    else if(equal(line,"ticks")){logstr("PIT TICKS: ");logdec(timer_ticks());emit('\n');}
+    else if(equal(line,"cpu"))log_cpu();
+    else if(equal(line,"about"))logstr(BUILD_ID "\nINDEPENDENT AMD64 SHELL: NO DISK WRITES\n");
+    else if(equal(line,"clear"))console_clear();
+    else if(equal(line,"halt")){logstr("NO DISK WRITES. HALTING SAFELY.\n");halt_forever();}
+    else logstr("UNKNOWN COMMAND. TYPE HELP.\n");
+}
+static __attribute__((noreturn)) void shell_loop(void){
+    char line[64];unsigned n=0;
+    logstr("NINJA-OS SHELL READY\nTYPE HELP FOR COMMANDS.\nNINJA> ");
+    for(;;){
+        int c=keyboard_read();
+        if(c<0){__asm__ volatile("hlt");continue;}
+        if(c=='\n'){echo('\n');line[n]=0;command_execute(line);n=0;logstr("NINJA> ");}
+        else if(c=='\b'){if(n){n--;echo('\b');}}
+        else if(c>=32&&c<127&&n<sizeof(line)-1){line[n++]=(char)c;echo((char)c);}
+    }
+}
+extern uint8_t __kernel_start[],__kernel_end[];
+static void initialize_memory(const uint8_t *mbi,uint32_t total,const uint8_t *mmap,const uint8_t *fb){
+    if(!mmap||read32(mmap+4)<16)panic("FIRMWARE MEMORY MAP REQUIRED");
+    uint32_t size=read32(mmap+4),entry=read32(mmap+8);
+    if(entry<24||(size-16)%entry)panic("MALFORMED MEMORY MAP");
+    pmm_reset();
+    for(uint32_t off=16;off<size;off+=entry){
+        const uint8_t *m=mmap+off;
+        if(read32(m+16)==1)pmm_add_usable(read64(m),read64(m+8));
+    }
+    /* Non-usable entries take precedence over overlapping usable entries. */
+    for(uint32_t off=16;off<size;off+=entry){
+        const uint8_t *m=mmap+off;
+        if(read32(m+16)!=1)pmm_reserve(read64(m),read64(m+8));
+    }
+    pmm_reserve(0,0x100000);
+    pmm_reserve((uintptr_t)__kernel_start,(uintptr_t)__kernel_end-(uintptr_t)__kernel_start);
+    pmm_reserve((uintptr_t)mbi,total);
+    if(fb&&read32(fb+4)>=32)pmm_reserve(read64(fb+8),(uint64_t)read32(fb+16)*read32(fb+24));
+    /* Preserve all loader-provided modules even when they are not used yet. */
+    for(uint32_t off=8;off+8<=total;){
+        const uint8_t *tag=mbi+off;uint32_t type=read32(tag),length=read32(tag+4);
+        if(!type)break;
+        if(type==3){
+            if(length<16||read32(tag+12)<read32(tag+8))panic("INVALID MODULE RANGE");
+            pmm_reserve(read32(tag+8),read32(tag+12)-read32(tag+8));
+        }
+        off+=(length+7)&~7u;
+    }
+    uint32_t before=pmm_free_count();
+    if(before<16)panic("INSUFFICIENT MAPPED RAM");
+    uint64_t a=pmm_alloc(),b=pmm_alloc();
+    if(!a||!b||a==b||!pmm_is_eligible(a)||!pmm_is_eligible(b))panic("PHYSICAL ALLOCATION FAILED");
+    volatile uint64_t *x=(volatile uint64_t *)(uintptr_t)a,*y=(volatile uint64_t *)(uintptr_t)b;
+    *x=UINT64_C(0x1234567890abcdef);*y=UINT64_C(0xfedcba0987654321);
+    if(*x!=UINT64_C(0x1234567890abcdef)||*y!=UINT64_C(0xfedcba0987654321))panic("PHYSICAL PAGE READBACK FAILED");
+    if(!pmm_free(a)||!pmm_free(b)||pmm_free(a)||pmm_free_count()!=before)panic("PHYSICAL FREE SELF TEST FAILED");
+    logstr("[OK] PHYSICAL PAGE ALLOCATOR SELF TEST\n");
+    if(!vm_test()||pmm_free_count()!=before)panic("VIRTUAL PAGE ALIAS SELF TEST FAILED");
+    logstr("[OK] VIRTUAL PAGE MAPPING SELF TEST\n");
+    shell_memory();
+}
 __attribute__((noreturn)) void kernel_main(uint32_t magic,uint32_t info){
     report_reset();
     qemu_debugcon=detect_qemu_tcg();
@@ -184,7 +269,15 @@ __attribute__((noreturn)) void kernel_main(uint32_t magic,uint32_t info){
         __asm__ volatile("ud2");
         panic("UNEXPECTED RETURN FROM UD2");
     }
-    logstr("NINJA-OS BOOT MILESTONE 1 REACHED\n");
-    logstr("NO DISK WRITES. HALTING SAFELY.\n");
-    halt_forever();
+    initialize_memory(mbi,total,mmap,fb);
+    int kbd=legacy_devices_init();
+    logstr(kbd?"[OK] PS/2 KEYBOARD INITIALIZED\n":"WARNING: PS/2 KEYBOARD UNAVAILABLE\n");
+    logstr("STARTING PIT TIMER AND LEGACY INTERRUPTS\n");
+    __asm__ volatile("sti":::"memory");
+    /* A bounded check avoids sleeping forever if firmware has no PIC route. */
+    for(unsigned n=0;n<50000000&&timer_ticks()<3;n++)__asm__ volatile("pause");
+    if(timer_ticks()<3)panic("PIT INTERRUPT DID NOT ARRIVE");
+    logstr("[OK] TIMER INTERRUPTS RECEIVED\n");
+    logstr("NINJA-OS BOOT MILESTONE 2 REACHED\n");
+    shell_loop();
 }

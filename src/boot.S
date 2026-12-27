@@ -107,6 +107,7 @@ boot_info: .long 0
 
 .section .bss
 .balign 4096
+.global pml4
 pml4: .skip 4096
 pdpt: .skip 4096
 pd0: .skip 4*4096
