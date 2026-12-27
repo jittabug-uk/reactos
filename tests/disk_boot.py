@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory(prefix="ninja-diskboot-") as td:
     before=digest(disk)
     cmd=["qemu-system-x86_64","-machine","pc,accel=tcg","-cpu","SandyBridge,+hypervisor",
          "-m","4096","-smp","1","-display","none","-monitor","none","-serial","none",
-         "-no-reboot","-no-shutdown","-boot","order=c","-debugcon",f"file:{log}",
+         "-no-reboot","-no-shutdown","-debugcon",f"file:{log}",
          "-global","isa-debugcon.iobase=0xe9","-qmp",f"unix:{sock},server=on,wait=off",
          "-device","ich9-ahci,id=sata","-drive",f"file={disk},format=raw,if=none,id=osdisk,cache=writeback",
          "-device","ide-hd,drive=osdisk,bus=sata.0,serial=NINJA-DISK-TEST,bootindex=1"]

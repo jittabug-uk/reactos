@@ -5,6 +5,8 @@ MBR FAT32 boot partition; a separate small NTFS partition is a QEMU fixture.
 import pathlib
 import shutil
 import struct
+import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -47,11 +49,6 @@ with tempfile.TemporaryDirectory(prefix="ninja-disk-") as temp:
         'set gfxpayload=keep\nmenuentry "Ninja-OS installed disk" {\n multiboot2 /boot/kernel.elf splash disk-installed\n boot\n}\n'
         'menuentry "Ninja-OS disk diagnostics" {\n multiboot2 /boot/kernel.elf diagnostic disk-installed\n boot\n}\n')
     modules=["part_msdos","fat","search","search_label","normal","configfile","multiboot2","all_video","gfxterm","font"]
-    bios=temp/"bios";bios.mkdir()
-    shutil.copyfile("/usr/lib/grub/i386-pc/boot.img",bios/"boot.img")
-    run("grub-mkimage","-O","i386-pc","-d","/usr/lib/grub/i386-pc","-o",bios/"core.img",
-        "-p","(hd0,msdos1)/boot/grub","-c",early,"biosdisk",*modules)
-    assert (bios/"core.img").stat().st_size<(first-1)*512
     efi=temp/"BOOTX64.EFI"
     run("grub-mkimage","-O","x86_64-efi","-d","/usr/lib/grub/x86_64-efi","-o",efi,
         "-p","/boot/grub","-c",early,*modules)
@@ -67,19 +64,53 @@ with tempfile.TemporaryDirectory(prefix="ninja-disk-") as temp:
         for start,source in ((first,fat),(data_first,ntfs)):
             f.seek(start*512)
             with source.open("rb") as v:shutil.copyfileobj(v,f)
-    # Only the temporary regular file is mapped; no loop or physical devices.
-    mapping=temp/"device.map";mapping.write_text(f"(hd0) {disk}\n")
-    setup=shutil.which("grub-bios-setup") or "/usr/sbin/grub-bios-setup"
-    run(setup,"--directory",bios,"--device-map",mapping,"--skip-fs-probe","--no-rs-codes","(hd0)")
+    # GRUB's raw-file setup tried guessing the runner root device. Instead use
+    # grub-install's supported mounted-filesystem route on a disposable loop.
+    # Never accept a caller-provided device. Check its backing file and partition
+    # identity before mounting, then install ONLY into this new virtual disk.
+    assert disk.is_file() and not disk.is_symlink()
+    loop=subprocess.check_output(["sudo","losetup","--find","--show","--partscan",str(disk)],text=True).strip()
+    assert re.fullmatch(r"/dev/loop[0-9]+",loop),loop
+    mount=temp/"mount";mount.mkdir()
+    mounted=False
+    try:
+        backing=subprocess.check_output(["sudo","losetup","--noheadings","--output","BACK-FILE",loop],text=True).strip()
+        assert pathlib.Path(backing).resolve()==disk.resolve(), "unexpected loop backing"
+        bootdev=pathlib.Path(loop+"p1")
+        sysdev=pathlib.Path("/sys/class/block")/bootdev.name
+        assert stat.S_ISBLK(bootdev.stat().st_mode)
+        assert sysdev.resolve().parent.name==pathlib.Path(loop).name
+        assert int((sysdev/"start").read_text())==first and int((sysdev/"size").read_text())==count
+        run("sudo","mount","-t","vfat","-o","nosuid,nodev,noexec",bootdev,mount)
+        mounted=True
+        run("sudo","grub-install","--target=i386-pc",f"--boot-directory={mount/'boot'}",
+            "--no-floppy","--no-rs-codes",loop)
+        run("sudo","sync","-f",mount)
+    finally:
+        if mounted:run("sudo","umount",mount)
+        run("sudo","losetup","--detach",loop)
     with disk.open("rb") as f:
         after=f.read(512)
         assert after[:440]!=mbr[:440] and after[440:]==mbr[440:],"MBR partition table or disk signature changed"
         assert any(f.read((first-1)*512)),"missing GRUB core in embedding gap"
-        for start,source in ((first,fat),(data_first,ntfs)):
-            f.seek(start*512)
-            with source.open("rb") as v:
-                while chunk:=v.read(1024*1024):
-                    assert f.read(len(chunk))==chunk,"boot setup changed partition bytes"
+        f.seek(data_first*512)
+        with ntfs.open("rb") as v:
+            while chunk:=v.read(1024*1024):
+                assert f.read(len(chunk))==chunk,"boot setup changed NTFS data"
+        f.seek(first*512)
+        with fat.open("wb") as v:
+            remaining=count*512
+            while remaining:
+                chunk=f.read(min(remaining,1024*1024))
+                assert chunk
+                v.write(chunk);remaining-=len(chunk)
+    # Validate the files used for both firmware paths after GRUB installation.
+    extracted=temp/"extracted"
+    for source,dest in ((build/"kernel.elf","::/boot/kernel.elf"),(cfg,"::/boot/grub/grub.cfg"),
+                        (efi,"::/EFI/BOOT/BOOTX64.EFI")):
+        run("mcopy","-i",fat,dest,extracted)
+        assert extracted.read_bytes()==source.read_bytes(),f"installed file differs: {dest}"
+        extracted.unlink()
     # Output is a fresh regular file in the build folder, never an existing device.
     with output.open("xb") as f,disk.open("rb") as src:shutil.copyfileobj(src,f)
-    print("PASS: standalone BIOS/UEFI disk assembled; partition payloads unchanged by bootloader setup")
+    print("PASS: standalone BIOS/UEFI disk assembled; NTFS data unchanged and boot files verified")
