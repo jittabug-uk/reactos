@@ -2228,6 +2228,106 @@ USBPORT_InvalidateEndpoint(IN PVOID MiniPortExtension,
     return 0;
 }
 
+#ifdef _M_AMD64
+static BOOLEAN
+USBPORT_MdlNeedsDmaBounce(
+    _In_ PMDL Mdl,
+    _In_ ULONG Length)
+{
+    ULONG Pages, Index;
+    PPFN_NUMBER Pfns = MmGetMdlPfnArray(Mdl);
+
+    Pages = ADDRESS_AND_SIZE_TO_SPAN_PAGES(MmGetMdlVirtualAddress(Mdl), Length);
+    for (Index = 0; Index < Pages; ++Index)
+    {
+        if (Pfns[Index] > (MAXULONG >> PAGE_SHIFT))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* Build page-sized scatter/gather entries from a bounded, low-address
+ * common buffer. No blocking allocations while holding the DMA channel. */
+static BOOLEAN
+USBPORT_PrepareDmaBounce(
+    _In_ PUSBPORT_DEVICE_EXTENSION FdoExtension,
+    _Inout_ PUSBPORT_TRANSFER Transfer)
+{
+    ULONG Pages, Index, Length, Remaining, Offset, ElementLength, Element;
+    KIRQL OldIrql;
+    PUSBPORT_SCATTER_GATHER_LIST SgList = &Transfer->SgList;
+    PUCHAR Bounce;
+
+    Length = Transfer->TransferParameters.TransferBufferLength;
+    if (!Length || Length > USBPORT_DMA_BOUNCE_SIZE ||
+        !FdoExtension->DmaBounceVa || !SgList->MappedSystemVa)
+        return FALSE;
+
+    Pages = BYTES_TO_PAGES(Length);
+    KeAcquireSpinLock(&FdoExtension->DmaBounceLock, &OldIrql);
+    Index = RtlFindClearBitsAndSet(&FdoExtension->DmaBounceBitmap, Pages, 0);
+    KeReleaseSpinLock(&FdoExtension->DmaBounceLock, OldIrql);
+    if (Index == MAXULONG)
+        return FALSE;
+
+    Bounce = (PUCHAR)FdoExtension->DmaBounceVa + Index * PAGE_SIZE;
+    Transfer->DmaBounceIndex = Index;
+    Transfer->DmaBouncePages = Pages;
+    Transfer->DmaBounceOriginalVa = SgList->MappedSystemVa;
+
+    if (Transfer->Direction == USBPORT_DMA_DIRECTION_TO_DEVICE)
+        RtlCopyMemory(Bounce, Transfer->DmaBounceOriginalVa, Length);
+    else
+        RtlZeroMemory(Bounce, Length);
+
+    SgList->CurrentVa = (ULONG_PTR)Bounce;
+    SgList->MappedSystemVa = Bounce;
+    Remaining = Length;
+    Offset = 0;
+    Element = 0;
+    while (Remaining)
+    {
+        ElementLength = min(Remaining, PAGE_SIZE);
+        SgList->SgElement[Element].SgPhysicalAddress.QuadPart =
+            (ULONGLONG)FdoExtension->DmaBouncePa + Index * PAGE_SIZE + Offset;
+        SgList->SgElement[Element].SgTransferLength = ElementLength;
+        SgList->SgElement[Element].SgOffset = Offset;
+        ++Element;
+        Offset += ElementLength;
+        Remaining -= ElementLength;
+    }
+    SgList->SgElementCount = Element;
+    KeMemoryBarrier();
+
+    if (InterlockedCompareExchange(&FdoExtension->DmaBounceReported, 1, 0) == 0)
+        DPRINT1("USBPORT: using 32-bit DMA bounce buffer\n");
+
+    return TRUE;
+}
+
+static VOID
+USBPORT_CompleteDmaBounce(
+    _In_ PUSBPORT_DEVICE_EXTENSION FdoExtension,
+    _Inout_ PUSBPORT_TRANSFER Transfer)
+{
+    KIRQL OldIrql;
+    ULONG Length = min(Transfer->CompletedTransferLen,
+                       Transfer->TransferParameters.TransferBufferLength);
+    PUCHAR Bounce = (PUCHAR)FdoExtension->DmaBounceVa +
+                    Transfer->DmaBounceIndex * PAGE_SIZE;
+
+    KeMemoryBarrier();
+    if (Transfer->Direction == USBPORT_DMA_DIRECTION_FROM_DEVICE && Length)
+        RtlCopyMemory(Transfer->DmaBounceOriginalVa, Bounce, Length);
+
+    KeAcquireSpinLock(&FdoExtension->DmaBounceLock, &OldIrql);
+    RtlClearBits(&FdoExtension->DmaBounceBitmap,
+                 Transfer->DmaBounceIndex, Transfer->DmaBouncePages);
+    KeReleaseSpinLock(&FdoExtension->DmaBounceLock, OldIrql);
+    Transfer->DmaBouncePages = 0;
+}
+#endif
+
 VOID
 NTAPI
 USBPORT_CompleteTransfer(IN PURB Urb,
@@ -2256,11 +2356,30 @@ USBPORT_CompleteTransfer(IN PURB Urb,
     UrbTransfer = &Urb->UrbControlTransfer;
     Transfer = UrbTransfer->hca.Reserved8[0];
 
+#ifdef _M_AMD64
+    if (Transfer->DmaBouncePages &&
+        Transfer->CompletedTransferLen > Transfer->TransferParameters.TransferBufferLength)
+    {
+        DPRINT1("USBPORT: invalid DMA completion length\n");
+        Transfer->CompletedTransferLen = Transfer->TransferParameters.TransferBufferLength;
+        TransferStatus = USBD_STATUS_DATA_OVERRUN;
+    }
+#endif
     Transfer->USBDStatus = TransferStatus;
     Status = USBPORT_USBDStatusToNtStatus(Urb, TransferStatus);
 
     UrbTransfer->TransferBufferLength = Transfer->CompletedTransferLen;
 
+#ifdef _M_AMD64
+    if (Transfer->DmaBouncePages)
+    {
+        Endpoint = Transfer->Endpoint;
+        FdoDevice = Endpoint->FdoDevice;
+        FdoExtension = FdoDevice->DeviceExtension;
+        USBPORT_CompleteDmaBounce(FdoExtension, Transfer);
+    }
+    else
+#endif
     if (Transfer->Flags & TRANSFER_FLAG_DMA_MAPPED)
     {
         Endpoint = Transfer->Endpoint;
@@ -2390,6 +2509,22 @@ USBPORT_MapTransfer(IN PDEVICE_OBJECT FdoDevice,
                                                           NormalPagePriority);
     Transfer->MapRegisterBase = MapRegisterBase;
 
+    if (!sgList->MappedSystemVa || TransferLength > MmGetMdlByteCount(Mdl))
+        goto MapFailed;
+
+#ifdef _M_AMD64
+    if (!MapRegisterBase && USBPORT_MdlNeedsDmaBounce(Mdl, TransferLength))
+    {
+        if (!USBPORT_PrepareDmaBounce(FdoExtension, Transfer))
+        {
+            DPRINT1("USBPORT: DMA bounce buffer unavailable for %lu bytes\n", TransferLength);
+            goto MapFailed;
+        }
+        ix = sgList->SgElementCount;
+        goto Mapped;
+    }
+#endif
+
     ix = 0;
     CurrentLength = 0;
 
@@ -2410,7 +2545,15 @@ USBPORT_MapTransfer(IN PDEVICE_OBJECT FdoDevice,
                PhAddress.HighPart,
                TransferLength);
 
-        PhAddress.HighPart = 0;
+        /* Never truncate a controller-visible DMA address, even on an
+         * unexpected HAL mapping failure. The completion path can retry. */
+        if (PhAddress.HighPart != 0 || !TransferLength ||
+            TransferLength > Transfer->TransferParameters.TransferBufferLength - CurrentLength ||
+            (ULONGLONG)PhAddress.QuadPart + TransferLength > (1ULL << 32))
+        {
+            DPRINT1("USBPORT: invalid 32-bit DMA mapping\n");
+            goto MapFailed;
+        }
         SgCurrentLength = TransferLength;
 
         do
@@ -2430,7 +2573,7 @@ USBPORT_MapTransfer(IN PDEVICE_OBJECT FdoDevice,
             sgList->SgElement[ix].SgOffset = CurrentLength +
                                              (TransferLength - SgCurrentLength);
 
-            PhAddress.LowPart += ElementLength;
+            PhAddress.QuadPart += ElementLength;
             SgCurrentLength -= ElementLength;
 
             ++ix;
@@ -2453,6 +2596,9 @@ USBPORT_MapTransfer(IN PDEVICE_OBJECT FdoDevice,
     }
     while (CurrentLength != Transfer->TransferParameters.TransferBufferLength);
 
+#ifdef _M_AMD64
+Mapped:
+#endif
     sgList->SgElementCount = ix;
 
     if (Endpoint->EndpointProperties.DeviceSpeed == UsbHighSpeed)
@@ -2511,6 +2657,16 @@ USBPORT_MapTransfer(IN PDEVICE_OBJECT FdoDevice,
     }
 
     return DeallocateObjectKeepRegisters;
+
+MapFailed:
+    /* No transfer was submitted to the miniport. The DMA adapter releases
+     * its own map registers on DeallocateObject; do not flush stale data. */
+    Transfer->CompletedTransferLen = 0;
+    DeviceHandle = Urb->UrbHeader.UsbdDeviceHandle;
+    InitializeListHead(&Transfer->TransferLink);
+    USBPORT_QueueDoneTransfer(Transfer, USBD_STATUS_INSUFFICIENT_RESOURCES);
+    InterlockedDecrement(&DeviceHandle->DeviceHandleLock);
+    return DeallocateObject;
 }
 
 VOID

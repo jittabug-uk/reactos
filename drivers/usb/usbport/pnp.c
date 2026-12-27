@@ -519,6 +519,12 @@ USBPORT_StartDevice(IN PDEVICE_OBJECT FdoDevice,
     ULONG LegacyBIOS;
     ULONG MiniportFlags;
     ULONG ix;
+#ifdef _M_AMD64
+    SIZE_T DmaBounceOffset = 0;
+    SIZE_T CommonBufferSize;
+    PPHYSICAL_MEMORY_RANGE MemoryRanges, Range;
+    BOOLEAN NeedsDmaBounce = TRUE;
+#endif
 
     DPRINT("USBPORT_StartDevice: FdoDevice - %p, UsbPortResources - %p\n",
            FdoDevice,
@@ -811,10 +817,51 @@ USBPORT_StartDevice(IN PDEVICE_OBJECT FdoDevice,
         RtlZeroMemory(FdoExtension->MiniPortExt, Packet->MiniPortExtensionSize);
     }
 
+#ifdef _M_AMD64
+    /* The HAL's PCI scatter/gather path currently returns physical pages
+     * directly. Reserve a low-address region only if high RAM is present.
+     * Share the existing miniport common allocation and its lifetime. */
+    MemoryRanges = MmGetPhysicalMemoryRanges();
+    if (MemoryRanges)
+    {
+        NeedsDmaBounce = FALSE;
+        for (Range = MemoryRanges; Range->NumberOfBytes.QuadPart; ++Range)
+        {
+            if ((ULONGLONG)Range->BaseAddress.QuadPart >= (1ULL << 32) ||
+                (ULONGLONG)Range->NumberOfBytes.QuadPart >
+                    (1ULL << 32) - (ULONGLONG)Range->BaseAddress.QuadPart)
+            {
+                NeedsDmaBounce = TRUE;
+                break;
+            }
+        }
+        ExFreePool(MemoryRanges);
+    }
+
+    FdoExtension->DmaBounceVa = NULL;
+    FdoExtension->DmaBounceReported = 0;
+    KeInitializeSpinLock(&FdoExtension->DmaBounceLock);
+    RtlInitializeBitMap(&FdoExtension->DmaBounceBitmap,
+                        FdoExtension->DmaBounceBits,
+                        USBPORT_DMA_BOUNCE_PAGES);
+    RtlClearAllBits(&FdoExtension->DmaBounceBitmap);
+
+    CommonBufferSize = Packet->MiniPortResourcesSize;
+    if (NeedsDmaBounce)
+    {
+        DmaBounceOffset = ROUND_TO_PAGES(CommonBufferSize);
+        CommonBufferSize = DmaBounceOffset + USBPORT_DMA_BOUNCE_SIZE;
+    }
+
+    if (CommonBufferSize)
+    {
+        HeaderBuffer = USBPORT_AllocateCommonBuffer(FdoDevice, CommonBufferSize);
+#else
     if (Packet->MiniPortResourcesSize)
     {
         HeaderBuffer = USBPORT_AllocateCommonBuffer(FdoDevice,
                                                     Packet->MiniPortResourcesSize);
+#endif
 
         if (!HeaderBuffer)
         {
@@ -827,6 +874,27 @@ USBPORT_StartDevice(IN PDEVICE_OBJECT FdoDevice,
         UsbPortResources->StartPA = HeaderBuffer->PhysicalAddress;
 
         FdoExtension->MiniPortCommonBuffer = HeaderBuffer;
+#ifdef _M_AMD64
+        if (NeedsDmaBounce)
+        {
+            /* The HAL must supply the entire common buffer below 4 GiB. */
+            if (HeaderBuffer->LogicalAddress.HighPart != 0 ||
+                (ULONGLONG)HeaderBuffer->PhysicalAddress + CommonBufferSize >
+                    (1ULL << 32))
+            {
+                USBPORT_FreeCommonBuffer(FdoDevice, HeaderBuffer);
+                FdoExtension->MiniPortCommonBuffer = NULL;
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+                goto ExitWithError;
+            }
+            FdoExtension->DmaBounceVa =
+                (PUCHAR)HeaderBuffer->VirtualAddress + DmaBounceOffset;
+            FdoExtension->DmaBouncePa =
+                HeaderBuffer->PhysicalAddress + (ULONG)DmaBounceOffset;
+            DPRINT1("USBPORT: reserved 32-bit DMA bounce buffer (%lu bytes)\n",
+                    (ULONG)USBPORT_DMA_BOUNCE_SIZE);
+        }
+#endif
     }
     else
     {
@@ -868,6 +936,9 @@ USBPORT_StartDevice(IN PDEVICE_OBJECT FdoDevice,
         {
             USBPORT_FreeCommonBuffer(FdoDevice, FdoExtension->MiniPortCommonBuffer);
             FdoExtension->MiniPortCommonBuffer = NULL;
+#ifdef _M_AMD64
+            FdoExtension->DmaBounceVa = NULL;
+#endif
         }
 
         goto ExitWithError;

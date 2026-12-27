@@ -138,6 +138,12 @@
 #define TRANSFER_FLAG_COMPLETED  0x00000200
 #define TRANSFER_FLAG_PARENT     0x00000400
 
+#ifdef _M_AMD64
+/* Bounded low-address staging region shared by in-flight legacy USB URBs. */
+#define USBPORT_DMA_BOUNCE_PAGES 256
+#define USBPORT_DMA_BOUNCE_SIZE (USBPORT_DMA_BOUNCE_PAGES * PAGE_SIZE)
+#endif
+
 extern KSPIN_LOCK USBPORT_SpinLock;
 extern LIST_ENTRY USBPORT_MiniPortDrivers;
 
@@ -259,6 +265,11 @@ typedef struct _USBPORT_TRANSFER {
   ULONG CompletedTransferLen;
   ULONG NumberOfMapRegisters;
   PVOID MapRegisterBase;
+#ifdef _M_AMD64
+  ULONG DmaBounceIndex;
+  ULONG DmaBouncePages;
+  PVOID DmaBounceOriginalVa;
+#endif
   ULONG TimeOut;
   LARGE_INTEGER Time;
   struct _USBPORT_TRANSFER * ParentTransfer;
@@ -319,6 +330,14 @@ typedef struct _USBPORT_DEVICE_EXTENSION {
   /* Dma Adapter */
   PDMA_ADAPTER DmaAdapter;
   ULONG NumberMapRegs;
+#ifdef _M_AMD64
+  PVOID DmaBounceVa;
+  ULONG DmaBouncePa;
+  RTL_BITMAP DmaBounceBitmap;
+  ULONG DmaBounceBits[USBPORT_DMA_BOUNCE_PAGES / 32];
+  KSPIN_LOCK DmaBounceLock;
+  LONG DmaBounceReported;
+#endif
   /* Interrupt */
   PKINTERRUPT InterruptObject;
   KDPC IsrDpc;
