@@ -1,8 +1,8 @@
-name: Ninja-OS Independent Kernel v0.14.1
+name: Ninja-OS Independent Kernel v0.15
 on:
   workflow_dispatch:
   push:
-    branches: [ninja-independent-kernel-v0.14.1]
+    branches: [ninja-independent-kernel-v0.15]
 permissions:
   contents: read
 jobs:
@@ -21,18 +21,20 @@ jobs:
         run: |
           make iso panic-iso
           sha256sum build/*.iso > build/SHA256SUMS
-          sha256sum build/Ninja-OS-v0.14.1-virtual-disk.raw > build/VIRTUAL-DISK-SHA256SUMS
+          sha256sum build/Ninja-OS-v0.15-virtual-disk.raw > build/VIRTUAL-DISK-SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: Ninja-OS-independent-v0.14.1
+          name: Ninja-OS-independent-v0.15
           path: |
-            build/Ninja-OS-v0.14.1.iso
-            build/Ninja-OS-v0.14.1-panic-test.iso
+            build/Ninja-OS-v0.15.iso
+            build/Ninja-OS-v0.15-panic-test.iso
             build/kernel.elf
             build/SHA256SUMS
             build/splash-preview.ppm
             build/desktop-preview.ppm
             build/desktop-windows.ppm
+            build/desktop-start.ppm
+            build/desktop-app.ppm
             build/ntfs-small.ntr
             build/ntfs-acer.ntr
             build/NINJALOG.BIN
@@ -40,9 +42,9 @@ jobs:
           retention-days: 30
       - uses: actions/upload-artifact@v4
         with:
-          name: Ninja-OS-v0.14.1-VIRTUAL-MACHINE-ONLY
+          name: Ninja-OS-v0.15-VIRTUAL-MACHINE-ONLY
           path: |
-            build/Ninja-OS-v0.14.1-virtual-disk.raw
+            build/Ninja-OS-v0.15-virtual-disk.raw
             build/VIRTUAL-DISK-SHA256SUMS
           retention-days: 30
   boot:
@@ -63,7 +65,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: Ninja-OS-independent-v0.14.1
+          name: Ninja-OS-independent-v0.15
           path: build
       - name: Install QEMU and UEFI firmware
         run: |
@@ -71,13 +73,13 @@ jobs:
           sudo apt-get install -y qemu-system-x86 ovmf dosfstools mtools ntfs-3g
       - name: Test independent boot and crash capture
         run: |
-          iso=build/Ninja-OS-v0.14.1.iso
-          if [ "${{ matrix.mode }}" = panic ]; then iso=build/Ninja-OS-v0.14.1-panic-test.iso; fi
+          iso=build/Ninja-OS-v0.15.iso
+          if [ "${{ matrix.mode }}" = panic ]; then iso=build/Ninja-OS-v0.15-panic-test.iso; fi
           python3 tests/smoke.py "$iso" "${{ matrix.firmware }}" "${{ matrix.mode }}" "${{ matrix.memory }}" diagnostics --cpu "${{ matrix.cpu }}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Ninja-OS-v0.14.1-${{ matrix.firmware }}-${{ matrix.mode }}-${{ matrix.cpu }}-${{ matrix.memory }}mb
+          name: Ninja-OS-v0.15-${{ matrix.firmware }}-${{ matrix.mode }}-${{ matrix.cpu }}-${{ matrix.memory }}mb
           path: diagnostics/
           retention-days: 30
   report-persistence:
@@ -88,7 +90,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: Ninja-OS-independent-v0.14.1
+          name: Ninja-OS-independent-v0.15
           path: build
       - name: Install report test tools
         run: |
@@ -100,7 +102,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Ninja-OS-v0.14.1-report-persistence
+          name: Ninja-OS-v0.15-report-persistence
           path: diagnostics/
           retention-days: 30
   native-file-create:
@@ -111,7 +113,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: Ninja-OS-independent-v0.14.1
+          name: Ninja-OS-independent-v0.15
           path: build
       - name: Install file-creation test tools
         run: |
@@ -123,7 +125,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Ninja-OS-v0.14.1-native-file-create
+          name: Ninja-OS-v0.15-native-file-create
           path: diagnostics/
           retention-days: 30
   disk-boot:
@@ -138,7 +140,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: Ninja-OS-v0.14.1-VIRTUAL-MACHINE-ONLY
+          name: Ninja-OS-v0.15-VIRTUAL-MACHINE-ONLY
           path: build
       - name: Install QEMU and UEFI firmware
         run: |
@@ -149,7 +151,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Ninja-OS-v0.14.1-disk-boot-${{ matrix.firmware }}
+          name: Ninja-OS-v0.15-disk-boot-${{ matrix.firmware }}
           path: diagnostics/
           retention-days: 30
   physical-install-simulation:
@@ -164,11 +166,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: Ninja-OS-v0.14.1-VIRTUAL-MACHINE-ONLY
+          name: Ninja-OS-v0.15-VIRTUAL-MACHINE-ONLY
           path: build
       - uses: actions/download-artifact@v4
         with:
-          name: Ninja-OS-independent-v0.14.1
+          name: Ninja-OS-independent-v0.15
           path: build
       - name: Install QEMU and UEFI firmware
         run: |
@@ -179,7 +181,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Ninja-OS-v0.14.1-deploy-${{ matrix.firmware }}
+          name: Ninja-OS-v0.15-deploy-${{ matrix.firmware }}
           path: diagnostics/
           retention-days: 30
   desktop:
@@ -194,7 +196,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: Ninja-OS-independent-v0.14.1
+          name: Ninja-OS-independent-v0.15
           path: build
       - name: Install QEMU and UEFI firmware
         run: |
@@ -205,6 +207,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Ninja-OS-v0.14.1-desktop-${{ matrix.firmware }}
+          name: Ninja-OS-v0.15-desktop-${{ matrix.firmware }}
           path: diagnostics/
           retention-days: 30

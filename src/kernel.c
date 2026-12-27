@@ -18,7 +18,7 @@
 #define MULTIBOOT2_MAGIC 0x36d76289U
 #define MAP_LIMIT 0x100000000ULL
 #define MAX_MBI 0x100000U
-#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.14.1"
+#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.15"
 
 struct __attribute__((packed)) idt_gate {
     uint16_t offset_low,selector;
@@ -604,13 +604,20 @@ static void format_preview(char *args){
 struct format_context {const struct ahci_disk *disk;uint64_t first,sectors;};
 static int format_read(void *ctx,uint32_t off,unsigned n,uint8_t *data){
     struct format_context *c=ctx;
-    return n&&off<c->sectors&&n<=c->sectors-off&&ahci_read_many(c->disk,c->first+off,n,data);
+    if(!n||off>=c->sectors||n>c->sectors-off)return 0;
+    if(ahci_read_many(c->disk,c->first+off,n,data))return 1;
+    logstr("DISK READ FAILED LBA ");logdec(c->first+off);logstr(" COUNT ");logdec(n);emit('\n');log_ahci_error();return 0;
 }
 static int format_write(void *ctx,uint32_t off,unsigned n,const uint8_t *data){
     struct format_context *c=ctx;
-    return n&&off<c->sectors&&n<=c->sectors-off&&ahci_write_many(c->disk,c->first+off,n,data);
+    if(!n||off>=c->sectors||n>c->sectors-off)return 0;
+    if(ahci_write_many(c->disk,c->first+off,n,data))return 1;
+    logstr("DISK WRITE FAILED LBA ");logdec(c->first+off);logstr(" COUNT ");logdec(n);emit('\n');log_ahci_error();return 0;
 }
-static int format_flush(void *ctx){return ahci_flush(((struct format_context *)ctx)->disk);}
+static int format_flush(void *ctx){
+    if(ahci_flush(((struct format_context *)ctx)->disk))return 1;
+    logstr("DISK FLUSH FAILED\n");log_ahci_error();return 0;
+}
 static void format_progress(void *ctx,const char *msg){(void)ctx;logstr(msg);emit('\n');}
 static void install_confirm(char *args){
     unsigned disk,part;uint32_t token;
@@ -782,8 +789,32 @@ static void create_confirm(char *args){
     }
     logstr(pending_create.directory?"[OK] NTFS DIRECTORY CREATED AND VERIFIED\nMFT RECORD: ":"[OK] NTFS FILE CREATED AND VERIFIED\nMFT RECORD: ");logdec(id);emit('\n');
 }
-/* Native graphical session. No file writes, application loading, or storage
- * callbacks; exiting always returns to the existing diagnostic shell. */
+/* Read-only import of complete, bounded data-only app packages. */
+static struct app_catalog catalog;
+static void app_add(char *args){
+    unsigned disk,part,got;uint64_t id,size;
+    uint8_t data[NTFS_PREVIEW_LIMIT];
+    if(!number(next_word(&args),&disk)||!number(next_word(&args),&part)||!part){
+        logstr("USAGE: APPADD DISK PART PATH.NAP\n");return;
+    }
+    char *path=next_word(&args);
+    if(!path||next_word(&args)){logstr("USAGE: APPADD DISK PART PATH.NAP\n");return;}
+    if(!ntfs_select(disk,part))return;
+    if(!ntfs_resolve(&ntfs,path,0,&id)||!ntfs_preview(&ntfs,id,data,&got,&size)||size!=got||size>APP_PACKAGE_MAX){
+        logstr("APP IMPORT REFUSED - UNREADABLE OR OVERSIZED PACKAGE; NO WRITES\n");return;
+    }
+    int slot=app_install(&catalog,data,got);
+    if(slot<0){logstr("APP IMPORT REFUSED - INVALID, DUPLICATE OR FULL; NO WRITES\n");return;}
+    logstr("[OK] APP PACKAGE REGISTERED IN RAM: ");logstr(catalog.entries[slot].title);emit('\n');
+}
+static void app_list(void){
+    logstr("SESSION APPS (RAM ONLY)\n");
+    for(unsigned i=0;i<APP_LIMIT;i++)if(catalog.entries[i].kind){
+        logdec(i+1);emit(' ');logstr(catalog.entries[i].title);emit('\n');
+    }
+}
+/* Native graphical session; no storage callbacks. */
+
 static struct desktop workspace;
 static void desktop_log(enum desktop_event ev){
     switch(ev){
@@ -793,6 +824,13 @@ static void desktop_log(enum desktop_event ev){
         case DESKTOP_MOVED:logstr("DESKTOP WINDOW MOVED\n");break;
         case DESKTOP_CLOSED:logstr("DESKTOP WINDOW CLOSED\n");break;
         case DESKTOP_WALLPAPER:logstr("DESKTOP WALLPAPER CHANGED\n");break;
+        case DESKTOP_START:logstr("DESKTOP START MENU TOGGLED\n");break;
+        case DESKTOP_APPS_OPEN:logstr("DESKTOP APP MANAGER OPEN\n");break;
+        case DESKTOP_APP_INSTALLED:logstr("[OK] DESKTOP DEMO APP INSTALLED IN RAM\n");break;
+        case DESKTOP_APP_OPEN:logstr("DESKTOP APP LAUNCHED\n");break;
+        case DESKTOP_APP_REMOVED:logstr("DESKTOP SESSION APP REMOVED\n");break;
+        case DESKTOP_APP_REFUSED:logstr("DESKTOP APP ACTION REFUSED\n");break;
+        case DESKTOP_APP_INCREMENT:logstr("DESKTOP APP COUNTER INCREMENTED\n");break;
         case DESKTOP_SPEED:logstr("DESKTOP POINTER SPEED CHANGED\n");break;
         default:break;
     }
@@ -806,7 +844,13 @@ static void desktop_session(void){
        !desktop_init(&workspace,w,h,pmm_free_count()/256,pci_total(),vendor)){
         logstr("DESKTOP NEEDS A SUPPORTED RGB FRAMEBUFFER (640X400 OR LARGER)\n");return;
     }
+    workspace.apps=&catalog;
+    struct rtc_time now={0};
+    int valid=rtc_read(&now);
+    desktop_set_clock(&workspace,valid,&now);
+    uint64_t last_clock=timer_ticks();
     desktop_active=1;
+    logstr(valid?"[OK] DESKTOP RTC CLOCK READY\n":"DESKTOP RTC CLOCK UNAVAILABLE\n");
     logstr(mouse_start()?"[OK] DESKTOP PS/2 MOUSE READY\n":"DESKTOP KEYBOARD MODE (NO PS/2 MOUSE)\n");
     console_present(desktop_render(&workspace),(unsigned)workspace.w,(unsigned)workspace.h);
     logstr("NINJA-OS GRAPHICAL DESKTOP READY\n");
@@ -826,6 +870,11 @@ static void desktop_session(void){
             else {desktop_log(ev);if(!(mouse.buttons&1))moved=0;}
             if(ev==DESKTOP_CURSOR)pointer=1;
             else if(ev!=DESKTOP_NONE)redraw=1;
+        }
+        if(!quit&&timer_ticks()-last_clock>=100){
+            last_clock=timer_ticks();
+            valid=rtc_read(&now);
+            if(desktop_set_clock(&workspace,valid,&now))redraw=1;
         }
         if(!quit&&redraw)console_present(desktop_render(&workspace),(unsigned)workspace.w,(unsigned)workspace.h);
         else if(!quit&&pointer){
@@ -861,13 +910,14 @@ static void command_execute(char *line){
     if(equal(cmd,"cancel")){logstr("FORMAT CANCELLED - NO WRITES\n");return;}
     if(equal(cmd,"loginfo")||equal(cmd,"savelog")||equal(cmd,"showlog")){shell_report_file(cmd,args);return;}
     if(equal(cmd,"ntfs")||equal(cmd,"dir")||equal(cmd,"cat")){shell_ntfs(cmd,args);return;}
+    if(equal(cmd,"appadd")){app_add(args);return;}
     if(equal(cmd,"volumes")){
         char *arg=next_word(&args);unsigned disk=0;
         if((arg&&!number(arg,&disk))||next_word(&args)){logstr("USAGE: VOLUMES [DISK]\n");return;}
         shell_volumes(disk);return;
     }
     if(next_word(&args)){logstr("UNEXPECTED COMMAND ARGUMENT\n");return;}
-    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP CANCEL ABOUT CLEAR HALT\n");
+    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS CANCEL ABOUT CLEAR HALT\n");
     else if(equal(cmd,"mem"))shell_memory();
     else if(equal(cmd,"ticks")){logstr("PIT TICKS: ");logdec(timer_ticks());emit('\n');}
     else if(equal(cmd,"cpu"))log_cpu();
@@ -878,6 +928,7 @@ static void command_execute(char *line){
     else if(equal(cmd,"parts"))shell_parts();
     else if(equal(cmd,"about"))logstr(BUILD_ID "\nDISK WRITES ONLY ON CONFIRMED FORMAT/CREATE/DEPLOY OR EXPLICIT SAVELOG\n");
     else if(equal(cmd,"desktop"))desktop_session();
+    else if(equal(cmd,"apps"))app_list();
     else if(equal(cmd,"clear"))console_clear();
     else if(equal(cmd,"halt")){logstr("HALTING SAFELY.\n");halt_forever();}
     else logstr("UNKNOWN COMMAND. TYPE HELP.\n");
@@ -1106,7 +1157,7 @@ __attribute__((noreturn)) void kernel_main(uint32_t magic,uint32_t info){
         for(unsigned i=0;i<100000000&&timer_ticks()-start<100;i++)__asm__ volatile("pause");
         finish_splash();
     }
-    logstr("NINJA-OS BOOT MILESTONE 14 REACHED\n");
+    logstr("NINJA-OS BOOT MILESTONE 15 REACHED\n");
     if(cmd&&contains_word(cmd+8,read32(cmd+4)-8,"desktop"))desktop_session();
     shell_loop();
 }

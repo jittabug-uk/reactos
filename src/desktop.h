@@ -1,6 +1,9 @@
 #ifndef NINJA_DESKTOP_H
 #define NINJA_DESKTOP_H
 #include <stdint.h>
+#include "apps.h"
+#include "rtc.h"
+#define DESKTOP_APPS 4
 #define DESKTOP_W 1024
 #define DESKTOP_H 768
 #define DESKTOP_KEY_UP 128
@@ -12,18 +15,24 @@
 #define DESKTOP_KEY_F3 134
 #define DESKTOP_KEY_F4 135
 #define DESKTOP_KEY_F5 136
+#define DESKTOP_KEY_F6 137
+#define DESKTOP_KEY_F7 138
 enum desktop_event {DESKTOP_NONE,DESKTOP_REDRAW,DESKTOP_SYSTEM,DESKTOP_NOTES,
- DESKTOP_APPEARANCE,DESKTOP_MOVED,DESKTOP_CLOSED,DESKTOP_WALLPAPER,DESKTOP_QUIT,DESKTOP_CURSOR,DESKTOP_SPEED};
+ DESKTOP_APPEARANCE,DESKTOP_MOVED,DESKTOP_CLOSED,DESKTOP_WALLPAPER,DESKTOP_QUIT,DESKTOP_CURSOR,DESKTOP_SPEED,DESKTOP_START,DESKTOP_APPS_OPEN,DESKTOP_APP_INSTALLED,
+ DESKTOP_APP_OPEN,DESKTOP_APP_REMOVED,DESKTOP_APP_REFUSED,DESKTOP_APP_INCREMENT};
 struct desktop_rect {unsigned x,y,w,h;};
 struct desktop_window {int x,y,w,h,open;};
 struct desktop {
     int w,h,mx,my,active,drag,dx,dy,buttons,wallpaper,pointer_speed;
-    int z[3];
-    struct desktop_window windows[3];
+    int z[DESKTOP_APPS];
+    int menu,clock_valid,clock_hour,clock_minute,app_selected,app_view;
+    struct app_catalog *apps;
+    struct desktop_window windows[DESKTOP_APPS];
     unsigned note_len,free_mib,pci_devices;
     char notes[513],vendor[13];
 };
 int desktop_init(struct desktop *d,unsigned width,unsigned height,unsigned mem,unsigned pci,const char *vendor);
+int desktop_set_clock(struct desktop *,int,const struct rtc_time *);
 const uint32_t *desktop_render(const struct desktop *d);
 /* Restore the old cursor's saved pixels and paint the new cursor.
  * Valid only after desktop_render, with the rest of the scene unchanged.

@@ -47,7 +47,7 @@ if do_format:
     small_payload=b"NINJA-OS NTFS RESIDENT FILE\n"
     large_payload=(b"NINJA-OS NTFS NONRESIDENT FILE\n"*180)
     with tempfile.TemporaryDirectory() as td:
-        for name,payload in (("NINJA.TXT",small_payload),("LARGE.TXT",large_payload)):
+        for name,payload in (("NINJA.TXT",small_payload),("LARGE.TXT",large_payload),("SAMPLE.NAP",b"NINJAAPP1\nCARD\nSample Card\nImported from NTFS.\n")):
             src=pathlib.Path(td)/name;src.write_bytes(payload)
             subprocess.run(["ntfscp","-f",str(ntfs),str(src),"/"+name],check=True)
     fmt_before=bytearray(b"\xa5")*((fmt_start+fmt_len+2048)*512)
@@ -94,7 +94,7 @@ if a.firmware=="uefi":
     if not fw:raise SystemExit("OVMF firmware files not found")
     vars=out/"OVMF_VARS.fd";shutil.copyfile(fw[1],vars)
     cmd+=["-drive",f"if=pflash,format=raw,readonly=on,file={fw[0]}","-drive",f"if=pflash,format=raw,file={vars}"]
-common=["NINJA-OS INDEPENDENT KERNEL V0.14.1","[OK] X86-64 LONG MODE","[OK] EXCEPTION HANDLERS INSTALLED","[OK] BOOT TAGS VALIDATED",
+common=["NINJA-OS INDEPENDENT KERNEL V0.15","[OK] X86-64 LONG MODE","[OK] EXCEPTION HANDLERS INSTALLED","[OK] BOOT TAGS VALIDATED",
         "[OK] EARLY REPORT BUFFER READY",
         "FIRMWARE: UEFI" if a.firmware=="uefi" else "FIRMWARE: LEGACY OR UNSPECIFIED"]
 if a.cpu=="SandyBridge": common+=["CPU VENDOR: GenuineIntel"]
@@ -126,6 +126,7 @@ def qmp_call(io,command,args=None):
 def send_command(io,word):
     for key in [*word,"ret"]:
         if key==" ":key="spc"
+        if key==".":key="dot"
         qmp_call(io,"send-key",{"keys":[{"type":"qcode","data":key}],"hold-time":50})
         time.sleep(.12)
 with (out/"qemu.log").open("wb") as qlog:
@@ -139,7 +140,7 @@ with (out/"qemu.log").open("wb") as qlog:
                        "[OK] PS/2 KEYBOARD INITIALIZED","[OK] TIMER INTERRUPTS RECEIVED",
                        "[OK] PCI HARDWARE ENUMERATED:","VERIFIED NTFS FORMAT RECIPES: 2",
                        "[OK] HIGH MEMORY ABOVE 4 GiB SELF TEST" if a.memory>=4096 else "NO USABLE RAM ABOVE 4 GiB",
-                       "NINJA-OS SPLASH READY","NINJA-OS SPLASH COMPLETE","NINJA-OS BOOT MILESTONE 14 REACHED","NINJA-OS SHELL READY","NINJA> "],150)
+                       "NINJA-OS SPLASH READY","NINJA-OS SPLASH COMPLETE","NINJA-OS BOOT MILESTONE 15 REACHED","NINJA-OS SHELL READY","NINJA> "],150)
             with socket.socket(socket.AF_UNIX) as s:
                 s.settimeout(10);s.connect(str(sock))
                 with s.makefile("rwb") as io:
@@ -147,7 +148,7 @@ with (out/"qemu.log").open("wb") as qlog:
                     if "QMP" not in hello:raise RuntimeError("invalid QMP greeting")
                     qmp_call(io,"qmp_capabilities")
                     send_command(io,"help")
-                    wait_markers(q,["NINJA> help","COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP CANCEL ABOUT CLEAR HALT"],10)
+                    wait_markers(q,["NINJA> help","COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS CANCEL ABOUT CLEAR HALT"],10)
                     send_command(io,"mem")
                     wait_markers(q,["NINJA> mem\nFREE MAPPED 4K PAGES: ","FREE MAPPED RAM MiB: "],10)
                     send_command(io,"ticks")
@@ -196,9 +197,18 @@ with (out/"qemu.log").open("wb") as qlog:
                             expected=payload[:1024]
                             wait_markers(q,[f"FILE BYTES: {len(payload)}; PREVIEW BYTES: {len(expected)}",
                                 f"PREVIEW FNV1A32 {preview_fnv(expected):08X}","===== END FILE PREVIEW ====="],30,start)
+                        start=len(content())
+                        send_command(io,"appadd 1 2 sample.nap")
+                        wait_markers(q,["[OK] APP PACKAGE REGISTERED IN RAM: Sample Card"],30,start)
+                        start=len(content())
+                        send_command(io,"apps")
+                        wait_markers(q,["SESSION APPS (RAM ONLY)","1 Sample Card"],10,start)
+                        start=len(content())
+                        send_command(io,"appadd 1 2 sample.nap")
+                        wait_markers(q,["APP IMPORT REFUSED - INVALID, DUPLICATE OR FULL; NO WRITES"],30,start)
                         if hashlib.sha256(fmt_path.read_bytes()).hexdigest()!=fmt_hash:
                             raise RuntimeError("NTFS reader modified disk")
-                        print("PASS: actual NTFS resident and nonresident file previews and unchanged source disk")
+                        print("PASS: actual NTFS file previews, read-only package import, duplicate refusal and unchanged source disk")
                         send_command(io,"format ntfs 0 1")
                         wait_markers(q,["FORMAT REQUIRES A VALID MBR TABLE; NO WRITES"],20)
                         send_command(io,"format fat32 1 1")

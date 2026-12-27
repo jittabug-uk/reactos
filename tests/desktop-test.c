@@ -19,10 +19,31 @@ static enum desktop_event point(struct desktop *d,int x,int y,unsigned b){
     return desktop_mouse(d,x-d->mx,y-d->my,b);
 }
 int main(void){
+    struct rtc_time t;
+    assert(rtc_decode(2,0x23,0x59,0x58,&t)&&t.hour==23&&t.minute==59&&t.second==58);
+    assert(rtc_decode(0,0x12,0,0,&t)&&t.hour==0);
+    assert(rtc_decode(0,0x92,0,0,&t)&&t.hour==12);
+    assert(rtc_decode(4,0x81,59,59,&t)&&t.hour==13);
+    assert(rtc_decode(6,23,59,59,&t)&&t.hour==23);
+    assert(!rtc_decode(2,0x2a,0,0,&t)&&!rtc_decode(6,24,0,0,&t)&&!rtc_decode(0,0,0,0,&t));
+    assert(!rtc_decode(2,0x12,0x60,0,&t)&&!rtc_decode(255,0,0,0,&t));
+    struct app_catalog catalog={0};
+    static const uint8_t card[]="NINJAAPP1\nCARD\nSample Card\nTest package.\n";
+    static const uint8_t duplicate[]="NINJAAPP1\nCARD\nSAMPLE CARD\nAnother body.\n";
+    static const uint8_t bad[]="NINJAAPP1\nEXEC\nBAD\nCode\n";
+    assert(app_install(&catalog,bad,sizeof(bad)-1)==-1);
+    assert(app_install(&catalog,card,sizeof(card)-2)==-1);
+    assert(app_install(&catalog,card,APP_PACKAGE_MAX+1)==-1);
+    assert(app_install(&catalog,card,sizeof(card)-1)==0);
+    assert(app_install(&catalog,duplicate,sizeof(duplicate)-1)==-1);
+    assert(app_remove(&catalog,0));
     struct desktop d;
     assert(!desktop_init(&d,320,200,0,0,""));
     assert(desktop_init(&d,1024,768,3930,18,"GenuineIntel"));
     assert(d.active==-1&&d.pointer_speed==2);
+    t=(struct rtc_time){12,34,56};
+    assert(desktop_set_clock(&d,1,&t)&&!desktop_set_clock(&d,1,&t));
+    d.apps=&catalog;
     desktop_render(&d);
     int mx=d.mx,my=d.my;
     assert(desktop_mouse(&d,1,-2,0)==DESKTOP_CURSOR&&d.mx==mx+2&&d.my==my-4);
@@ -71,6 +92,20 @@ int main(void){
     desktop_mouse(&d,0,0,0);
     capture(&d,"build/desktop-windows.ppm");
     assert(desktop_key(&d,DESKTOP_KEY_F5)==DESKTOP_CLOSED&&!d.windows[2].open);
+    d.pointer_speed=1;
+    assert(point(&d,20,748,1)==DESKTOP_START&&d.menu);point(&d,20,748,0);
+    capture(&d,"build/desktop-start.ppm");
+    assert(desktop_key(&d,'4')==DESKTOP_APPS_OPEN&&!d.menu);
+    assert(desktop_key(&d,'i')==DESKTOP_APP_INSTALLED);
+    assert(desktop_key(&d,'i')==DESKTOP_APP_REFUSED);
+    assert(desktop_key(&d,'1')==DESKTOP_APP_OPEN);
+    assert(desktop_key(&d,' ')==DESKTOP_APP_INCREMENT&&catalog.entries[0].count==1);
+    capture(&d,"build/desktop-app.ppm");
+    assert(desktop_key(&d,'b')==DESKTOP_REDRAW);
+    assert(desktop_key(&d,'r')==DESKTOP_APP_REMOVED&&!catalog.entries[0].kind);
+    assert(point(&d,120,748,1)==DESKTOP_SYSTEM);point(&d,120,748,0);
+    assert(desktop_key(&d,DESKTOP_KEY_F6)==DESKTOP_START&&d.menu);
+    assert(desktop_key(&d,27)==DESKTOP_START&&!d.menu);
     assert(desktop_key(&d,27)==DESKTOP_QUIT);
     /* Check exact clipping for narrow screen and 24-bit reverse channel order. */
     assert(desktop_init(&d,640,400,1000,2,"AuthenticAMD"));
@@ -88,5 +123,5 @@ int main(void){
     for(unsigned i=0;i<4096;i++)assert(fb[size+i]==0xa5);
     assert(fb[0]==(p[0]>>16&255)&&fb[1]==(p[0]>>8&255)&&fb[2]==(p[0]&255));
     assert(munmap(fb,size+4096)==0);
-    puts("PASS: native desktop, windows, dragging, pointer speed, bounded saved-under cursor, pixel-exact redraw and framebuffer clipping");
+    puts("PASS: RTC decoding, package validation, Start menu, task switching, app install/launch/remove, native desktop, windows, dragging, pointer speed, bounded saved-under cursor, pixel-exact redraw and framebuffer clipping");
 }

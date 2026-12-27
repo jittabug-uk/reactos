@@ -1,3 +1,38 @@
+## v0.15 — taskbar, RTC clock and experimental App Manager
+
+This independent kernel retains the existing Ninja-OS desktop and adds an
+original Start launcher (click Start or F6), task buttons to focus open
+windows, a 24-hour clock read from the PC's RTC, and App Manager (F7).
+The clock follows firmware time; no timezone or network synchronization.
+An invalid or unavailable RTC is displayed as --:--.
+
+App Manager can install a built-in counter demo, launch it, increment its
+value, and remove it. The package catalog persists across desktop sessions
+until reboot. There are four RAM-only slots, no native executable loading,
+no arbitrary script execution, and no persistent application installation.
+To import a complete data-only package from a supported NTFS volume, save
+an ASCII text file with LF line endings (including final newline), e.g.:
+```
+NINJAAPP1
+CARD
+Welcome
+Hello from Ninja-OS.
+```
+Use `APPADD 0 2 WELCOME.NAP` at the shell if that file is on disk 0,
+partition 2, then `DESKTOP` and F7. Verify the actual disk and partition.
+The other supported package type is COUNTER. Package size is at most 512
+bytes; title up to 24 characters, body up to 240. Invalid, oversized and
+duplicate packages are refused. Import is read-only. App Manager uses
+I to install the demo, 1–4 to open, B to return, and R to remove the last
+selected package (session only). Click controls are also provided.
+
+Host tests exercise RTC decoding, invalid packages, launcher, task
+switching and app actions. QEMU tests exercise RTC, GUI and real NTFS
+package import. This milestone adds precise read/write LBA and AHCI
+failure logging to the guarded installer; it does not resolve the
+previous BIOS deploy simulation failure or relax any write boundaries.
+Keep physical deployment disabled until simulated deployment succeeds.
+
 ## v0.14.1 — native graphical desktop (experimental)
 
 Choose **Ninja-OS - graphical desktop** in the ISO menu, or type
