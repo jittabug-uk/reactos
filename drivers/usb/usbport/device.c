@@ -1143,6 +1143,9 @@ USBPORT_CreateDevice(IN OUT PUSB_DEVICE_HANDLE *pUsbdDeviceHandle,
 
     TransferedLen = 0;
 
+    DPRINT1("USBPORT descriptor: controller %p port %u GET_DESCRIPTOR begin\n",
+            FdoDevice, Port);
+
     Status = USBPORT_SendSetupPacket(DeviceHandle,
                                      FdoDevice,
                                      &SetupPacket,
@@ -1150,6 +1153,9 @@ USBPORT_CreateDevice(IN OUT PUSB_DEVICE_HANDLE *pUsbdDeviceHandle,
                                      USB_DEFAULT_MAX_PACKET,
                                      &TransferedLen,
                                      NULL);
+
+    DPRINT1("USBPORT descriptor: controller %p port %u status=%lx length=%lu\n",
+            FdoDevice, Port, Status, TransferedLen);
 
     RtlCopyMemory(&DeviceHandle->DeviceDescriptor,
                   DeviceDescriptor,

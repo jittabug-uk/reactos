@@ -1050,102 +1050,143 @@ EHCI_InitializeHardware(IN PEHCI_EXTENSION EhciExtension)
     return MP_STATUS_SUCCESS;
 }
 
-UCHAR
+MPSTATUS
 NTAPI
 EHCI_GetOffsetEECP(IN PEHCI_EXTENSION EhciExtension,
-                   IN UCHAR CapabilityID)
+                   IN UCHAR CapabilityID,
+                   OUT PUCHAR CapabilityOffset)
 {
     EHCI_LEGACY_EXTENDED_CAPABILITY LegacyCapability;
     EHCI_HC_CAPABILITY_PARAMS CapParameters;
     UCHAR OffsetEECP;
+    ULONG Count;
+    MPSTATUS Status;
 
-    DPRINT("EHCI_GetOffsetEECP: CapabilityID - %x\n", CapabilityID);
-
-    CapParameters = EhciExtension->CapabilityRegisters->CapParameters;
-
+    *CapabilityOffset = 0;
+    CapParameters.AsULONG =
+        READ_REGISTER_ULONG(&EhciExtension->CapabilityRegisters->CapParameters.AsULONG);
     OffsetEECP = CapParameters.ExtCapabilitiesPointer;
 
-    if (!OffsetEECP)
-        return 0;
-
-    while (TRUE)
+    /* EECP entries are DWORD aligned in conventional PCI configuration space.
+       Bound the walk in case firmware supplies a corrupt or cyclic list. */
+    for (Count = 0; OffsetEECP != 0 && Count < 48; ++Count)
     {
-        RegPacket.UsbPortReadWriteConfigSpace(EhciExtension,
-                                              TRUE,
-                                              &LegacyCapability.AsULONG,
-                                              OffsetEECP,
-                                              sizeof(LegacyCapability));
+        if (OffsetEECP < 0x40 || (OffsetEECP & 3) != 0)
+        {
+            DPRINT1("EHCI handoff: invalid capability offset %02x\n", OffsetEECP);
+            return MP_STATUS_ERROR;
+        }
 
-        DPRINT("EHCI_GetOffsetEECP: OffsetEECP - %x\n", OffsetEECP);
+        Status = RegPacket.UsbPortReadWriteConfigSpace(EhciExtension,
+                                                      TRUE,
+                                                      &LegacyCapability.AsULONG,
+                                                      OffsetEECP,
+                                                      sizeof(LegacyCapability));
+        if (Status != MP_STATUS_SUCCESS)
+        {
+            DPRINT1("EHCI handoff: capability read failed (%x)\n", Status);
+            return Status;
+        }
 
         if (LegacyCapability.CapabilityID == CapabilityID)
-            break;
+        {
+            *CapabilityOffset = OffsetEECP;
+            return MP_STATUS_SUCCESS;
+        }
 
         OffsetEECP = LegacyCapability.NextCapabilityPointer;
-
-        if (!OffsetEECP)
-            return 0;
     }
 
-    return OffsetEECP;
+    if (OffsetEECP != 0)
+    {
+        DPRINT1("EHCI handoff: cyclic capability list\n");
+        return MP_STATUS_ERROR;
+    }
+
+    return MP_STATUS_SUCCESS;
 }
 
 MPSTATUS
 NTAPI
 EHCI_TakeControlHC(IN PEHCI_EXTENSION EhciExtension)
 {
-    LARGE_INTEGER EndTime;
-    LARGE_INTEGER CurrentTime;
     EHCI_LEGACY_EXTENDED_CAPABILITY LegacyCapability;
     UCHAR OffsetEECP;
+    UCHAR OsOwned;
+    ULONG Retry;
+    MPSTATUS Status;
 
-    DPRINT("EHCI_TakeControlHC: EhciExtension - %p\n", EhciExtension);
-
-    OffsetEECP = EHCI_GetOffsetEECP(EhciExtension, 1);
+    Status = EHCI_GetOffsetEECP(EhciExtension, 1, &OffsetEECP);
+    if (Status != MP_STATUS_SUCCESS)
+        return Status;
 
     if (OffsetEECP == 0)
-        return MP_STATUS_SUCCESS;
-
-    DPRINT("EHCI_TakeControlHC: OffsetEECP - %X\n", OffsetEECP);
-
-    RegPacket.UsbPortReadWriteConfigSpace(EhciExtension,
-                                          TRUE,
-                                          &LegacyCapability.AsULONG,
-                                          OffsetEECP,
-                                          sizeof(LegacyCapability));
-
-    if (LegacyCapability.BiosOwnedSemaphore == 0)
-        return MP_STATUS_SUCCESS;
-
-    LegacyCapability.OsOwnedSemaphore = 1;
-
-    RegPacket.UsbPortReadWriteConfigSpace(EhciExtension,
-                                          FALSE,
-                                          &LegacyCapability.AsULONG,
-                                          OffsetEECP,
-                                          sizeof(LegacyCapability));
-
-    KeQuerySystemTime(&EndTime);
-    EndTime.QuadPart += 100 * 10000;
-
-    do
     {
-        RegPacket.UsbPortReadWriteConfigSpace(EhciExtension,
-                                              TRUE,
-                                              &LegacyCapability.AsULONG,
-                                              OffsetEECP,
-                                              sizeof(LegacyCapability));
-        KeQuerySystemTime(&CurrentTime);
+        DPRINT1("EHCI handoff: controller %p has no legacy capability\n", EhciExtension);
+        return MP_STATUS_SUCCESS;
+    }
 
-        if (LegacyCapability.BiosOwnedSemaphore)
+    Status = RegPacket.UsbPortReadWriteConfigSpace(EhciExtension,
+                                                  TRUE,
+                                                  &LegacyCapability.AsULONG,
+                                                  OffsetEECP,
+                                                  sizeof(LegacyCapability));
+    if (Status != MP_STATUS_SUCCESS)
+    {
+        DPRINT1("EHCI handoff: initial semaphore read failed (%x)\n", Status);
+        return Status;
+    }
+
+    DPRINT1("EHCI handoff: controller %p initial BIOS=%u OS=%u\n",
+            EhciExtension, LegacyCapability.BiosOwnedSemaphore,
+            LegacyCapability.OsOwnedSemaphore);
+
+    /* EHCI 1.0 section 2.1.7: request ownership by writing only
+       the OS semaphore byte. Do not write the BIOS semaphore concurrently. */
+    if (!LegacyCapability.OsOwnedSemaphore)
+    {
+        OsOwned = (UCHAR)(LegacyCapability.AsULONG >> 24) | 1;
+        Status = RegPacket.UsbPortReadWriteConfigSpace(EhciExtension,
+                                                      FALSE,
+                                                      &OsOwned,
+                                                      OffsetEECP + 3,
+                                                      sizeof(OsOwned));
+        if (Status != MP_STATUS_SUCCESS)
         {
-            DPRINT("EHCI_TakeControlHC: Ownership is ok\n");
-            break;
+            DPRINT1("EHCI handoff: OS semaphore write failed (%x)\n", Status);
+            return Status;
         }
     }
-    while (CurrentTime.QuadPart <= EndTime.QuadPart);
 
-    return MP_STATUS_SUCCESS;
+    /* Observe both semaphores, allowing firmware time to release ownership.
+       Never reset or initialize the controller while the BIOS still owns it. */
+    for (Retry = 0; Retry <= 100; ++Retry)
+    {
+        Status = RegPacket.UsbPortReadWriteConfigSpace(EhciExtension,
+                                                      TRUE,
+                                                      &LegacyCapability.AsULONG,
+                                                      OffsetEECP,
+                                                      sizeof(LegacyCapability));
+        if (Status != MP_STATUS_SUCCESS)
+        {
+            DPRINT1("EHCI handoff: semaphore poll failed (%x)\n", Status);
+            return Status;
+        }
+
+        if (LegacyCapability.OsOwnedSemaphore && !LegacyCapability.BiosOwnedSemaphore)
+        {
+            DPRINT1("EHCI handoff: controller %p acquired BIOS=0 OS=1\n", EhciExtension);
+            return MP_STATUS_SUCCESS;
+        }
+
+        if (Retry != 100)
+            RegPacket.UsbPortWait(EhciExtension, 10);
+    }
+
+    DPRINT1("EHCI handoff: controller %p timed out BIOS=%u OS=%u\n",
+            EhciExtension, LegacyCapability.BiosOwnedSemaphore,
+            LegacyCapability.OsOwnedSemaphore);
+    return MP_STATUS_ERROR;
 }
 
 VOID

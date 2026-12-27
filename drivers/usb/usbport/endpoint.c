@@ -811,6 +811,7 @@ USBPORT_OpenPipe(IN PDEVICE_OBJECT FdoDevice,
     USHORT AdditionalTransaction;
     BOOLEAN IsAllocatedBandwidth;
     ULONG RetryCount;
+    BOOLEAN TraceDefaultPipe;
 
     DPRINT1("USBPORT_OpenPipe: DeviceHandle - %p, FdoDevice - %p, PipeHandle - %p\n",
            DeviceHandle,
@@ -819,6 +820,12 @@ USBPORT_OpenPipe(IN PDEVICE_OBJECT FdoDevice,
 
     FdoExtension = FdoDevice->DeviceExtension;
     Packet = &FdoExtension->MiniPortInterface->Packet;
+    TraceDefaultPipe = !DeviceHandle->IsRootHub &&
+                       PipeHandle->EndpointDescriptor.bEndpointAddress == 0;
+
+    if (TraceDefaultPipe)
+        DPRINT1("USBPORT EP0: %p port %u speed %u begin\n", FdoDevice,
+                DeviceHandle->PortNumber, DeviceHandle->DeviceSpeed);
 
     EndpointSize = sizeof(USBPORT_ENDPOINT) + Packet->MiniPortEndpointSize;
 
@@ -997,6 +1004,10 @@ USBPORT_OpenPipe(IN PDEVICE_OBJECT FdoDevice,
         Endpoint->Flags |= ENDPOINT_FLAG_ROOTHUB_EP0;
     }
 
+    if (TraceDefaultPipe)
+        DPRINT1("USBPORT EP0: %p port %u allocating bandwidth\n", FdoDevice,
+                DeviceHandle->PortNumber);
+
     if (Packet->MiniPortFlags & USB_MINIPORT_FLAGS_USB2)
     {
         IsAllocatedBandwidth = USBPORT_AllocateBandwidthUSB2(FdoDevice, Endpoint);
@@ -1008,6 +1019,10 @@ USBPORT_OpenPipe(IN PDEVICE_OBJECT FdoDevice,
 
         IsAllocatedBandwidth = USBPORT_AllocateBandwidth(FdoDevice, Endpoint);
     }
+
+    if (TraceDefaultPipe)
+        DPRINT1("USBPORT EP0: %p port %u bandwidth=%u\n", FdoDevice,
+                DeviceHandle->PortNumber, IsAllocatedBandwidth);
 
     if (!IsAllocatedBandwidth)
     {
@@ -1046,6 +1061,10 @@ USBPORT_OpenPipe(IN PDEVICE_OBJECT FdoDevice,
     {
         Endpoint->EndpointWorker = 1; // USBPORT_DmaEndpointWorker;
 
+        if (TraceDefaultPipe)
+            DPRINT1("USBPORT EP0: %p port %u querying miniport\n", FdoDevice,
+                    DeviceHandle->PortNumber);
+
         KeAcquireSpinLock(&FdoExtension->MiniportSpinLock, &OldIrql);
 
         Packet->QueryEndpointRequirements(FdoExtension->MiniPortExt,
@@ -1059,6 +1078,10 @@ USBPORT_OpenPipe(IN PDEVICE_OBJECT FdoDevice,
         {
             EndpointProperties->MaxTransferSize = EndpointRequirements.MaxTransferSize;
         }
+
+        if (TraceDefaultPipe)
+            DPRINT1("USBPORT EP0: %p port %u buffer size=%lu\n", FdoDevice,
+                    DeviceHandle->PortNumber, EndpointRequirements.HeaderBufferSize);
 
         if (EndpointRequirements.HeaderBufferSize)
         {
@@ -1081,7 +1104,15 @@ USBPORT_OpenPipe(IN PDEVICE_OBJECT FdoDevice,
                 EndpointProperties->BufferLength = HeaderBuffer->BufferLength; // BufferLength + LengthPadded;
             }
 
+            if (TraceDefaultPipe)
+                DPRINT1("USBPORT EP0: %p port %u opening miniport endpoint\n", FdoDevice,
+                        DeviceHandle->PortNumber);
+
             MpStatus = MiniportOpenEndpoint(FdoDevice, Endpoint);
+
+            if (TraceDefaultPipe)
+                DPRINT1("USBPORT EP0: %p port %u miniport status=%x\n", FdoDevice,
+                        DeviceHandle->PortNumber, MpStatus);
 
             Endpoint->Flags |= ENDPOINT_FLAG_DMA_TYPE;
             Endpoint->Flags |= ENDPOINT_FLAG_QUEUENE_EMPTY;
@@ -1101,6 +1132,10 @@ USBPORT_OpenPipe(IN PDEVICE_OBJECT FdoDevice,
                 KeReleaseSpinLock(&Endpoint->EndpointSpinLock,
                                   Endpoint->EndpointOldIrql);
 
+                if (TraceDefaultPipe)
+                    DPRINT1("USBPORT EP0: %p port %u waiting for active state\n", FdoDevice,
+                            DeviceHandle->PortNumber);
+
                 /* Wait maximum 1 second for the endpoint to be active */
                 for (RetryCount = 0; RetryCount < 1000; RetryCount++)
                 {
@@ -1119,6 +1154,10 @@ USBPORT_OpenPipe(IN PDEVICE_OBJECT FdoDevice,
 
                     USBPORT_Wait(FdoDevice, 1); // 1 msec.
                 }
+                if (TraceDefaultPipe)
+                    DPRINT1("USBPORT EP0: %p port %u state=%x retries=%lu\n", FdoDevice,
+                            DeviceHandle->PortNumber, State, RetryCount);
+
                 if (State != USBPORT_ENDPOINT_ACTIVE)
                 {
                     DPRINT1("Timeout State %x\n", State);
@@ -1144,6 +1183,10 @@ USBPORT_OpenPipe(IN PDEVICE_OBJECT FdoDevice,
     }
 
     Status = USBPORT_USBDStatusToNtStatus(NULL, USBDStatus);
+
+    if (TraceDefaultPipe)
+        DPRINT1("USBPORT EP0: %p port %u final status=%lx\n", FdoDevice,
+                DeviceHandle->PortNumber, Status);
 
     if (NT_SUCCESS(Status))
     {

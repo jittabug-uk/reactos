@@ -730,6 +730,10 @@ jobs:
                   (out / "hardware-events.txt").write_text("\n".join(events)+"\n")
                   summary = {"mode": mode, "boot_medium": "raw-usb" if mode in raw_usb_modes else "optical", "ehci_driver_seen": any("EHCI_GetRegistryParameters" in line or "/usbehci/" in line for line in events),
                              "usbport_openpipe_seen": any("USBPORT_OpenPipe" in line for line in events),
+                             "ehci_handoff_observed": sum("EHCI handoff:" in line and ("has no legacy capability" in line or "acquired BIOS=0 OS=1" in line) for line in events),
+                             "ehci_handoff_errors": sum("EHCI handoff:" in line and any(marker in line for marker in ("failed", "timed out", "invalid capability", "cyclic capability")) for line in events),
+                             "ep0_open_completions": sum("USBPORT EP0:" in line and "final status=" in line for line in events),
+                             "descriptor_completions": sum("USBPORT descriptor:" in line and "status=" in line for line in events),
                              "port_reset_failure_observed": any(re.search(r"(?i)port .*reset timed out|enumeration failed, message 1073807362|reason 0x40010002", line) for line in events),
                              "pata_dma_high_address_assertion": "SgList->Elements[i].Address.HighPart == 0" in log and "pata_io.c" in log,
                              "ram_mb": 2048 if mode in ("ehci-2g", "usb-ehci-2g") else 4096,
@@ -748,7 +752,11 @@ jobs:
                   print("HARDWARE RESULT:", json.dumps(summary), flush=True)
                   if mode in ("ehci", "q35-ehci", "ehci-2g", *mixed_modes) and not summary["ehci_driver_seen"]:
                       raise SystemExit("EHCI guest driver activity not observed; test coverage unverified")
+                  if summary["ehci_handoff_errors"]:
+                      raise SystemExit("EHCI firmware handoff failed; inspect COM1")
                   if mode in raw_usb_modes:
+                      if not summary["ehci_handoff_observed"] or not summary["ep0_open_completions"] or not summary["descriptor_completions"]:
+                          raise SystemExit("EHCI handoff or EP0/descriptor diagnostics not observed")
                       if not summary["xhci_driver_seen"] or not summary["boot_drivers_loaded"]:
                           raise SystemExit("Mixed controller/raw-boot coverage not verified")
                       if summary["descriptor_errors"] or summary["usbstor_claims"] < 3:
