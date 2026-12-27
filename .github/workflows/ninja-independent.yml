@@ -1,8 +1,8 @@
-name: Ninja-OS Independent Kernel v0.15
+name: Ninja-OS Independent Kernel v0.16
 on:
   workflow_dispatch:
   push:
-    branches: [ninja-independent-kernel-v0.15]
+    branches: [ninja-independent-kernel-v0.16]
 permissions:
   contents: read
 jobs:
@@ -21,13 +21,13 @@ jobs:
         run: |
           make iso panic-iso
           sha256sum build/*.iso > build/SHA256SUMS
-          sha256sum build/Ninja-OS-v0.15-virtual-disk.raw > build/VIRTUAL-DISK-SHA256SUMS
+          sha256sum build/Ninja-OS-v0.16-virtual-disk.raw > build/VIRTUAL-DISK-SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: Ninja-OS-independent-v0.15
+          name: Ninja-OS-independent-v0.16
           path: |
-            build/Ninja-OS-v0.15.iso
-            build/Ninja-OS-v0.15-panic-test.iso
+            build/Ninja-OS-v0.16.iso
+            build/Ninja-OS-v0.16-panic-test.iso
             build/kernel.elf
             build/SHA256SUMS
             build/splash-preview.ppm
@@ -35,6 +35,7 @@ jobs:
             build/desktop-windows.ppm
             build/desktop-start.ppm
             build/desktop-app.ppm
+            build/desktop-storage.ppm
             build/ntfs-small.ntr
             build/ntfs-acer.ntr
             build/NINJALOG.BIN
@@ -42,9 +43,9 @@ jobs:
           retention-days: 30
       - uses: actions/upload-artifact@v4
         with:
-          name: Ninja-OS-v0.15-VIRTUAL-MACHINE-ONLY
+          name: Ninja-OS-v0.16-VIRTUAL-MACHINE-ONLY
           path: |
-            build/Ninja-OS-v0.15-virtual-disk.raw
+            build/Ninja-OS-v0.16-virtual-disk.raw
             build/VIRTUAL-DISK-SHA256SUMS
           retention-days: 30
   boot:
@@ -65,7 +66,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: Ninja-OS-independent-v0.15
+          name: Ninja-OS-independent-v0.16
           path: build
       - name: Install QEMU and UEFI firmware
         run: |
@@ -73,13 +74,13 @@ jobs:
           sudo apt-get install -y qemu-system-x86 ovmf dosfstools mtools ntfs-3g
       - name: Test independent boot and crash capture
         run: |
-          iso=build/Ninja-OS-v0.15.iso
-          if [ "${{ matrix.mode }}" = panic ]; then iso=build/Ninja-OS-v0.15-panic-test.iso; fi
+          iso=build/Ninja-OS-v0.16.iso
+          if [ "${{ matrix.mode }}" = panic ]; then iso=build/Ninja-OS-v0.16-panic-test.iso; fi
           python3 tests/smoke.py "$iso" "${{ matrix.firmware }}" "${{ matrix.mode }}" "${{ matrix.memory }}" diagnostics --cpu "${{ matrix.cpu }}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Ninja-OS-v0.15-${{ matrix.firmware }}-${{ matrix.mode }}-${{ matrix.cpu }}-${{ matrix.memory }}mb
+          name: Ninja-OS-v0.16-${{ matrix.firmware }}-${{ matrix.mode }}-${{ matrix.cpu }}-${{ matrix.memory }}mb
           path: diagnostics/
           retention-days: 30
   report-persistence:
@@ -90,7 +91,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: Ninja-OS-independent-v0.15
+          name: Ninja-OS-independent-v0.16
           path: build
       - name: Install report test tools
         run: |
@@ -102,7 +103,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Ninja-OS-v0.15-report-persistence
+          name: Ninja-OS-v0.16-report-persistence
           path: diagnostics/
           retention-days: 30
   native-file-create:
@@ -113,7 +114,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: Ninja-OS-independent-v0.15
+          name: Ninja-OS-independent-v0.16
           path: build
       - name: Install file-creation test tools
         run: |
@@ -125,7 +126,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Ninja-OS-v0.15-native-file-create
+          name: Ninja-OS-v0.16-native-file-create
           path: diagnostics/
           retention-days: 30
   disk-boot:
@@ -140,7 +141,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: Ninja-OS-v0.15-VIRTUAL-MACHINE-ONLY
+          name: Ninja-OS-v0.16-VIRTUAL-MACHINE-ONLY
           path: build
       - name: Install QEMU and UEFI firmware
         run: |
@@ -151,7 +152,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Ninja-OS-v0.15-disk-boot-${{ matrix.firmware }}
+          name: Ninja-OS-v0.16-disk-boot-${{ matrix.firmware }}
           path: diagnostics/
           retention-days: 30
   physical-install-simulation:
@@ -166,11 +167,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: Ninja-OS-v0.15-VIRTUAL-MACHINE-ONLY
+          name: Ninja-OS-v0.16-VIRTUAL-MACHINE-ONLY
           path: build
       - uses: actions/download-artifact@v4
         with:
-          name: Ninja-OS-independent-v0.15
+          name: Ninja-OS-independent-v0.16
           path: build
       - name: Install QEMU and UEFI firmware
         run: |
@@ -181,13 +182,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Ninja-OS-v0.15-deploy-${{ matrix.firmware }}
+          name: Ninja-OS-v0.16-deploy-${{ matrix.firmware }}
           path: diagnostics/
           retention-days: 30
   desktop:
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -196,17 +197,17 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: Ninja-OS-independent-v0.15
+          name: Ninja-OS-independent-v0.16
           path: build
       - name: Install QEMU and UEFI firmware
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-x86 ovmf
+          sudo apt-get install -y qemu-system-x86 ovmf ntfs-3g dosfstools mtools
       - name: Verify native graphical desktop with real QEMU input and screenshots
         run: python3 tests/desktop_smoke.py build diagnostics "${{ matrix.firmware }}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Ninja-OS-v0.15-desktop-${{ matrix.firmware }}
+          name: Ninja-OS-v0.16-desktop-${{ matrix.firmware }}
           path: diagnostics/
           retention-days: 30

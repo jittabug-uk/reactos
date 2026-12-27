@@ -1,5 +1,5 @@
 """Exercise the actual kernel GUI under QEMU, not a hosted mock-up."""
-import hashlib,json,pathlib,shutil,socket,subprocess,sys,tempfile,time
+import hashlib,json,pathlib,shutil,socket,struct,subprocess,sys,tempfile,time
 build=pathlib.Path(sys.argv[1]).resolve()
 out=pathlib.Path(sys.argv[2]).resolve();out.mkdir(parents=True,exist_ok=True)
 firmware=sys.argv[3];assert firmware in ("bios","uefi")
@@ -53,9 +53,38 @@ with tempfile.TemporaryDirectory(prefix="ninja-desktop-") as td:
     td=pathlib.Path(td);sock=td/"qmp.sock"
     cmd=["qemu-system-x86_64","-machine","pc,accel=tcg","-cpu","SandyBridge,+hypervisor",
          "-m","4096","-rtc","base=2026-12-27T12:00:00,clock=vm","-smp","1","-display","none","-monitor","none","-serial","none",
-         "-no-reboot","-no-shutdown","-boot","order=d","-cdrom",str(build/"Ninja-OS-v0.15.iso"),
+         "-no-reboot","-no-shutdown","-boot","order=d","-cdrom",str(build/"Ninja-OS-v0.16.iso"),
          "-debugcon",f"file:{log}","-global","isa-debugcon.iobase=0xe9",
          "-qmp",f"unix:{sock},server=on,wait=off"]
+    # Disposable real filesystems: SATA NTFS and directly connected USB EHCI
+    # FAT32. Both source images must be byte-identical after all guest reads.
+    storage_checks=[]
+    sata_payload=b"NINJA SATA FILE\n"
+    usb_payload=b"NINJA USB FILE\n"
+    def fnv(data):
+        h=2166136261
+        for x in data:h=((h^x)*16777619)&0xffffffff
+        return f"{h:08X}"
+    if firmware=="bios":
+        nt=td/"ntfs.raw";sata=td/"sata.raw";usb=td/"usb.raw"
+        with nt.open("wb") as f:f.truncate(64*1024*1024)
+        subprocess.run(["mkntfs","-F","-Q","-s","512","-p","2048",str(nt)],check=True)
+        f=td/"HELLO.TXT";f.write_bytes(sata_payload)
+        subprocess.run(["ntfscp","-f",str(nt),str(f),"/HELLO.TXT"],check=True)
+        mbr=bytearray(512);struct.pack_into("<B3xB3xII",mbr,446,0,7,2048,131072)
+        mbr[510:512]=b"\x55\xaa"
+        with sata.open("wb") as f:
+            f.write(mbr);f.seek(2048*512)
+            with nt.open("rb") as src:shutil.copyfileobj(src,f)
+        with usb.open("wb") as f:f.truncate(64*1024*1024)
+        subprocess.run(["mkfs.fat","-F","32","-s","1",str(usb)],check=True)
+        f=td/"USB.TXT";f.write_bytes(usb_payload)
+        subprocess.run(["mcopy","-i",str(usb),str(f),"::USB.TXT"],check=True)
+        storage_checks=[(p,hashlib.sha256(p.read_bytes()).hexdigest()) for p in (sata,usb)]
+        cmd+=["-device","ich9-ahci,id=sata","-drive",f"file={sata},format=raw,if=none,id=satadisk",
+              "-device","ide-hd,bus=sata.0,drive=satadisk","-device","usb-ehci,id=ehci",
+              "-drive",f"file={usb},format=raw,if=none,id=stick",
+              "-device","usb-storage,bus=ehci.0,drive=stick"]
     if firmware=="uefi":
         pairs=[("OVMF_CODE_4M.fd","OVMF_VARS_4M.fd"),("OVMF_CODE.fd","OVMF_VARS.fd")]
         fw=next((tuple(pathlib.Path("/usr/share/OVMF")/x for x in p) for p in pairs
@@ -66,7 +95,7 @@ with tempfile.TemporaryDirectory(prefix="ninja-desktop-") as td:
     with (out/"qemu-output.txt").open("wb") as err:
         q=subprocess.Popen(cmd,stdout=err,stderr=subprocess.STDOUT)
         try:
-            wait(q,["NINJA-OS BOOT MILESTONE 15 REACHED","NINJA-OS SHELL READY"])
+            wait(q,["NINJA-OS BOOT MILESTONE 16 REACHED","NINJA-OS SHELL READY"])
             with socket.socket(socket.AF_UNIX) as s:
                 s.settimeout(15);s.connect(str(sock))
                 with s.makefile("rwb") as io:
@@ -134,11 +163,34 @@ with tempfile.TemporaryDirectory(prefix="ninja-desktop-") as td:
                     command(["b"],[])
                     command(["r"],["DESKTOP SESSION APP REMOVED"])
                     command(["f5"],["DESKTOP WINDOW CLOSED"])
+                    if firmware=="bios":
+                        command(["f8"],["DESKTOP STORAGE OPEN","DESKTOP STORAGE VIEW 0 ITEMS 1"])
+                        snap(io,"11-sata-drive")
+                        command(["ret"],["DESKTOP STORAGE VIEW 1 ITEMS 1"])
+                        command(["ret"],["DESKTOP STORAGE VIEW 2 ITEMS 1"])
+                        command(["ret"],[f"[OK] STORAGE FILE PREVIEW BYTES {len(sata_payload)} FNV1A32 {fnv(sata_payload)}"])
+                        snap(io,"12-sata-file")
+                        command(["b"],["DESKTOP STORAGE VIEW 2 ITEMS 1"])
+                        command(["b"],["DESKTOP STORAGE VIEW 1 ITEMS 1"])
+                        command(["b"],["DESKTOP STORAGE VIEW 0 ITEMS 1"])
+                        command(["u"],["USB HIGH SPEED BOT STORAGE READY (READ ONLY)","DESKTOP STORAGE VIEW 0 ITEMS 2"])
+                        snap(io,"13-usb-drive")
+                        key(io,"down")
+                        command(["ret"],["DESKTOP STORAGE VIEW 1 ITEMS 1"])
+                        command(["ret"],["DESKTOP STORAGE VIEW 2 ITEMS 1"])
+                        command(["ret"],[f"[OK] STORAGE FILE PREVIEW BYTES {len(usb_payload)} FNV1A32 {fnv(usb_payload)}"])
+                        snap(io,"14-usb-file")
+                        command(["f5"],["DESKTOP WINDOW CLOSED"])
                     command(["esc"],["NINJA-OS DESKTOP CLOSED; DIAGNOSTIC SHELL","NINJA> "])
-                    command([*"about","ret"],["NINJA-OS INDEPENDENT KERNEL V0.15"])
+                    if firmware=="bios":
+                        command([*"usbread0","ret"],["[OK] USB DISK 0 LBA 0 READ: 512 BYTES"])
+                    command([*"about","ret"],["NINJA-OS INDEPENDENT KERNEL V0.16"])
                     command([*"halt","ret"],["HALTING SAFELY"])
         finally:
             q.terminate()
             try:q.wait(timeout=10)
             except subprocess.TimeoutExpired:q.kill();q.wait()
+    for path,expected in storage_checks:
+        assert hashlib.sha256(path.read_bytes()).hexdigest()==expected,"Storage browser changed source image"
+    if storage_checks:print("PASS: real SATA NTFS and EHCI USB FAT32 desktop file preview; source disks unchanged")
     print(f"PASS: {firmware} native clock, Start menu, app package install/launch/remove, actual framebuffer captures, keyboard, PS/2 mouse, windows, dragging, notes, wallpaper and shell return")

@@ -37,7 +37,7 @@ def send(io,word):
 
 with tempfile.TemporaryDirectory(prefix="ninja-diskboot-") as td:
     td=pathlib.Path(td);disk=td/"disk.raw";sock=td/"qmp.sock"
-    shutil.copyfile(pathlib.Path(sys.argv[4]) if len(sys.argv)>4 else build/"Ninja-OS-v0.15-virtual-disk.raw",disk)
+    shutil.copyfile(pathlib.Path(sys.argv[4]) if len(sys.argv)>4 else build/"Ninja-OS-v0.16-virtual-disk.raw",disk)
     before=digest(disk)
     cmd=["qemu-system-x86_64","-machine","pc,accel=tcg","-cpu","SandyBridge,+hypervisor",
          "-m","4096","-smp","1","-display","none","-monitor","none","-serial","none",
@@ -56,7 +56,7 @@ with tempfile.TemporaryDirectory(prefix="ninja-diskboot-") as td:
     with (out/"qemu-output.txt").open("wb") as err:
         proc=subprocess.Popen(cmd,stdout=err,stderr=subprocess.STDOUT)
         try:
-            wait(proc,["NINJA-OS BOOT MILESTONE 15 REACHED","BOOT SOURCE: INSTALLED DISK","NINJA-OS SHELL READY",
+            wait(proc,["NINJA-OS BOOT MILESTONE 16 REACHED","BOOT SOURCE: INSTALLED DISK","NINJA-OS SHELL READY",
                        "FIRMWARE: UEFI" if firmware=="uefi" else "FIRMWARE: LEGACY OR UNSPECIFIED"])
             with socket.socket(socket.AF_UNIX) as s:
                 s.settimeout(10);s.connect(str(sock))

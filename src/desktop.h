@@ -3,7 +3,8 @@
 #include <stdint.h>
 #include "apps.h"
 #include "rtc.h"
-#define DESKTOP_APPS 4
+#include "storage.h"
+#define DESKTOP_APPS 5
 #define DESKTOP_W 1024
 #define DESKTOP_H 768
 #define DESKTOP_KEY_UP 128
@@ -17,9 +18,10 @@
 #define DESKTOP_KEY_F5 136
 #define DESKTOP_KEY_F6 137
 #define DESKTOP_KEY_F7 138
+#define DESKTOP_KEY_F8 139
 enum desktop_event {DESKTOP_NONE,DESKTOP_REDRAW,DESKTOP_SYSTEM,DESKTOP_NOTES,
  DESKTOP_APPEARANCE,DESKTOP_MOVED,DESKTOP_CLOSED,DESKTOP_WALLPAPER,DESKTOP_QUIT,DESKTOP_CURSOR,DESKTOP_SPEED,DESKTOP_START,DESKTOP_APPS_OPEN,DESKTOP_APP_INSTALLED,
- DESKTOP_APP_OPEN,DESKTOP_APP_REMOVED,DESKTOP_APP_REFUSED,DESKTOP_APP_INCREMENT};
+ DESKTOP_APP_OPEN,DESKTOP_APP_REMOVED,DESKTOP_APP_REFUSED,DESKTOP_APP_INCREMENT,DESKTOP_STORAGE_OPEN,DESKTOP_STORAGE_SCAN,DESKTOP_STORAGE_USB,DESKTOP_STORAGE_ENTRY,DESKTOP_STORAGE_BACK};
 struct desktop_rect {unsigned x,y,w,h;};
 struct desktop_window {int x,y,w,h,open;};
 struct desktop {
@@ -27,6 +29,7 @@ struct desktop {
     int z[DESKTOP_APPS];
     int menu,clock_valid,clock_hour,clock_minute,app_selected,app_view;
     struct app_catalog *apps;
+    struct storage_view *storage;
     struct desktop_window windows[DESKTOP_APPS];
     unsigned note_len,free_mib,pci_devices;
     char notes[513],vendor[13];

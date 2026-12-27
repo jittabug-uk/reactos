@@ -14,8 +14,8 @@ static struct {
 static uint32_t backdrop[DESKTOP_W*DESKTOP_H];
 static int backdrop_w,backdrop_h,backdrop_theme=-1;
 extern const uint8_t ninja_logo_rgb565[640*320*2];
-static const char *titles[DESKTOP_APPS]={"SYSTEM","NOTES","APPEARANCE","APP MANAGER"};
-static const char *shortcuts[DESKTOP_APPS]={"F1","F2","F3","F7"};
+static const char *titles[DESKTOP_APPS]={"SYSTEM","NOTES","APPEARANCE","APP MANAGER","STORAGE"};
+static const char *shortcuts[DESKTOP_APPS]={"F1","F2","F3","F7","F8"};
 static const uint32_t accents[3]={0xe64249,0x53a3d9,0xb98ce9};
 static int min(int a,int b){return a<b?a:b;}
 static int max(int a,int b){return a>b?a:b;}
@@ -48,7 +48,7 @@ static void focus(struct desktop *d,int id){
 static enum desktop_event open_window(struct desktop *d,int id){
     d->windows[id].open=1;focus(d,id);
     d->menu=0;
-    return id==3?DESKTOP_APPS_OPEN:(enum desktop_event)(DESKTOP_SYSTEM+id);
+    return id==4?DESKTOP_STORAGE_OPEN:id==3?DESKTOP_APPS_OPEN:(enum desktop_event)(DESKTOP_SYSTEM+id);
 }
 static void close_window(struct desktop *d,int id){
     d->windows[id].open=0;d->active=-1;d->drag=-1;
@@ -108,6 +108,7 @@ static void wallpaper(const struct desktop *d){
 static void icon(const struct desktop *d,int id,int x,int y,uint32_t color){
     if(id==0){rect(d,x,y,24,16,color);rect(d,x+2,y+2,20,12,0x1c222c);rect(d,x+9,y+16,6,5,color);rect(d,x+4,y+21,16,2,color);}
     if(id==1){rect(d,x+3,y,19,24,color);rect(d,x+6,y+3,13,18,0x1c222c);for(int k=0;k<3;k++)rect(d,x+8,y+6+5*k,9,2,color);}
+    if(id==4){rect(d,x,y+3,24,20,color);rect(d,x+2,y+5,20,12,0x1c222c);rect(d,x+5,y+19,3,2,0x1c222c);}
     if(id==3){for(int k=0;k<4;k++)rect(d,x+(k%2)*13,y+(k/2)*13,10,10,color);}
     if(id==2){rect(d,x,y+2,24,20,color);rect(d,x+2,y+4,20,16,0x1c222c);rect(d,x+5,y+7,5,5,color);rect(d,x+11,y+13,8,4,color);}
 }
@@ -155,6 +156,49 @@ static void draw_apps(const struct desktop *d,int x,int y,int w,int h){
         label(d,x+18,y+h-16,"IMPORT: CONSOLE APPADD DISK PART PATH.NAP",1,0xaebacb);
     }
 }
+static unsigned storage_visible(const struct desktop *d){return (unsigned)(d->windows[4].h-136)/24;}
+static void storage_scroll(struct desktop *d,int delta){
+    struct storage_view *s=d->storage;
+    if(!s||!s->count||s->mode==ST_PREVIEW)return;
+    s->selected=(unsigned)clamp((int)s->selected+delta,0,(int)s->count-1);
+    unsigned visible=storage_visible(d);
+    if(s->selected<s->offset)s->offset=s->selected;
+    if(s->selected>=s->offset+visible)s->offset=s->selected-visible+1;
+}
+static void draw_storage(const struct desktop *d,int x,int y,int w,int h){
+    const struct storage_view *v=d->storage;
+    if(!v)return;
+    label(d,x+18,y+47,v->title,1,0xe8edf5);
+    button(d,x+18,y+64,70,23,"B - BACK");
+    button(d,x+96,y+64,110,23,"R - SATA SCAN");
+    button(d,x+214,y+64,110,23,"U - USB SCAN");
+    if(v->mode==ST_PREVIEW){
+        rect(d,x+18,y+98,w-36,h-137,0x10151d);
+        unsigned cols=(unsigned)(w-48)/6,lines=(unsigned)(h-150)/10,c=0,r=0;
+        for(unsigned i=0;i<v->preview_len&&r<lines;i++){
+            uint8_t ch=v->preview[i];
+            if(ch=='\r')continue;
+            if(ch=='\n'){c=0;r++;continue;}
+            if(c==cols){c=0;r++;}
+            if(r>=lines)break;
+            char str[2]={ch>=32&&ch<127?(char)ch:'.',0};
+            label(d,x+24+(int)c*6,y+105+(int)r*10,str,1,0xe8edf5);c++;
+        }
+    }else{
+        unsigned n=storage_visible(d);
+        for(unsigned i=0;i<n&&v->offset+i<v->count;i++){
+            unsigned j=v->offset+i;const struct storage_row *r=&v->rows[j];
+            int row=y+98+(int)i*24;
+            rect(d,x+18,row,w-36,22,j==v->selected?0x354252:0x252e3b);
+            if(r->directory)rect(d,x+26,row+7,12,9,0xe4b35c);
+            else rect(d,x+26,row+5,9,12,0xb6c7db);
+            label(d,x+48,row+8,r->name,1,0xf1f4f9);
+            if(r->bytes&&v->mode!=ST_FILES){number(d,x+w-104,row+8,(unsigned)(r->bytes/1048576),1,0xb7c3d5);label(d,x+w-42,row+8,"MB",1,0xb7c3d5);}
+        }
+        number(d,x+18,y+h-35,v->count,1,0xaebacb);label(d,x+56,y+h-35,"ITEMS / UP DOWN ENTER",1,0xaebacb);
+    }
+    label(d,x+18,y+h-20,v->message,1,0xaebacb);
+}
 static void draw_window(const struct desktop *d,int id){
     const struct desktop_window *v=&d->windows[id];
     int x=v->x,y=v->y,w=v->w,h=v->h;
@@ -165,7 +209,7 @@ static void draw_window(const struct desktop *d,int id){
     label(d,x+16,y+12,titles[id],2,0xf1f4f9);
     rect(d,x+w-34,y+6,25,24,0x4a313b);label(d,x+w-26,y+12,"X",2,0xffc8ce);
     if(id==0){
-        label(d,x+20,y+52,"NINJA-OS / 0.15",2,a);
+        label(d,x+20,y+52,"NINJA-OS / 0.16",2,a);
         label(d,x+20,y+79,"INDEPENDENT X86-64 KERNEL",1,0xb7c3d5);
         rect(d,x+20,y+99,w-40,1,0x394450);
         label(d,x+20,y+116,"CPU VENDOR",1,0xaebacb);label(d,x+155,y+113,d->vendor,2,0xf0f3f8);
@@ -203,7 +247,7 @@ static void draw_window(const struct desktop *d,int id){
             label(d,l+8,y+200,i==0?"4 - 1X":i==1?"5 - 2X":"6 - 3X",1,0xf1f4f9);
         }
         label(d,x+18,y+h-25,"1-3 BACKDROP / 4-6 POINTER SPEED",1,0xaebacb);
-    }else draw_apps(d,x,y,w,h);
+    }else if(id==3)draw_apps(d,x,y,w,h);else draw_storage(d,x,y,w,h);
 }
 static void cursor_draw(const struct desktop *d){
     unsigned x=(unsigned)d->mx,y=(unsigned)d->my;
@@ -237,12 +281,12 @@ const uint32_t *desktop_render(const struct desktop *d){
     rect(d,d->w-135,5,127,26,0x28313e);label(d,d->w-124,15,"F4 CONSOLE",1,0xe3e9f1);
     rect(d,0,36,86,d->h-36,0x141a23);rect(d,85,36,1,d->h-36,0x394451);
     for(int i=0;i<DESKTOP_APPS;i++){
-        int y=54+i*76;
-        rect(d,8,y,70,65,d->active==i?0x303a49:0x202833);
-        if(d->windows[i].open)rect(d,8,y,3,65,a);
-        icon(d,i,31,y+9,d->active==i?a:0xc0cede);
-        label(d,13,y+37,titles[i],1,0xe1e8f0);
-        label(d,37,y+51,shortcuts[i],1,0x94a4b9);
+        int y=46+i*62;
+        rect(d,8,y,70,57,d->active==i?0x303a49:0x202833);
+        if(d->windows[i].open)rect(d,8,y,3,57,a);
+        icon(d,i,31,y+4,d->active==i?a:0xc0cede);
+        label(d,13,y+31,titles[i],1,0xe1e8f0);
+        label(d,37,y+44,shortcuts[i],1,0x94a4b9);
     }
     for(int i=0;i<DESKTOP_APPS;i++)if(d->windows[d->z[i]].open)draw_window(d,d->z[i]);
     int bar=d->h-36;
@@ -250,9 +294,9 @@ const uint32_t *desktop_render(const struct desktop *d){
     rect(d,8,bar+5,86,26,d->menu?a:0x354252);
     label(d,15,bar+10,"START",2,0xf1f4f9);label(d,78,bar+15,"F6",1,0xe3e9f2);
     for(int i=0;i<DESKTOP_APPS;i++)if(d->windows[i].open){
-        int x=102+i*104;
-        rect(d,x,bar+5,98,26,i==d->active?0x354252:0x202833);
-        if(i==d->active)rect(d,x,bar+29,98,2,a);
+        int x=102+i*86;
+        rect(d,x,bar+5,82,26,i==d->active?0x354252:0x202833);
+        if(i==d->active)rect(d,x,bar+29,82,2,a);
         label(d,x+7,bar+15,titles[i],1,0xe3e9f2);
     }
     char time[6]="--:--";
@@ -262,12 +306,12 @@ const uint32_t *desktop_render(const struct desktop *d){
     }
     label(d,d->w-86,bar+6,"CLOCK",1,0x9facc0);label(d,d->w-86,bar+17,time,2,0xf1f4f9);
     if(d->menu){
-        int top=bar-184;
-        rect(d,8,top,224,184,0x38424e);rect(d,9,top+1,222,182,0x202833);
+        int top=bar-192;
+        rect(d,8,top,224,192,0x38424e);rect(d,9,top+1,222,190,0x202833);
         label(d,20,top+12,"NINJA-OS LAUNCHER",1,a);
         for(int i=0;i<DESKTOP_APPS;i++){
-            int y=top+30+i*36;
-            button(d,16,y,208,30,titles[i]);
+            int y=top+30+i*32;
+            button(d,16,y,208,28,titles[i]);
             number(d,208,y+10,(unsigned)i+1,1,0xaebacb);
         }
     }
@@ -278,14 +322,22 @@ enum desktop_event desktop_key(struct desktop *d,int key){
     if(key==DESKTOP_KEY_F6){d->menu=!d->menu;return DESKTOP_START;}
     if(d->menu){
         if(key==27){d->menu=0;return DESKTOP_START;}
-        if(key>='1'&&key<='4')return open_window(d,key-'1');
+        if(key>='1'&&key<='5')return open_window(d,key-'1');
         if(key!=DESKTOP_KEY_F4)return DESKTOP_NONE;
     }
     if(key==DESKTOP_KEY_F7)return open_window(d,3);
+    if(key==DESKTOP_KEY_F8)return open_window(d,4);
     if(key==27||key==DESKTOP_KEY_F4)return DESKTOP_QUIT;
     if(key==DESKTOP_KEY_F5&&d->active>=0){close_window(d,d->active);return DESKTOP_CLOSED;}
     if(key>=DESKTOP_KEY_F1&&key<=DESKTOP_KEY_F3)return open_window(d,key-DESKTOP_KEY_F1);
     if(key==9){int id=(d->active+1)%DESKTOP_APPS;return open_window(d,id);}
+    if(d->active==4&&d->storage){
+        if(key=='r'||key=='R')return DESKTOP_STORAGE_SCAN;
+        if(key=='u'||key=='U')return DESKTOP_STORAGE_USB;
+        if(key=='b'||key=='B'||key=='\b')return DESKTOP_STORAGE_BACK;
+        if(key=='\n')return DESKTOP_STORAGE_ENTRY;
+        if(key==DESKTOP_KEY_UP||key==DESKTOP_KEY_DOWN){storage_scroll(d,key==DESKTOP_KEY_UP?-1:1);return DESKTOP_REDRAW;}
+    }
     if(d->active>=0&&key>=DESKTOP_KEY_UP&&key<=DESKTOP_KEY_RIGHT){
         struct desktop_window *v=&d->windows[d->active];
         move_window(d,d->active,v->x+(key==DESKTOP_KEY_RIGHT?16:key==DESKTOP_KEY_LEFT?-16:0),
@@ -330,11 +382,11 @@ enum desktop_event desktop_mouse(struct desktop *d,int dx,int dy,unsigned button
         int bar=d->h-36;
         if(hit(d->mx,d->my,8,bar+5,86,26)){d->menu=!d->menu;return DESKTOP_START;}
         if(d->menu){
-            for(int i=0;i<DESKTOP_APPS;i++)if(hit(d->mx,d->my,16,bar-154+i*36,208,30))return open_window(d,i);
+            for(int i=0;i<DESKTOP_APPS;i++)if(hit(d->mx,d->my,16,bar-162+i*32,208,28))return open_window(d,i);
             d->menu=0;return DESKTOP_START;
         }
         if(d->my>=bar){
-            for(int i=0;i<DESKTOP_APPS;i++)if(d->windows[i].open&&hit(d->mx,d->my,102+i*104,bar+5,98,26))return open_window(d,i);
+            for(int i=0;i<DESKTOP_APPS;i++)if(d->windows[i].open&&hit(d->mx,d->my,102+i*86,bar+5,82,26))return open_window(d,i);
             return moved?DESKTOP_CURSOR:DESKTOP_NONE;
         }
         for(int i=DESKTOP_APPS-1;i>=0;i--){
@@ -352,6 +404,16 @@ enum desktop_event desktop_mouse(struct desktop *d,int dx,int dy,unsigned button
                     d->pointer_speed=k+1;return DESKTOP_SPEED;
                 }
             }
+            if(id==4&&d->storage){
+                if(hit(d->mx,d->my,v->x+18,v->y+64,70,23))return DESKTOP_STORAGE_BACK;
+                if(hit(d->mx,d->my,v->x+96,v->y+64,110,23))return DESKTOP_STORAGE_SCAN;
+                if(hit(d->mx,d->my,v->x+214,v->y+64,110,23))return DESKTOP_STORAGE_USB;
+                if(d->storage->mode!=ST_PREVIEW)
+                    for(unsigned k=0;k<storage_visible(d)&&d->storage->offset+k<d->storage->count;k++)
+                        if(hit(d->mx,d->my,v->x+18,v->y+98+(int)k*24,v->w-36,22)){
+                            d->storage->selected=d->storage->offset+k;return DESKTOP_STORAGE_ENTRY;
+                        }
+            }
             if(id==3){
                 if(d->app_view){
                     if(hit(d->mx,d->my,v->x+18,v->y+65,80,24)){d->app_view=0;return DESKTOP_REDRAW;}
@@ -366,7 +428,7 @@ enum desktop_event desktop_mouse(struct desktop *d,int dx,int dy,unsigned button
             return DESKTOP_REDRAW;
         }
         if(hit(d->mx,d->my,d->w-135,5,127,26))return DESKTOP_QUIT;
-        for(int i=0;i<DESKTOP_APPS;i++)if(hit(d->mx,d->my,8,54+i*76,70,65))return open_window(d,i);
+        for(int i=0;i<DESKTOP_APPS;i++)if(hit(d->mx,d->my,8,46+i*62,70,57))return open_window(d,i);
     }
     return moved?DESKTOP_CURSOR:DESKTOP_NONE;
 }

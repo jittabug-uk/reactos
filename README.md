@@ -1,3 +1,36 @@
+## v0.16 — Storage browser and experimental USB 2.0 storage
+
+Open Storage (F8 or the desktop launcher). The read-only browser enumerates
+supported AHCI SATA drives; select a drive, then an NTFS or FAT32 volume,
+then a folder/file. Use Up/Down and Enter or click a row. B goes back.
+A text preview displays at most 1024 bytes (only the first screenful is
+visible); no general file editing, copying, deletion or format action is
+exposed by the GUI. The existing explicitly confirmed shell format and
+file-creation paths remain separate.
+
+U in Storage explicitly scans EHCI controllers, obtains firmware ownership,
+resets the controller and enumerates a directly attached high-speed USB
+mass-storage device (SCSI transparent BOT, LUN 0, 512-byte sectors).
+Use a spare USB 2.0 stick and the laptop PS/2 keyboard; the scan can
+disconnect devices on the EHCI controller. The boot medium is no longer
+needed by the RAM-loaded kernel, but do not disconnect it during boot.
+No USB media writes. No hubs, companion controller, xHCI, UAS, USB HID or
+hotplug monitoring in this first transport. MBR/GPT primary volumes or
+unpartitioned FAT32/NTFS media are supported by the reader; FAT32 lists
+short 8.3 names, and NTFS uses the existing bounded reader. exFAT is not
+yet supported. The FAT32 reader refuses malformed geometry, bounded
+directory limits and bad cluster chains; it does not repair filesystems.
+USBSCAN and USBREAD0 are shell diagnostics. If a DMA schedule cannot be
+stopped, the permanently reserved DMA buffers are quarantined until reboot.
+
+The EHCI transport follows Intel's public EHCI 1.0 specification and
+USB-IF MSC Bulk-Only Transport. All SCSI commands are read/identify
+operations; no SCSI write command is implemented. QEMU BIOS desktop tests
+attach real NTFS SATA and FAT32 USB fixtures and compare file-preview
+checksums plus whole-disk checksums before and after. USB hardware on the
+Acer may use internal hubs or a different controller; test results in
+QEMU do not establish physical compatibility.
+
 ## v0.15 — taskbar, RTC clock and experimental App Manager
 
 This independent kernel retains the existing Ninja-OS desktop and adds an

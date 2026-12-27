@@ -15,10 +15,12 @@
 #include "logstore.h"
 #include "install.h"
 #include "desktop.h"
+#include "usb.h"
+#include "storage.h"
 #define MULTIBOOT2_MAGIC 0x36d76289U
 #define MAP_LIMIT 0x100000000ULL
 #define MAX_MBI 0x100000U
-#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.15"
+#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.16"
 
 struct __attribute__((packed)) idt_gate {
     uint16_t offset_low,selector;
@@ -816,7 +818,31 @@ static void app_list(void){
 /* Native graphical session; no storage callbacks. */
 
 static struct desktop workspace;
+static struct storage_view storage_view;
+static int storage_initialized;
+static void storage_event(enum desktop_event ev){
+    int result=0;
+    if(ev==DESKTOP_STORAGE_OPEN){
+        if(storage_initialized)return;
+        storage_initialized=1;result=storage_drives(&storage_view,0);
+    }else if(ev==DESKTOP_STORAGE_SCAN){storage_initialized=1;result=storage_drives(&storage_view,0);}
+    else if(ev==DESKTOP_STORAGE_USB){storage_initialized=1;result=storage_drives(&storage_view,1);}
+    else if(ev==DESKTOP_STORAGE_ENTRY)result=storage_open(&storage_view,storage_view.selected);
+    else if(ev==DESKTOP_STORAGE_BACK)result=storage_back(&storage_view);
+    else return;
+    logstr("DESKTOP STORAGE: ");logstr(storage_view.message);emit('\n');
+    if(result){logstr("DESKTOP STORAGE VIEW ");logdec(storage_view.mode);logstr(" ITEMS ");logdec(storage_view.count);emit('\n');}
+    if(ev==DESKTOP_STORAGE_USB){logstr("USB: ");logstr(usb_status());emit('\n');}
+    if(result&&storage_view.mode==ST_PREVIEW){
+        uint32_t h=2166136261u;
+        for(unsigned i=0;i<storage_view.preview_len;i++)h=(h^storage_view.preview[i])*16777619u;
+        logstr("[OK] STORAGE FILE PREVIEW BYTES ");logdec(storage_view.preview_len);
+        logstr(" FNV1A32 ");short_hex(h,8);emit('\n');
+    }
+}
+
 static void desktop_log(enum desktop_event ev){
+    storage_event(ev);
     switch(ev){
         case DESKTOP_SYSTEM:logstr("DESKTOP SYSTEM OPEN\n");break;
         case DESKTOP_NOTES:logstr("DESKTOP NOTES OPEN\n");break;
@@ -824,6 +850,7 @@ static void desktop_log(enum desktop_event ev){
         case DESKTOP_MOVED:logstr("DESKTOP WINDOW MOVED\n");break;
         case DESKTOP_CLOSED:logstr("DESKTOP WINDOW CLOSED\n");break;
         case DESKTOP_WALLPAPER:logstr("DESKTOP WALLPAPER CHANGED\n");break;
+        case DESKTOP_STORAGE_OPEN:logstr("DESKTOP STORAGE OPEN\n");break;
         case DESKTOP_START:logstr("DESKTOP START MENU TOGGLED\n");break;
         case DESKTOP_APPS_OPEN:logstr("DESKTOP APP MANAGER OPEN\n");break;
         case DESKTOP_APP_INSTALLED:logstr("[OK] DESKTOP DEMO APP INSTALLED IN RAM\n");break;
@@ -844,7 +871,8 @@ static void desktop_session(void){
        !desktop_init(&workspace,w,h,pmm_free_count()/256,pci_total(),vendor)){
         logstr("DESKTOP NEEDS A SUPPORTED RGB FRAMEBUFFER (640X400 OR LARGER)\n");return;
     }
-    workspace.apps=&catalog;
+    workspace.apps=&catalog;workspace.storage=&storage_view;
+    storage_init(&storage_view);storage_initialized=0;
     struct rtc_time now={0};
     int valid=rtc_read(&now);
     desktop_set_clock(&workspace,valid,&now);
@@ -917,7 +945,7 @@ static void command_execute(char *line){
         shell_volumes(disk);return;
     }
     if(next_word(&args)){logstr("UNEXPECTED COMMAND ARGUMENT\n");return;}
-    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS CANCEL ABOUT CLEAR HALT\n");
+    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS USBSCAN USBREAD0 CANCEL ABOUT CLEAR HALT\n");
     else if(equal(cmd,"mem"))shell_memory();
     else if(equal(cmd,"ticks")){logstr("PIT TICKS: ");logdec(timer_ticks());emit('\n');}
     else if(equal(cmd,"cpu"))log_cpu();
@@ -929,6 +957,16 @@ static void command_execute(char *line){
     else if(equal(cmd,"about"))logstr(BUILD_ID "\nDISK WRITES ONLY ON CONFIRMED FORMAT/CREATE/DEPLOY OR EXPLICIT SAVELOG\n");
     else if(equal(cmd,"desktop"))desktop_session();
     else if(equal(cmd,"apps"))app_list();
+    else if(equal(cmd,"usbscan")){
+        logstr("USB CONTROLLERS: ");logdec(usb_controller_count());emit('\n');
+        if(usb_scan()){logstr("[OK] USB STORAGE SECTORS: ");logdec(usb_sectors());emit('\n');}
+        logstr("USB: ");logstr(usb_status());emit('\n');
+    }
+    else if(equal(cmd,"usbread0")){
+        uint8_t data[512];
+        if(usb_read(0,data))sector_summary(data,"USB");
+        else{logstr("USB READ REFUSED: ");logstr(usb_status());emit('\n');}
+    }
     else if(equal(cmd,"clear"))console_clear();
     else if(equal(cmd,"halt")){logstr("HALTING SAFELY.\n");halt_forever();}
     else logstr("UNKNOWN COMMAND. TYPE HELP.\n");
@@ -1146,7 +1184,7 @@ __attribute__((noreturn)) void kernel_main(uint32_t magic,uint32_t info){
     if(timer_ticks()<3)panic("PIT INTERRUPT DID NOT ARRIVE");
     logstr("[OK] TIMER INTERRUPTS RECEIVED\n");
     if(splash_active)console_splash_progress(4,5,"INPUT AND TIMER READY");
-    ahci_set_framebuffer(framebuffer_base,framebuffer_size);
+    ahci_set_framebuffer(framebuffer_base,framebuffer_size);usb_set_framebuffer(framebuffer_base,framebuffer_size);
     pci_scan();
     logstr("[OK] PCI HARDWARE ENUMERATED: ");logdec(pci_total());emit('\n');
     if(splash_active){
@@ -1157,7 +1195,7 @@ __attribute__((noreturn)) void kernel_main(uint32_t magic,uint32_t info){
         for(unsigned i=0;i<100000000&&timer_ticks()-start<100;i++)__asm__ volatile("pause");
         finish_splash();
     }
-    logstr("NINJA-OS BOOT MILESTONE 15 REACHED\n");
+    logstr("NINJA-OS BOOT MILESTONE 16 REACHED\n");
     if(cmd&&contains_word(cmd+8,read32(cmd+4)-8,"desktop"))desktop_session();
     shell_loop();
 }

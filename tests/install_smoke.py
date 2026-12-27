@@ -3,7 +3,7 @@ import hashlib,json,pathlib,re,shutil,socket,struct,subprocess,sys,tempfile,time
 build=pathlib.Path(sys.argv[1]).resolve()
 out=pathlib.Path(sys.argv[2]).resolve();out.mkdir(parents=True,exist_ok=True)
 firmware=sys.argv[3];assert firmware in ("bios","uefi")
-template=build/"Ninja-OS-v0.15-virtual-disk.raw"
+template=build/"Ninja-OS-v0.16-virtual-disk.raw"
 log=out/"deploy.txt"
 FIRST=2048;END=206848
 def wait(proc,markers,offset=0,seconds=150):
@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory(prefix="ninja-deploy-") as td:
     before=digest(disk);preserved=digest(disk,END*512)
     cmd=["qemu-system-x86_64","-machine","pc,accel=tcg","-cpu","SandyBridge,+hypervisor",
          "-m","4096","-smp","1","-display","none","-monitor","none","-serial","none",
-         "-no-reboot","-no-shutdown","-boot","order=d","-cdrom",str(build/"Ninja-OS-v0.15.iso"),
+         "-no-reboot","-no-shutdown","-boot","order=d","-cdrom",str(build/"Ninja-OS-v0.16.iso"),
          "-debugcon",f"file:{log}","-global","isa-debugcon.iobase=0xe9",
          "-qmp",f"unix:{sock},server=on,wait=off","-device","ich9-ahci,id=sata",
          "-drive",f"file={disk},format=raw,if=none,id=osdisk,cache=writeback",
@@ -59,7 +59,7 @@ with tempfile.TemporaryDirectory(prefix="ninja-deploy-") as td:
     with (out/"deploy-qemu.txt").open("wb") as err:
         q=subprocess.Popen(cmd,stdout=err,stderr=subprocess.STDOUT)
         try:
-            wait(q,["NINJA-OS BOOT MILESTONE 15 REACHED","[OK] BOOT INSTALL RECIPE VALIDATED","NINJA-OS SHELL READY"])
+            wait(q,["NINJA-OS BOOT MILESTONE 16 REACHED","[OK] BOOT INSTALL RECIPE VALIDATED","NINJA-OS SHELL READY"])
             with socket.socket(socket.AF_UNIX) as s:
                 s.settimeout(10);s.connect(str(sock))
                 with s.makefile("rwb") as io:

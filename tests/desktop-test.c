@@ -106,6 +106,19 @@ int main(void){
     assert(point(&d,120,748,1)==DESKTOP_SYSTEM);point(&d,120,748,0);
     assert(desktop_key(&d,DESKTOP_KEY_F6)==DESKTOP_START&&d.menu);
     assert(desktop_key(&d,27)==DESKTOP_START&&!d.menu);
+    static struct storage_view storage;
+    d.storage=&storage;
+    storage.count=20;storage.mode=ST_FILES;
+    strcpy(storage.title,"FILES AND FOLDERS");strcpy(storage.message,"READ ONLY");
+    for(unsigned i=0;i<storage.count;i++)strcpy(storage.rows[i].name,"SAMPLE.TXT");
+    assert(desktop_key(&d,DESKTOP_KEY_F8)==DESKTOP_STORAGE_OPEN);
+    for(unsigned i=0;i<12;i++)assert(desktop_key(&d,DESKTOP_KEY_DOWN)==DESKTOP_REDRAW);
+    assert(storage.selected==12&&storage.offset>0);
+    assert(desktop_key(&d,'\n')==DESKTOP_STORAGE_ENTRY);
+    assert(desktop_key(&d,'u')==DESKTOP_STORAGE_USB);
+    assert(desktop_key(&d,'r')==DESKTOP_STORAGE_SCAN);
+    assert(desktop_key(&d,'b')==DESKTOP_STORAGE_BACK);
+    capture(&d,"build/desktop-storage.ppm");
     assert(desktop_key(&d,27)==DESKTOP_QUIT);
     /* Check exact clipping for narrow screen and 24-bit reverse channel order. */
     assert(desktop_init(&d,640,400,1000,2,"AuthenticAMD"));

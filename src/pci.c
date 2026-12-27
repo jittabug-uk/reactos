@@ -33,6 +33,7 @@ void pci_scan(void){
                 .vendor=vendor,.device_id=id>>16,.command=config(b,s,f,4)&0xffff,
                 .bus=b,.slot=s,.function=f,.class_code=c>>24,.subclass=c>>16,
                 .interface=c>>8,.header=header&0x7f,
+                .bar0=(header&0x7f)==0?config(b,s,f,0x10):0,
                 .bar5=(header&0x7f)==0?config(b,s,f,0x24):0
             };
         }
@@ -41,3 +42,32 @@ void pci_scan(void){
 unsigned pci_total(void){return total;}
 unsigned pci_count(void){return count;}
 const struct pci_device *pci_get(unsigned index){return index<count?&devices[index]:NULL;}
+
+static const struct pci_device *ehci(unsigned index){
+    const struct pci_device *d=pci_get(index);
+    return d&&d->class_code==12&&d->subclass==3&&d->interface==0x20&&!d->header?d:NULL;
+}
+uint32_t pci_usb_read(unsigned index,unsigned off){
+    const struct pci_device *d=ehci(index);
+    return d&&off<256?config(d->bus,d->slot,d->function,(uint8_t)off):UINT32_MAX;
+}
+static void select_config(const struct pci_device *d,unsigned off){
+    outl(0xcf8,0x80000000u|((uint32_t)d->bus<<16)|((uint32_t)d->slot<<11)|((uint32_t)d->function<<8)|(off&0xfc));
+}
+int pci_usb_write(unsigned index,unsigned off,uint32_t v){
+    const struct pci_device *d=ehci(index);
+    if(!d||off<0x40||off>0xfc||(off&3))return 0;
+    uint32_t old=inl(0xcf8);select_config(d,off);outl(0xcfc,v);outl(0xcf8,old);return 1;
+}
+int pci_usb_enable_master(unsigned index){
+    const struct pci_device *d=ehci(index);
+    if(!d)return 0;
+    uint32_t old=inl(0xcf8);select_config(d,4);
+    uint16_t cmd=(uint16_t)inl(0xcfc);
+    if(!(cmd&2)){outl(0xcf8,old);return 0;}
+    /* 16-bit command write, never replay PCI status W1C flags. */
+    cmd|=4;
+    __asm__ volatile("outw %0,%1"::"a"(cmd),"Nd"((uint16_t)0xcfc));
+    outl(0xcf8,old);
+    return (pci_usb_read(index,4)&6)==6;
+}
