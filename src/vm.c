@@ -89,7 +89,7 @@ void vm_mmio_unmap(void){
     for(unsigned n=0;n<mmio_count;n++)pmm_free(mmio_split[n].frame);
     mmio_count=0;
 }
-volatile uint8_t *vm_mmio_map(uint64_t base,uint32_t length){
+static volatile uint8_t *map_mmio(uint64_t base,uint32_t length,int writable){
     if(!length||length>8192||base<UINT64_C(0x80000000)||base>=PMM_LOW_LIMIT||
        length>PMM_LOW_LIMIT-base||mmio_count||!pat_uc_confirmed())return NULL;
     uint64_t start=base&~UINT64_C(4095),end=(base+length+4095)&~UINT64_C(4095);
@@ -105,7 +105,7 @@ volatile uint8_t *vm_mmio_map(uint64_t base,uint32_t length){
         uint64_t *t=(uint64_t *)(uintptr_t)frame;
         for(unsigned n=0;n<512;n++){
             uint64_t a=block+(uint64_t)n*4096;
-            t[n]=a|((a>=start&&a<end)?UINT64_C(0x19):UINT64_C(3));
+            t[n]=a|((a>=start&&a<end)?(UINT64_C(0x19)|(writable?2u:0u)):UINT64_C(3));
         }
         mmio_split[mmio_count].entry=entry;
         mmio_split[mmio_count].old=old;
@@ -118,3 +118,6 @@ volatile uint8_t *vm_mmio_map(uint64_t base,uint32_t length){
     flush_mapping();
     return (volatile uint8_t *)(uintptr_t)base;
 }
+
+volatile uint8_t *vm_mmio_map(uint64_t base,uint32_t length){return map_mmio(base,length,0);}
+volatile uint8_t *vm_mmio_map_rw(uint64_t base,uint32_t length){return map_mmio(base,length,1);}

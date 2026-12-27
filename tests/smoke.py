@@ -1,5 +1,6 @@
 """Run QEMU from the independent ISO and exercise its keyboard-driven shell."""
 import argparse,hashlib,json,pathlib,re,shutil,socket,subprocess,time
+from disk_fixture import mbr_image,gpt_image,fnv
 
 p=argparse.ArgumentParser()
 p.add_argument("iso");p.add_argument("firmware",choices=["bios","uefi"])
@@ -10,7 +11,7 @@ out=pathlib.Path(a.output).resolve();out.mkdir(parents=True,exist_ok=True)
 log=out/("NinjaOS-Crash.txt" if a.mode=="panic" else "NinjaOS-Boot.txt")
 log.unlink(missing_ok=True)
 # Keep the UNIX path short regardless of checkout directory.
-sock=pathlib.Path("/tmp")/f"ninja-v03-{__import__('os').getpid()}.sock"
+sock=pathlib.Path("/tmp")/f"ninja-v04-{__import__('os').getpid()}.sock"
 sock.unlink(missing_ok=True)
 cmd=["qemu-system-x86_64","-machine","pc,accel=tcg","-cpu",a.cpu+",+hypervisor",
      "-m",str(a.memory),"-smp","1","-display","none","-monitor","none",
@@ -20,19 +21,17 @@ cmd=["qemu-system-x86_64","-machine","pc,accel=tcg","-cpu",a.cpu+",+hypervisor",
 # A synthetic disk with a known first sector. QEMU writes, if any, are
 # redirected into a disposable snapshot; the original must remain unchanged.
 fixtures=[]
-sector=bytearray(bytes(range(256))*2);sector[510:]=b"\x55\xaa"
-expected=2166136261
-for byte in sector:expected=((expected^byte)*16777619)&0xffffffff
-def fixture(name):
+ide_data=mbr_image();sata_data=gpt_image()
+def fixture(name,data):
     path=out/name
-    path.write_bytes(sector+bytes(1024*1024-512))
+    path.write_bytes(data)
     fixtures.append((path,hashlib.sha256(path.read_bytes()).hexdigest()))
     return path
 if a.mode=="normal":
-    disk=fixture("ide-fixture.raw")
+    disk=fixture("ide-fixture.raw",ide_data)
     cmd+=["-drive",f"file={disk},format=raw,if=ide,index=0,snapshot=on"]
     if a.firmware=="bios":
-        sata=fixture("ahci-fixture.raw")
+        sata=fixture("ahci-fixture.raw",sata_data)
         cmd+=["-device","ich9-ahci,id=sata","-drive",
               f"file={sata},format=raw,if=none,id=satadisk,snapshot=on",
               "-device","ide-hd,drive=satadisk,bus=sata.0"]
@@ -43,7 +42,7 @@ if a.firmware=="uefi":
     if not fw:raise SystemExit("OVMF firmware files not found")
     vars=out/"OVMF_VARS.fd";shutil.copyfile(fw[1],vars)
     cmd+=["-drive",f"if=pflash,format=raw,readonly=on,file={fw[0]}","-drive",f"if=pflash,format=raw,file={vars}"]
-common=["NINJA-OS INDEPENDENT KERNEL V0.3","[OK] X86-64 LONG MODE","[OK] EXCEPTION HANDLERS INSTALLED","[OK] BOOT TAGS VALIDATED",
+common=["NINJA-OS INDEPENDENT KERNEL V0.4","[OK] X86-64 LONG MODE","[OK] EXCEPTION HANDLERS INSTALLED","[OK] BOOT TAGS VALIDATED",
         "[OK] EARLY REPORT BUFFER READY",
         "FIRMWARE: UEFI" if a.firmware=="uefi" else "FIRMWARE: LEGACY OR UNSPECIFIED"]
 if a.cpu=="SandyBridge": common+=["CPU VENDOR: GenuineIntel"]
@@ -83,7 +82,7 @@ with (out/"qemu.log").open("wb") as qlog:
                        "[OK] PS/2 KEYBOARD INITIALIZED","[OK] TIMER INTERRUPTS RECEIVED",
                        "[OK] PCI HARDWARE ENUMERATED:",
                        "[OK] HIGH MEMORY ABOVE 4 GiB SELF TEST" if a.memory>=4096 else "NO USABLE RAM ABOVE 4 GiB",
-                       "NINJA-OS BOOT MILESTONE 3 REACHED","NINJA-OS SHELL READY","NINJA> "],150)
+                       "NINJA-OS BOOT MILESTONE 4 REACHED","NINJA-OS SHELL READY","NINJA> "],150)
             with socket.socket(socket.AF_UNIX) as s:
                 s.settimeout(10);s.connect(str(sock))
                 with s.makefile("rwb") as io:
@@ -91,7 +90,7 @@ with (out/"qemu.log").open("wb") as qlog:
                     if "QMP" not in hello:raise RuntimeError("invalid QMP greeting")
                     qmp_call(io,"qmp_capabilities")
                     send_command(io,"help")
-                    wait_markers(q,["NINJA> help","COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 ABOUT CLEAR HALT"],10)
+                    wait_markers(q,["NINJA> help","COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS ABOUT CLEAR HALT"],10)
                     send_command(io,"mem")
                     wait_markers(q,["NINJA> mem\nFREE MAPPED 4K PAGES: ","FREE MAPPED RAM MiB: "],10)
                     send_command(io,"ticks")
@@ -108,11 +107,20 @@ with (out/"qemu.log").open("wb") as qlog:
                     wait_markers(q,["NINJA> pci","PCI DEVICES: "],15)
                     send_command(io,"disks")
                     required=["NINJA> disks","IDE CONTROLLER","READABLE ATA DISKS: 1","ATA DISK 0"]
-                    if a.firmware=="bios":required+=["AHCI CONTROLLER","AHCI DATA TRANSFERS NOT IMPLEMENTED","SATA LINK UP PORT 0"]
+                    if a.firmware=="bios":required+=["AHCI CONTROLLER","AHCI SATA DATA TRANSFERS: READ ONLY","SATA LINK UP PORT 0","READABLE AHCI DISKS: 1","AHCI DISK 0 PORT 0"]
                     wait_markers(q,required,30)
                     send_command(io,"read0")
-                    wait_markers(q,["NINJA> read0","[OK] ATA DISK 0 LBA 0 READ: 512 BYTES",
-                                    f"FNV1A32 {expected:08X}","MBR SIGNATURE: 55AA"],30)
+                    kind="AHCI" if a.firmware=="bios" else "ATA"
+                    expected=fnv(sata_data if a.firmware=="bios" else ide_data)
+                    wait_markers(q,["NINJA> read0",f"[OK] {kind} DISK 0 LBA 0 READ: 512 BYTES",
+                                    f"FNV1A32 {expected:08X}","MBR SIGNATURE: 55AA"],45)
+                    send_command(io,"parts")
+                    marker="[OK] GPT PRIMARY TABLE CRC VERIFIED" if a.firmware=="bios" else "[OK] MBR PRIMARY TABLE VALIDATED"
+                    wait_markers(q,["NINJA> parts",marker,"PART 1 START 64 SECTORS 128","PARTITION COUNT: 1"],60)
+                    if a.firmware=="bios":
+                        send_command(io,"ide0")
+                        wait_markers(q,["NINJA> ide0","[OK] ATA DISK 0 LBA 0 READ: 512 BYTES",
+                                        f"FNV1A32 {fnv(ide_data):08X}"],30)
                     send_command(io,"halt")
                     wait_markers(q,["NINJA> halt","NO DISK WRITES. HALTING SAFELY."],10)
             if "NINJA-OS CRASH REPORT" in content():raise RuntimeError("unexpected crash")

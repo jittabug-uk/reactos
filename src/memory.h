@@ -16,5 +16,6 @@ int pmm_was_usable(uint64_t address);
 int vm_test(void);
 int vm_extend_identity(uint64_t base,uint64_t len);
 volatile uint8_t *vm_mmio_map(uint64_t base,uint32_t length);
+volatile uint8_t *vm_mmio_map_rw(uint64_t base,uint32_t length);
 void vm_mmio_unmap(void);
 #endif

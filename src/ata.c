@@ -81,11 +81,12 @@ unsigned ata_probe(void){
     return count;
 }
 const struct ata_disk *ata_get(unsigned index){return index<count?&disks[index]:NULL;}
-int ata_read0(const struct ata_disk *d,uint8_t sector[512]){
-    if(!d||!d->sectors||!select_drive(d->io,d->control,d->drive,1))return 0;
+int ata_read(const struct ata_disk *d,uint64_t lba,uint8_t sector[512]){
+    if(!d||lba>=d->sectors||lba>=UINT64_C(0x10000000)||!select_drive(d->io,d->control,d->drive,1))return 0;
     uint16_t io=d->io,ctl=d->control;
-    outb(io+2,1);outb(io+3,0);outb(io+4,0);outb(io+5,0);
-    outb(io+7,0x20); /* READ SECTORS, LBA 0, one sector only. */
+    outb(io+6,(uint8_t)(0xe0|(d->drive<<4)|((lba>>24)&15)));delay400(ctl);
+    outb(io+2,1);outb(io+3,(uint8_t)lba);outb(io+4,(uint8_t)(lba>>8));outb(io+5,(uint8_t)(lba>>16));
+    outb(io+7,0x20); /* READ SECTORS, LBA28, one sector only. */
     delay400(ctl);
     if(!wait_status(ctl,1,1))return 0;
     for(unsigned i=0;i<256;i++){
@@ -93,3 +94,5 @@ int ata_read0(const struct ata_disk *d,uint8_t sector[512]){
     }
     delay400(ctl);return wait_status(ctl,0,1);
 }
+
+int ata_read0(const struct ata_disk *d,uint8_t sector[512]){return ata_read(d,0,sector);}

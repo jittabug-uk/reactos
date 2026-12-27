@@ -6,10 +6,12 @@
 #include "devices.h"
 #include "pci.h"
 #include "ata.h"
+#include "ahci.h"
+#include "partition.h"
 #define MULTIBOOT2_MAGIC 0x36d76289U
 #define MAP_LIMIT 0x100000000ULL
 #define MAX_MBI 0x100000U
-#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.3"
+#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.4"
 
 struct __attribute__((packed)) idt_gate {
     uint16_t offset_low,selector;
@@ -188,7 +190,17 @@ static void probe_ahci(const struct pci_device *p){
         logstr("  SATA LINK UP PORT ");logdec(port);logstr(" SIGNATURE ");short_hex(signatures[port],8);emit('\n');
     }
     if(!present)logstr("  NO ACTIVE SATA LINKS OBSERVED\n");
-    logstr("  AHCI DATA TRANSFERS NOT IMPLEMENTED\n");
+    logstr("  AHCI SATA DATA TRANSFERS: READ ONLY\n");
+}
+static void log_ahci_error(void){
+    const struct ahci_diag *d=ahci_diagnostic();
+    if(!d->reason)return;
+    logstr("AHCI: ");logstr(d->reason);emit('\n');
+    if(d->port!=UINT32_MAX){
+        logstr("PORT ");logdec(d->port);logstr(" TFD ");short_hex(d->tfd,8);
+        logstr(" IS ");short_hex(d->is,8);emit('\n');
+        logstr("CI ");short_hex(d->ci,8);logstr(" CMD ");short_hex(d->cmd,8);emit('\n');
+    }
 }
 static void shell_disks(void){
     unsigned controllers=0;
@@ -210,18 +222,66 @@ static void shell_disks(void){
         logstr(" SECTORS: ");logdec(d->sectors);emit('\n');
     }
     logstr("READABLE ATA DISKS: ");logdec(count);emit('\n');
+    unsigned sata=ahci_probe();
+    for(unsigned i=0;i<sata;i++){
+        const struct ahci_disk *d=ahci_get(i);
+        logstr("AHCI DISK ");logdec(i);logstr(" PORT ");logdec(d->port);emit(' ');
+        logstr(d->model);emit('\n');
+        logstr("  SECTORS: ");logdec(d->sectors);emit('\n');
+    }
+    logstr("READABLE AHCI DISKS: ");logdec(sata);emit('\n');
+    log_ahci_error();
     logstr("NO DISK WRITES\n");
 }
-static void shell_read0(void){
-    /* Only explicit shell request reads media, never during boot. */
-    if(!ata_probe()){logstr("NO SUPPORTED ATA DISK; AHCI READS NOT YET AVAILABLE\n");return;}
-    uint8_t sector[512];
-    if(!ata_read0(ata_get(0),sector)){logstr("ATA SECTOR READ FAILED\n");return;}
+static void sector_summary(const uint8_t sector[512],const char *name){
     uint32_t hash=2166136261u;
     for(unsigned n=0;n<512;n++)hash=(hash^sector[n])*16777619u;
-    logstr("[OK] ATA DISK 0 LBA 0 READ: 512 BYTES\n");
+    logstr("[OK] ");logstr(name);logstr(" DISK 0 LBA 0 READ: 512 BYTES\n");
     logstr("FNV1A32 ");short_hex(hash,8);emit('\n');
     logstr(sector[510]==0x55&&sector[511]==0xaa?"MBR SIGNATURE: 55AA\n":"MBR SIGNATURE NOT PRESENT\n");
+    logstr("NO DISK WRITES\n");
+}
+static void shell_read0(int only_ide){
+    uint8_t sector[512];
+    if(!only_ide&&ahci_probe()){
+        if(!ahci_read(ahci_get(0),0,sector)){log_ahci_error();return;}
+        sector_summary(sector,"AHCI");return;
+    }
+    if(!only_ide)log_ahci_error();
+    if(!ata_probe()){logstr("NO SUPPORTED READABLE DISK\n");return;}
+    if(!ata_read0(ata_get(0),sector)){logstr("ATA SECTOR READ FAILED\n");return;}
+    sector_summary(sector,"ATA");
+}
+static int read_sata(void *ctx,uint64_t lba,uint8_t data[512]){return ahci_read(ctx,lba,data);}
+static int read_ide(void *ctx,uint64_t lba,uint8_t data[512]){return ata_read(ctx,lba,data);}
+static struct partition_table partitions;
+static void shell_parts(void){
+    enum part_kind kind;
+    int sata=ahci_probe()!=0;
+    if(sata){
+        const struct ahci_disk *d=ahci_get(0);
+        logstr("PARTITIONS: AHCI DISK 0\n");
+        kind=partition_read(read_sata,(void *)d,d->sectors,&partitions);
+    }else if(ata_probe()){
+        const struct ata_disk *d=ata_get(0);
+        logstr("PARTITIONS: ATA DISK 0\n");
+        kind=partition_read(read_ide,(void *)d,d->sectors,&partitions);
+    }else {log_ahci_error();logstr("NO SUPPORTED READABLE DISK\n");return;}
+    if(kind==PART_GPT||kind==PART_MBR){
+        logstr(kind==PART_GPT?"[OK] GPT PRIMARY TABLE CRC VERIFIED\n":"[OK] MBR PRIMARY TABLE VALIDATED\n");
+        for(unsigned i=0;i<partitions.count;i++){
+            const struct partition *p=&partitions.entries[i];
+            logstr("PART ");logdec(p->index);logstr(" START ");logdec(p->first);
+            logstr(" SECTORS ");logdec(p->last-p->first+1);
+            if(kind==PART_MBR){logstr(" TYPE ");short_hex(p->mbr_type,2);}
+            emit('\n');
+        }
+        logstr("PARTITION COUNT: ");logdec(partitions.count);emit('\n');
+    }else{
+        logstr(kind==PART_NONE?"NO MBR SIGNATURE\n":kind==PART_IO?"PARTITION READ FAILED\n":
+               kind==PART_UNSUPPORTED?"GPT ENTRY FORMAT OR COUNT NOT SUPPORTED\n":"INVALID PARTITION TABLE\n");
+        if(kind==PART_IO&&sata)log_ahci_error();
+    }
     logstr("NO DISK WRITES\n");
 }
 static void command_execute(char *line){
@@ -230,13 +290,15 @@ static void command_execute(char *line){
     while(len&&line[len-1]==' ')line[--len]=0;
     for(unsigned i=0;i<len;i++)if(line[i]>='A'&&line[i]<='Z')line[i]+=32;
     if(!*line)return;
-    if(equal(line,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 ABOUT CLEAR HALT\n");
+    if(equal(line,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS ABOUT CLEAR HALT\n");
     else if(equal(line,"mem"))shell_memory();
     else if(equal(line,"ticks")){logstr("PIT TICKS: ");logdec(timer_ticks());emit('\n');}
     else if(equal(line,"cpu"))log_cpu();
     else if(equal(line,"pci"))shell_pci();
     else if(equal(line,"disks"))shell_disks();
-    else if(equal(line,"read0"))shell_read0();
+    else if(equal(line,"read0"))shell_read0(0);
+    else if(equal(line,"ide0"))shell_read0(1);
+    else if(equal(line,"parts"))shell_parts();
     else if(equal(line,"about"))logstr(BUILD_ID "\nINDEPENDENT AMD64 SHELL: NO DISK WRITES\n");
     else if(equal(line,"clear"))console_clear();
     else if(equal(line,"halt")){logstr("NO DISK WRITES. HALTING SAFELY.\n");halt_forever();}
@@ -394,8 +456,9 @@ __attribute__((noreturn)) void kernel_main(uint32_t magic,uint32_t info){
     for(unsigned n=0;n<50000000&&timer_ticks()<3;n++)__asm__ volatile("pause");
     if(timer_ticks()<3)panic("PIT INTERRUPT DID NOT ARRIVE");
     logstr("[OK] TIMER INTERRUPTS RECEIVED\n");
+    ahci_set_framebuffer(framebuffer_base,framebuffer_size);
     pci_scan();
     logstr("[OK] PCI HARDWARE ENUMERATED: ");logdec(pci_total());emit('\n');
-    logstr("NINJA-OS BOOT MILESTONE 3 REACHED\n");
+    logstr("NINJA-OS BOOT MILESTONE 4 REACHED\n");
     shell_loop();
 }
