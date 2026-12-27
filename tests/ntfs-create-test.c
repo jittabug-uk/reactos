@@ -1,0 +1,60 @@
+#define _FILE_OFFSET_BITS 64
+#define _POSIX_C_SOURCE 200809L
+#include "ntfs.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+struct source { FILE *f; uint64_t sectors; unsigned writes,flushes,fail_write,fail_flush; };
+static int rd(void *ctx,uint64_t lba,uint8_t data[512]){
+    struct source *s=ctx;
+    return lba<s->sectors&&!fseeko(s->f,(off_t)(lba*512),SEEK_SET)&&fread(data,1,512,s->f)==512;
+}
+static int wr(void *ctx,uint64_t lba,unsigned count,const uint8_t *data){
+    struct source *s=ctx;assert(count&&lba<s->sectors&&count<=s->sectors-lba);
+    if(++s->writes==s->fail_write)return 0;
+    return !fseeko(s->f,(off_t)(lba*512),SEEK_SET)&&fwrite(data,512,count,s->f)==count;
+}
+static int flush(void *ctx){
+    struct source *s=ctx;
+    return ++s->flushes!=s->fail_flush&&!fflush(s->f)&&!fsync(fileno(s->f));
+}
+int main(int argc,char **argv){
+    if(argc!=2&&argc!=4)return 2;
+    FILE *f=fopen(argv[1],"r+b");if(!f)return 2;
+    struct stat st;
+    if(fstat(fileno(f),&st)||!S_ISREG(st.st_mode)||st.st_size%512||st.st_size<512){fclose(f);return 2;}
+    struct source s={.f=f,.sectors=(uint64_t)st.st_size/512};
+    if(argc==4){s.fail_write=(unsigned)atoi(argv[2]);s.fail_flush=(unsigned)atoi(argv[3]);}
+    struct ntfs_fs fs;uint64_t id=0;unsigned count,n;uint64_t size;
+    uint8_t buf[NTFS_PREVIEW_LIMIT];const uint8_t data[]="ninja-os native resident file";
+    assert(ntfs_open(&fs,rd,&s,s.sectors));
+    assert(!ntfs_create_small(&fs,"NINJALOG.BIN",data,sizeof(data)-1,wr,flush,&id));
+    assert(!ntfs_create_small(&fs,"CON.TXT",data,sizeof(data)-1,wr,flush,&id));
+    assert(!s.writes&&!s.flushes);
+    if(!ntfs_create_small(&fs,"hello.txt",data,sizeof(data)-1,NULL,NULL,&id)){
+        fprintf(stderr,"preview refused: %s\n",fs.error);return 1;
+    }
+    assert(!s.writes&&!s.flushes);
+    uint64_t planned=id;
+    int result=ntfs_create_small(&fs,"hello.txt",data,sizeof(data)-1,wr,flush,&id);
+    if(s.fail_write||s.fail_flush){
+        assert(result==-1);
+        printf("PASS: injected failure stopped at writes=%u flushes=%u: %s\n",s.writes,s.flushes,fs.error);
+        fclose(f);return 0;
+    }
+    if(result!=1){fprintf(stderr,"create refused: %s\n",fs.error);return 1;}
+    assert(id==planned&&s.writes==7&&s.flushes==7);
+    assert(ntfs_open(&fs,rd,&s,s.sectors)&&ntfs_list(&fs,5,NULL,NULL,&count));
+    assert(ntfs_preview(&fs,id,buf,&n,&size)&&n==sizeof(data)-1&&size==n&&!memcmp(buf,data,n));
+    printf("PASS: native NTFS creation verified record %llu entries %u\n",(unsigned long long)id,count);
+    assert(!ntfs_create_small(&fs,"HELLO.TXT",data,sizeof(data)-1,wr,flush,&id));
+    assert(s.writes==7&&s.flushes==7);
+    assert(ntfs_create_small(&fs,"ZTEST.TXT",data,0,wr,flush,&id)==1);
+    assert(ntfs_open(&fs,rd,&s,s.sectors)&&ntfs_preview(&fs,id,buf,&n,&size)&&!n&&!size);
+    assert(s.writes==14&&s.flushes==14);
+    printf("PASS: second native file, empty resident data, record %llu\n",(unsigned long long)id);
+    fclose(f);return 0;
+}

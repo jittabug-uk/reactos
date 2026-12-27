@@ -16,7 +16,7 @@
 #define MULTIBOOT2_MAGIC 0x36d76289U
 #define MAP_LIMIT 0x100000000ULL
 #define MAX_MBI 0x100000U
-#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.8"
+#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.9"
 
 struct __attribute__((packed)) idt_gate {
     uint16_t offset_low,selector;
@@ -585,12 +585,103 @@ static void format_confirm(char *args){
     logstr(pending.ntfs?"[OK] NTFS QUICK FORMAT VERIFIED\n":"[OK] FAT32 QUICK FORMAT VERIFIED\n");
     logstr(pending.ntfs?"PARTITION TYPE 07; NO OS BOOTLOADER INSTALLED\n":"PARTITION TYPE 0C; NO BOOTLOADER INSTALLED\n");
 }
+/* User confirms one preview; no overwrite or automatic write. */
+static struct {
+    int active;
+    unsigned disk,part,length;
+    uint32_t token;
+    uint64_t deadline,first,sectors,id;
+    struct ahci_disk identity;
+    char name[13];
+    uint8_t text[256],mbr[512],vbr[512];
+} pending_create;
+static int create_write(void *opaque,uint64_t lba,unsigned count,const uint8_t *data){
+    struct ntfs_context *c=opaque;
+    return count&&lba<c->sectors&&count<=c->sectors-lba&&
+        ahci_write_many(c->disk,c->first+lba,count,data);
+}
+static int create_flush(void *opaque){return ahci_flush(((struct ntfs_context *)opaque)->disk);}
+static void create_preview(char *args){
+    unsigned disk,part,n=0,len=0;
+    pending_create.active=0;
+    if(!number(next_word(&args),&disk)||!number(next_word(&args),&part)||!part||part>4){
+        logstr("USAGE: MKFILE DISK PART NAME.TXT [TEXT]\n");return;
+    }
+    char *name=next_word(&args);
+    if(!name){logstr("USAGE: MKFILE DISK PART NAME.TXT [TEXT]\n");return;}
+    while(name[n]&&n<12)n++;
+    while(*args==' ')args++;
+    while(args[len]&&len<256)len++;
+    if(name[n]||args[len]){logstr("NAME OR TEXT TOO LONG - NO WRITES\n");return;}
+    if(!ntfs_select(disk,part))return;
+    const struct ahci_disk *d=ntfs_ctx.disk;
+    if(!d->lba48||!d->flush_ext||
+       partition_read(read_sata,(void *)d,d->sectors,&partitions)!=PART_MBR||
+       !ahci_read(d,0,pending_create.mbr)||pending_create.mbr[446+(part-1)*16]!=0||
+       pending_create.mbr[450+(part-1)*16]!=7||ntfs_ctx.first<2048||
+       !ahci_read(d,ntfs_ctx.first,pending_create.vbr)){
+        logstr("CREATE REQUIRES NON-ACTIVE PRIMARY MBR NTFS DATA PARTITION AND LBA48 FLUSH\n");return;
+    }
+    uint64_t id;
+    if(!ntfs_create_small(&ntfs,name,(const uint8_t *)args,len,NULL,NULL,&id)){
+        logstr("CREATE REFUSED - NO WRITES: ");logstr(ntfs.error);emit('\n');return;
+    }
+    uint32_t token=2166136261u;
+    for(unsigned i=0;i<512;i++)token=(token^pending_create.vbr[i])*16777619u;
+    for(unsigned i=0;i<20;i++)token=(token^d->serial[i])*16777619u;
+    for(unsigned i=0;i<n;i++)token=(token^(uint8_t)name[i])*16777619u;
+    for(unsigned i=0;i<len;i++)token=(token^(uint8_t)args[i])*16777619u;
+    token^=(uint32_t)timer_ticks()^(disk<<20)^part;
+    pending_create.disk=disk;pending_create.part=part;pending_create.length=len;
+    pending_create.first=ntfs_ctx.first;pending_create.sectors=ntfs_ctx.sectors;
+    pending_create.id=id;pending_create.identity=*d;pending_create.token=token;
+    pending_create.deadline=timer_ticks()+12000;
+    for(unsigned i=0;i<=n;i++)pending_create.name[i]=name[i];
+    for(unsigned i=0;i<len;i++)pending_create.text[i]=(uint8_t)args[i];
+    pending_create.active=1;
+    logstr("CREATE PREVIEW ONLY - NO WRITES\nDISK ");logdec(disk);emit(' ');logstr(d->model);
+    logstr(" PART ");logdec(part);emit('\n');
+    logstr("NEW FILE ");logstr(name);logstr(" BYTES ");logdec(len);logstr(" MFT ");logdec(id);emit('\n');
+    logstr("EXPERIMENTAL NTFS METADATA WRITE; USE ONLY A BACKED-UP TEST VOLUME.\nNO EXISTING FILE WILL BE OVERWRITTEN.\n");
+    logstr("TYPE WITHIN 120 SECONDS: CREATE ");short_hex(token,8);emit('\n');
+    logstr("OR TYPE CANCEL.\n");
+}
+static void create_confirm(char *args){
+    uint32_t token;
+    int active=pending_create.active;pending_create.active=0;
+    if(!active||timer_ticks()>pending_create.deadline||!hex_token(next_word(&args),&token)||
+       next_word(&args)||token!=pending_create.token){
+        logstr("CREATE DENIED - NO WRITES; RUN MKFILE AGAIN\n");return;
+    }
+    uint8_t mbr[512],vbr[512];uint64_t id=0;
+    if(!ntfs_select(pending_create.disk,pending_create.part)||
+       !same_disk(ntfs_ctx.disk,&pending_create.identity)||ntfs_ctx.first!=pending_create.first||
+       ntfs_ctx.sectors!=pending_create.sectors||!ahci_read(ntfs_ctx.disk,0,mbr)||
+       !bytes_equal(mbr,pending_create.mbr,512)||!ahci_read(ntfs_ctx.disk,ntfs_ctx.first,vbr)||
+       !bytes_equal(vbr,pending_create.vbr,512)){
+        logstr("CREATE DENIED - DISK OR PARTITION CHANGED; NO WRITES\n");return;
+    }
+    if(!ntfs_create_small(&ntfs,pending_create.name,pending_create.text,pending_create.length,NULL,NULL,&id)||
+       id!=pending_create.id){logstr("CREATE DENIED - METADATA CHANGED; NO WRITES\n");return;}
+    logstr("CREATING CONFIRMED FILE. DO NOT POWER OFF.\n");
+    int result=ntfs_create_small(&ntfs,pending_create.name,pending_create.text,pending_create.length,create_write,create_flush,&id);
+    if(result!=1){
+        logstr(result<0?"CREATE INCOMPLETE - STOP USING VOLUME; NTFS CHECK REQUIRED: ":"CREATE REFUSED - NO WRITES: ");
+        logstr(ntfs.error);emit('\n');return;
+    }
+    logstr("[OK] NTFS FILE CREATED AND VERIFIED\nMFT RECORD: ");logdec(id);emit('\n');
+}
 static void command_execute(char *line){
-    for(unsigned i=0;line[i];i++)if(line[i]>='A'&&line[i]<='Z')line[i]+=32;
     char *args=line,*cmd=next_word(&args);
     if(!cmd)return;
-    if(equal(cmd,"erase")){format_confirm(args);return;}
+    for(unsigned i=0;cmd[i];i++)if(cmd[i]>='A'&&cmd[i]<='Z')cmd[i]+=32;
+    /* Preserve MKFILE payload case; other commands remain case-insensitive. */
+    if(!equal(cmd,"mkfile"))for(unsigned i=0;args[i];i++)if(args[i]>='A'&&args[i]<='Z')args[i]+=32;
+    if(equal(cmd,"erase")){pending_create.active=0;format_confirm(args);return;}
     pending.active=0; /* any other command cancels the prior preview */
+    if(equal(cmd,"create")){create_confirm(args);return;}
+    pending_create.active=0;
+    if(equal(cmd,"mkfile")){create_preview(args);return;}
     if(equal(cmd,"format")){format_preview(args);return;}
     if(equal(cmd,"cancel")){logstr("FORMAT CANCELLED - NO WRITES\n");return;}
     if(equal(cmd,"loginfo")||equal(cmd,"savelog")||equal(cmd,"showlog")){shell_report_file(cmd,args);return;}
@@ -601,7 +692,7 @@ static void command_execute(char *line){
         shell_volumes(disk);return;
     }
     if(next_word(&args)){logstr("UNEXPECTED COMMAND ARGUMENT\n");return;}
-    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG FORMAT CANCEL ABOUT CLEAR HALT\n");
+    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE CREATE FORMAT CANCEL ABOUT CLEAR HALT\n");
     else if(equal(cmd,"mem"))shell_memory();
     else if(equal(cmd,"ticks")){logstr("PIT TICKS: ");logdec(timer_ticks());emit('\n');}
     else if(equal(cmd,"cpu"))log_cpu();
@@ -610,20 +701,20 @@ static void command_execute(char *line){
     else if(equal(cmd,"read0"))shell_read0(0);
     else if(equal(cmd,"ide0"))shell_read0(1);
     else if(equal(cmd,"parts"))shell_parts();
-    else if(equal(cmd,"about"))logstr(BUILD_ID "\nDISK WRITES ONLY ON CONFIRMED FORMAT OR EXPLICIT SAVELOG\n");
+    else if(equal(cmd,"about"))logstr(BUILD_ID "\nDISK WRITES ONLY ON CONFIRMED FORMAT/CREATE OR EXPLICIT SAVELOG\n");
     else if(equal(cmd,"clear"))console_clear();
     else if(equal(cmd,"halt")){logstr("HALTING SAFELY.\n");halt_forever();}
     else logstr("UNKNOWN COMMAND. TYPE HELP.\n");
 }
 static __attribute__((noreturn)) void shell_loop(void){
-    char line[64];unsigned n=0;
+    char line[320];unsigned n=0;int overflow=0;
     logstr("NINJA-OS SHELL READY\nTYPE HELP FOR COMMANDS.\nNINJA> ");
     for(;;){
         int c=keyboard_read();
         if(c<0){__asm__ volatile("hlt");continue;}
-        if(c=='\n'){echo('\n');line[n]=0;command_execute(line);n=0;logstr("NINJA> ");}
+        if(c=='\n'){echo('\n');line[n]=0;if(overflow){pending.active=0;pending_create.active=0;logstr("COMMAND TOO LONG - NO WRITES\n");}else command_execute(line);n=0;overflow=0;logstr("NINJA> ");}
         else if(c=='\b'){if(n){n--;echo('\b');}}
-        else if(c>=32&&c<127&&n<sizeof(line)-1){line[n++]=(char)c;echo((char)c);}
+        else if(c>=32&&c<127){if(n<sizeof(line)-1){line[n++]=(char)c;echo((char)c);}else overflow=1;}
     }
 }
 extern uint8_t __kernel_start[],__kernel_end[];
@@ -791,6 +882,6 @@ __attribute__((noreturn)) void kernel_main(uint32_t magic,uint32_t info){
     ahci_set_framebuffer(framebuffer_base,framebuffer_size);
     pci_scan();
     logstr("[OK] PCI HARDWARE ENUMERATED: ");logdec(pci_total());emit('\n');
-    logstr("NINJA-OS BOOT MILESTONE 8 REACHED\n");
+    logstr("NINJA-OS BOOT MILESTONE 9 REACHED\n");
     shell_loop();
 }

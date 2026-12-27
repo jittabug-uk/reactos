@@ -31,4 +31,10 @@ int ntfs_preview(struct ntfs_fs *fs,uint64_t record,uint8_t out[NTFS_PREVIEW_LIM
 /* Locate the one reserved root report file. The output is partition-relative
  * sector address for a checked 64 KiB ordinary, contiguous file. */
 int ntfs_report_location(struct ntfs_fs *fs,uint64_t *first_sector,uint64_t *record_id);
+/* A NULL writer+flusher previews only. Return 1 on success, 0 on refusal
+ * before writes, -1 if a metadata write may have been incomplete. */
+typedef int (*ntfs_writer)(void *,uint64_t,unsigned,const uint8_t *);
+typedef int (*ntfs_flusher)(void *);
+int ntfs_create_small(struct ntfs_fs *,const char *,const uint8_t *,unsigned,
+                      ntfs_writer,ntfs_flusher,uint64_t *);
 #endif

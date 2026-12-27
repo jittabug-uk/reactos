@@ -30,6 +30,8 @@ $(BUILD)/ntfs-image-test: tests/ntfs-image-test.c src/ntfs.c src/ntfs.h src/volu
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/ntfs-image-test.c src/ntfs.c src/volume.c -o $@
 $(BUILD)/NINJALOG.BIN: tests/log_seed.py | $(BUILD)
 	python3 tests/log_seed.py $@
+$(BUILD)/ntfs-create-test: tests/ntfs-create-test.c src/ntfs.c src/ntfs.h src/volume.c src/volume.h | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/ntfs-create-test.c src/ntfs.c src/volume.c -o $@
 $(BUILD)/logstore-test: tests/logstore-test.c src/logstore.c src/logstore.h | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/logstore-test.c src/logstore.c -o $@
 test: $(BUILD)/logstore-test $(BUILD)/NINJALOG.BIN $(BUILD)/ntfs-test $(BUILD)/kernel.elf $(BUILD)/report-test $(BUILD)/memory-test $(BUILD)/partition-test $(BUILD)/fat32-test $(BUILD)/recipe-test
@@ -47,8 +49,8 @@ $(BUILD)/ntfs-recipes.stamp: tests/ntfs_recipe.py tests/log_seed.py $(BUILD)/ntf
 	python3 tests/ntfs_recipe.py $(BUILD)
 	touch $@
 iso: $(BUILD)/NINJALOG.BIN $(BUILD)/kernel.elf $(BUILD)/ntfs-recipes.stamp
-	python3 tests/make-iso.py $(BUILD)/kernel.elf $(BUILD)/Ninja-OS-v0.8.iso normal $(BUILD)/ntfs-small.ntr $(BUILD)/ntfs-acer.ntr
+	python3 tests/make-iso.py $(BUILD)/kernel.elf $(BUILD)/Ninja-OS-v0.9.iso normal $(BUILD)/ntfs-small.ntr $(BUILD)/ntfs-acer.ntr
 panic-iso: $(BUILD)/kernel.elf
-	python3 tests/make-iso.py $(BUILD)/kernel.elf $(BUILD)/Ninja-OS-v0.8-panic-test.iso panic-test
+	python3 tests/make-iso.py $(BUILD)/kernel.elf $(BUILD)/Ninja-OS-v0.9-panic-test.iso panic-test
 clean:
 	rm -rf $(BUILD)

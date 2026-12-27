@@ -297,3 +297,332 @@ int ntfs_report_location(struct ntfs_fs *f,uint64_t *first_sector,uint64_t *reco
     }
     *first_sector=first*8;*record_id=search.id;return 1;
 }
+
+/* Small resident-file creation on the initial, clean Ninja-OS NTFS profile.
+ * No cluster allocation, splits, stream growth or journal implementation.
+ * All addresses are computed and checked before the first write. */
+#define CREATE_MAX 256u
+#define CREATE_RECORD 1024u
+enum { CVOLUME, CMIRROR, CFILE, CBITMAP, CINDEX, CCOUNT };
+struct create_extent {
+    uint64_t sector;
+    unsigned count;
+    uint8_t before[CLUSTER],after[CLUSTER];
+};
+static struct {
+    struct create_extent ext[CCOUNT];
+    uint8_t dirty[CREATE_RECORD],scratch[CLUSTER],r[NTFS_RECORD_LIMIT],
+            filename[90],stdinfo[48],security[256],preview[NTFS_PREVIEW_LIMIT];
+    struct ntfs_stream s,t;
+} create;
+static void put16(uint8_t *p,unsigned v){p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8);}
+static void put32(uint8_t *p,uint32_t v){put16(p,v);put16(p+2,v>>16);}
+static void put64(uint8_t *p,uint64_t v){put32(p,(uint32_t)v);put32(p+4,(uint32_t)(v>>32));}
+static void clear(uint8_t *p,unsigned n){for(unsigned i=0;i<n;i++)p[i]=0;}
+static int bytes_same(const uint8_t *p,const uint8_t *q,unsigned n){for(unsigned i=0;i<n;i++)if(p[i]!=q[i])return 0;return 1;}
+static unsigned align8(unsigned n){return (n+7)&~7u;}
+static unsigned upper(unsigned c){return c>='a'&&c<='z'?c-32:c;}
+/* Only simple 8.3 names, with no special/reserved DOS device names. */
+static unsigned create_name(const char *name,char out[13]){
+    unsigned n=0,base=0,ext=0,dot=0;
+    if(!name)return 0;
+    for(;name[n];n++){
+        unsigned c=upper((uint8_t)name[n]);
+        if(n>=12)return 0;
+        if(c=='.'){if(dot||!base)return 0;dot=1;}
+        else if((c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_'){
+            if(dot){if(++ext>3)return 0;}else if(++base>8)return 0;
+        }else return 0;
+        out[n]=(char)c;
+    }
+    if(!base||(dot&&!ext))return 0;
+    out[n]=0;
+    if(base==3&&((out[0]=='C'&&out[1]=='O'&&out[2]=='N')||
+       (out[0]=='P'&&out[1]=='R'&&out[2]=='N')||
+       (out[0]=='A'&&out[1]=='U'&&out[2]=='X')||
+       (out[0]=='N'&&out[1]=='U'&&out[2]=='L')))return 0;
+    if(base==4&&out[3]>='0'&&out[3]<='9'&&
+       ((out[0]=='C'&&out[1]=='O'&&out[2]=='M')||(out[0]=='L'&&out[1]=='P'&&out[2]=='T')))return 0;
+    return n;
+}
+static int name_cmp(const char *a,const char *b){
+    while(*a&&*b&&upper((uint8_t)*a)==upper((uint8_t)*b)){a++;b++;}
+    return (int)upper((uint8_t)*a)-(int)upper((uint8_t)*b);
+}
+static int ascii_key(const uint8_t *key,unsigned n,char out[256]){
+    if(n<66||!key[64]||66u+2u*key[64]!=n)return 0;
+    for(unsigned i=0;i<key[64];i++){
+        unsigned c=u16(key+66+2*i);
+        if(c<32||c>126)return 0;
+        out[i]=(char)c;
+    }
+    out[key[64]]=0;return 1;
+}
+/* Contiguous sectors in one initialized physical run. */
+static int map_sectors(struct ntfs_fs *f,const struct ntfs_stream *s,uint64_t byte,unsigned count,uint64_t *lba){
+    if(s->resident||byte%512||!count||byte>s->initialized||
+       (uint64_t)count*512>s->initialized-byte)return bad(f,"UNSUPPORTED METADATA MAPPING");
+    uint64_t v=byte/CLUSTER,skip=(byte%CLUSTER)/512;
+    for(unsigned i=0;i<s->count;i++){
+        const struct ntfs_run *r=&s->run[i];
+        if(v<r->vcn||v-r->vcn>=r->count)continue;
+        uint64_t delta=v-r->vcn;
+        if((uint64_t)count>(r->count-delta)*8-skip)return bad(f,"FRAGMENTED METADATA RANGE");
+        *lba=(r->lcn+delta)*8+skip;
+        return *lba<f->sectors&&count<=f->sectors-*lba?1:bad(f,"METADATA SECTOR BOUNDS");
+    }
+    return bad(f,"METADATA RUN MISSING");
+}
+static int get_extent(struct ntfs_fs *f,unsigned which,uint64_t sector0,unsigned count){
+    struct create_extent *e=&create.ext[which];
+    if(!count||count>8||!sector0||sector0>=f->sectors||count>f->sectors-sector0)
+        return bad(f,"WRITE EXTENT OUT OF BOUNDS");
+    e->sector=sector0;e->count=count;
+    for(unsigned i=0;i<count;i++)if(!sector(f,sector0+i,e->before+i*512))return 0;
+    copy(e->after,e->before,count*512);return 1;
+}
+static int protect_record(uint8_t *p,unsigned n){
+    unsigned at=u16(p+4),num=u16(p+6);
+    if(at<40||at&1||num!=n/512+1||at+num*2>510)return 0;
+    unsigned seq=(unsigned)u16(p+at)+1;
+    if(seq>=65535||!seq)seq=1;
+    put16(p+at,seq);
+    for(unsigned i=1;i<num;i++){copy(p+at+i*2,p+i*512-2,2);put16(p+i*512-2,seq);}
+    return 1;
+}
+static unsigned res_attr(uint8_t *a,unsigned type,unsigned id,const uint8_t *value,unsigned n,int indexed){
+    unsigned len=align8(24+n);clear(a,len);
+    put32(a,type);put32(a+4,len);put16(a+14,id);put32(a+16,n);put16(a+20,24);
+    a[22]=(uint8_t)indexed;copy(a+24,value,n);return len;
+}
+static int build_file(struct ntfs_fs *f,uint32_t id,unsigned sequence,unsigned nl,uint64_t parent,
+                      const uint8_t *data,unsigned len,unsigned sec_len){
+    uint8_t *r=create.ext[CFILE].after,*name=create.filename;
+    clear(r,CREATE_RECORD);copy(r,(const uint8_t *)"FILE",4);
+    put16(r+4,48);put16(r+6,3);put16(r+16,sequence);put16(r+18,1);
+    put16(r+20,56);put16(r+22,1);put32(r+28,CREATE_RECORD);put16(r+40,4);put32(r+44,id);
+    put64(name,parent);copy(name+8,create.stdinfo,32);
+    put64(name+40,align8(len));put64(name+48,len);put32(name+56,0x20);name[64]=(uint8_t)nl;name[65]=3;
+    unsigned at=56;
+    unsigned need=at+align8(24+48)+align8(24+66+2*nl)+align8(24+sec_len)+align8(24+len)+8;
+    if(need>CREATE_RECORD)return bad(f,"RESIDENT FILE DOES NOT FIT RECORD");
+    at+=res_attr(r+at,0x10,0,create.stdinfo,48,0);
+    at+=res_attr(r+at,0x30,1,name,66+2*nl,1);
+    at+=res_attr(r+at,0x50,2,create.security,sec_len,0);
+    at+=res_attr(r+at,DATA_ATTR,3,data,len,0);
+    put32(r+at,UINT32_MAX);put32(r+24,at+8);
+    return protect_record(r,CREATE_RECORD)?1:bad(f,"NEW RECORD FIXUP ERROR");
+}
+static int write_verified(struct ntfs_fs *f,ntfs_writer write,ntfs_flusher flush,unsigned which,const uint8_t *data){
+    struct create_extent *e=&create.ext[which];
+    if(!write(f->ctx,e->sector,e->count,data)||!flush(f->ctx))return bad(f,"METADATA WRITE OR FLUSH FAILED");
+    for(unsigned j=0;j<e->count;j++)
+        if(!sector(f,e->sector+j,create.scratch)||!bytes_same(create.scratch,data+j*512,512))
+            return bad(f,"METADATA READBACK FAILED");
+    return 1;
+}
+struct create_lookup {const char *name;uint64_t id;unsigned found;};
+static void created_entry(void *opaque,uint64_t id,int dir,const char *name){
+    struct create_lookup *s=opaque;
+    if(!dir&&!name_cmp(s->name,name)){s->id=id;s->found++;}
+}
+static int confirm_created(struct ntfs_fs *f,const char *name,uint64_t id,const uint8_t *data,unsigned len){
+    struct create_lookup found={name,0,0};unsigned count,n;uint64_t size;
+    return ntfs_list(f,5,created_entry,&found,&count)&&found.found==1&&found.id==id&&
+           ntfs_preview(f,id,create.preview,&n,&size)&&n==len&&size==len&&bytes_same(create.preview,data,len);
+}
+int ntfs_create_small(struct ntfs_fs *f,const char *input,const uint8_t *data,unsigned len,
+                      ntfs_writer write,ntfs_flusher flush,uint64_t *created){
+    char name[13],prev[256],current[256];unsigned nl=create_name(input,name);
+    uint8_t *r=create.r;
+    struct ntfs_stream *s=&create.s,*t=&create.t;
+    uint64_t id=0,lba,log_id,log_sector,parent,mirror_lcn;
+    unsigned seq=0,sec_len=0,insert=0;
+    if(created)*created=0;
+    if(!created||!nl||len>CREATE_MAX||(!data&&len)||(!write!=!flush))
+        return bad(f,"INVALID 8.3 NAME, DATA SIZE OR WRITE CALLBACKS");
+    for(unsigned i=0;i<len;i++)if(data[i]<32||data[i]>126)return bad(f,"ONLY PRINTABLE ASCII DATA SUPPORTED");
+    if(f->record_bytes!=CREATE_RECORD||!ntfs_report_location(f,&log_sector,&log_id))
+        return bad(f,"PREPARED NINJA-OS NTFS WITH RESERVED LOG FILE REQUIRED");
+    /* Require clean, freshly initialized log rather than replaying NTFS transactions. */
+    if(!record(f,2,r)||!get_stream(f,r,DATA_ATTR,0,s)||s->size<8192||
+       !stream_read(f,s,0,CLUSTER,create.scratch))return bad(f,"UNSUPPORTED LOGFILE");
+    for(unsigned i=0;i<CLUSTER;i++)if(create.scratch[i]!=255)return bad(f,"NTFS JOURNAL NOT EMPTY");
+    if(!stream_read(f,s,CLUSTER,CLUSTER,create.scratch))return 0;
+    for(unsigned i=0;i<CLUSTER;i++)if(create.scratch[i]!=255)return bad(f,"NTFS JOURNAL NOT EMPTY");
+    if(!record(f,3,r)||!get_stream(f,r,0x60,0,s)||!s->resident||s->size!=16)
+        return bad(f,"NINJA-OS VOLUME LABEL REQUIRED");
+    for(unsigned i=0;i<8;i++)if(u16(s->resident+2*i)!=(uint8_t)"NINJA-OS"[i])return bad(f,"NINJA-OS VOLUME LABEL REQUIRED");
+    if(!get_stream(f,r,0x70,0,s)||!s->resident||s->size!=12||s->resident[8]!=3||
+       s->resident[9]!=1||u16(s->resident+10))return bad(f,"NTFS VOLUME FLAGS UNSUPPORTED");
+    unsigned flag_off=(unsigned)(s->resident-r)+10;
+    if(!map_sectors(f,&f->mft,3*CREATE_RECORD,2,&lba)||!get_extent(f,CVOLUME,lba,2))return 0;
+    if(!sector(f,0,create.scratch))return 0;
+    mirror_lcn=u64(create.scratch+56);
+    if(!record(f,1,r)||!get_stream(f,r,DATA_ATTR,0,s)||s->resident||s->size<4096||
+       !map_sectors(f,s,3*CREATE_RECORD,2,&lba)||lba!=mirror_lcn*8+6||
+       !get_extent(f,CMIRROR,lba,2)||
+       !bytes_same(create.ext[CVOLUME].before,create.ext[CMIRROR].before,CREATE_RECORD))
+        return bad(f,"MFT MIRROR DOES NOT MATCH");
+    copy(create.dirty,create.ext[CVOLUME].before,CREATE_RECORD);
+    if(!record_valid(f,create.dirty))return 0;
+    put16(create.dirty+flag_off,1);
+    copy(create.ext[CVOLUME].after,create.dirty,CREATE_RECORD);
+    put16(create.ext[CVOLUME].after+flag_off,0);
+    if(!protect_record(create.dirty,CREATE_RECORD))return bad(f,"DIRTY FLAG FIXUP FAILED");
+    /* Use a fresh update sequence for the final clean image. */
+    put16(create.ext[CVOLUME].after+u16(create.ext[CVOLUME].after+4),
+          u16(create.dirty+u16(create.dirty+4)));
+    if(!protect_record(create.ext[CVOLUME].after,CREATE_RECORD))return bad(f,"CLEAN FLAG FIXUP FAILED");
+    copy(create.ext[CMIRROR].after,create.ext[CVOLUME].after,CREATE_RECORD);
+    /* The collation subset is checked against the volume's actual UpCase table. */
+    if(!record(f,10,r)||!get_stream(f,r,DATA_ATTR,0,s)||!stream_read(f,s,0,256,create.scratch))return 0;
+    for(unsigned i=0;i<128;i++)if(u16(create.scratch+2*i)!=upper(i))return bad(f,"ASCII UPCASE TABLE UNSUPPORTED");
+    /* Inherit the prepared log file's simple resident security descriptor.
+     * Timestamps are the seed file's timestamps, not an unimplemented RTC. */
+    if(!record(f,log_id,r)||!get_stream(f,r,0x10,0,s)||!s->resident||s->size!=48||
+       u32(s->resident+32)!=0x20)return bad(f,"SEED STANDARD INFORMATION UNSUPPORTED");
+    copy(create.stdinfo,s->resident,48);
+    if(!get_stream(f,r,0x50,0,s)||!s->resident||s->size<20||s->size>sizeof(create.security)||
+       s->resident[0]!=1||!(u16(s->resident+2)&0x8000))return bad(f,"SEED SECURITY DESCRIPTOR UNSUPPORTED");
+    sec_len=(unsigned)s->size;copy(create.security,s->resident,sec_len);
+    /* Find an initialized, empty, inactive MFT record. Never grow $MFT or use reserved slots. */
+    if(!record(f,0,r)||!get_stream(f,r,BITMAP_ATTR,0,t)||t->resident)return bad(f,"MFT BITMAP UNSUPPORTED");
+    uint64_t end=f->mft.initialized/CREATE_RECORD;
+    if(end>4096)end=4096;
+    for(uint64_t i=32;i<end;i++){
+        uint8_t bit;
+        if(!stream_read(f,t,i/8,1,&bit))return 0;
+        if(bit&(1u<<(i%8)))continue;
+        if(!map_sectors(f,&f->mft,i*CREATE_RECORD,2,&lba)||!get_extent(f,CFILE,lba,2))return 0;
+        copy(r,create.ext[CFILE].before,CREATE_RECORD);
+        if(!fixup(f,r,CREATE_RECORD,"FILE",42))return 0;
+        unsigned at=u16(r+20),used=u32(r+24);
+        if(u16(r+22)||u16(r+18)||u64(r+32)||u32(r+44)!=i||u32(r+28)!=CREATE_RECORD||
+           at<56||at>CREATE_RECORD-8||used!=at+8||u32(r+at)!=UINT32_MAX)
+            return bad(f,"FREE MFT RECORD NOT EMPTY");
+        id=i;seq=(unsigned)u16(r+16)+1;if(seq>=65535||!seq)seq=1;break;
+    }
+    if(!id)return bad(f,"NO INITIALIZED FREE MFT RECORD; GROWTH NOT IMPLEMENTED");
+    /* Bitmap logical size is usually 16 bytes. Its first physical sector
+     * is entirely allocated; preserve every byte except the selected bit. */
+    if(id>=4096||t->count!=1||!t->run[0].count||id/8>=t->initialized)
+        return bad(f,"MFT BITMAP SECTOR UNSUPPORTED");
+    lba=t->run[0].lcn*8;
+    if(!get_extent(f,CBITMAP,lba,1))return 0;
+    if(create.ext[CBITMAP].before[(id/8)%512]&(1u<<(id%8)))return bad(f,"MFT BIT ALREADY SET");
+    create.ext[CBITMAP].after[(id/8)%512]|=(uint8_t)(1u<<(id%8));
+    /* Only a root index with exactly one leaf and no promoted keys. */
+    if(!record(f,5,r))return 0;
+    parent=UINT64_C(5)|((uint64_t)u16(r+16)<<48);
+    if(!get_stream(f,r,INDEX_ROOT,1,s)||!s->resident||s->size!=56||
+       u32(s->resident)!=0x30||u32(s->resident+4)!=1||u32(s->resident+8)!=CLUSTER||
+       u32(s->resident+16)!=16||u32(s->resident+20)!=40||u32(s->resident+24)!=40||
+       s->resident[28]!=1||u16(s->resident+40)!=24||u16(s->resident+42)||
+       u16(s->resident+44)!=3||u64(s->resident+48))
+        return bad(f,"ROOT INDEX SPLIT OR UNSUPPORTED LAYOUT");
+    if(!get_stream(f,r,INDEX_ALLOC,1,s)||s->resident||s->size!=CLUSTER||
+       !map_sectors(f,s,0,8,&lba)||!get_extent(f,CINDEX,lba,8))return bad(f,"ROOT INDEX LEAF UNSUPPORTED");
+    uint8_t bit;
+    if(!get_stream(f,r,BITMAP_ATTR,1,s)||!s->resident||!s->size||!stream_read(f,s,0,1,&bit)||bit!=1)
+        return bad(f,"ROOT INDEX BITMAP UNSUPPORTED");
+    for(unsigned i=1;i<s->size;i++)if(s->resident[i])return bad(f,"ROOT INDEX HAS MORE THAN ONE LEAF");
+    uint8_t *ix=create.ext[CINDEX].after;
+    if(!fixup(f,ix,CLUSTER,"INDX",40)||u64(ix+16)||ix[36]||u32(ix+32)!=CLUSTER-24)
+        return bad(f,"ROOT LEAF HEADER INVALID");
+    unsigned off=u32(ix+24),used=u32(ix+28);
+    if(off<40||(off&7)||off+24<u16(ix+4)+u16(ix+6)*2u||used>CLUSTER-24||off>used)
+        return bad(f,"ROOT LEAF BOUNDS");
+    unsigned limit=24+used;prev[0]=0;off+=24;
+    while(off+16<=limit){
+        uint8_t *e=ix+off;unsigned el=u16(e+8),key=u16(e+10),flags=u16(e+12);
+        if(el<16||(el&7)||el>limit-off||key>el-16)return bad(f,"ROOT INDEX ENTRY BOUNDS");
+        if(flags==2){
+            if(el!=16||key||off+el!=limit)return bad(f,"ROOT INDEX END INVALID");
+            if(!insert)insert=off;
+            break;
+        }
+        if(flags||!ascii_key(e+16,key,current)||u64(e+16)!=parent||
+           (prev[0]&&name_cmp(prev,current)>=0))return bad(f,"ROOT INDEX COLLATION UNSUPPORTED");
+        uint64_t rid=u64(e)&RECORD_ID_MASK;uint8_t allocated;
+        if(rid==id||rid>=f->mft.initialized/CREATE_RECORD||!stream_read(f,t,rid/8,1,&allocated)||
+           !(allocated&(1u<<(rid%8)))||!record(f,rid,r)||u16(r+16)!=(u16(e+6)))
+            return bad(f,"ROOT INDEX REFERENCE INVALID");
+        if(rid>=16&&rid!=log_id){
+            /* Keep this first writer on the prepared root with only resident
+             * ordinary user files; no foreign nonresident file allocations. */
+            struct ntfs_stream ordinary;
+            if(u16(r+18)!=1||(u16(r+22)&2)||attr(r,0xc0,0)||
+               !get_stream(f,r,DATA_ATTR,0,&ordinary)||!ordinary.resident)
+                return bad(f,"FOREIGN ROOT FILE OR DIRECTORY UNSUPPORTED");
+        }
+        int cmp=name_cmp(name,current);
+        if(!cmp)return bad(f,"FILE EXISTS; NEVER OVERWRITE");
+        if(cmp<0&&!insert)insert=off;
+        unsigned i=0;do{prev[i]=current[i];}while(current[i++]);
+        off+=el;
+    }
+    if(off+16!=limit||u16(ix+off+12)!=2||!insert)return bad(f,"ROOT INDEX END MISSING");
+    unsigned keylen=66+2*nl,entrylen=align8(16+keylen);
+    if(entrylen>CLUSTER-limit)return bad(f,"ROOT INDEX FULL; SPLIT NOT IMPLEMENTED");
+    clear(create.filename,sizeof(create.filename));
+    for(unsigned i=0;i<nl;i++)put16(create.filename+66+i*2,(uint8_t)name[i]);
+    if(!build_file(f,(uint32_t)id,seq,nl,parent,data,len,sec_len))return 0;
+    for(unsigned j=limit;j>insert;j--)ix[j+entrylen-1]=ix[j-1];
+    clear(ix+insert,entrylen);put64(ix+insert,id|((uint64_t)seq<<48));
+    put16(ix+insert+8,entrylen);put16(ix+insert+10,keylen);
+    copy(ix+insert+16,create.filename,keylen);put32(ix+28,used+entrylen);
+    if(!protect_record(ix,CLUSTER))return bad(f,"ROOT INDEX FIXUP FAILED");
+    /* Distinct non-MFT ranges must be outside the MFT, and all targets
+     * must avoid common system data streams and the root security stream. */
+    for(unsigned i=0;i<CCOUNT;i++){
+        const struct create_extent *e=&create.ext[i];
+        uint64_t first=e->sector/8,clusters=(e->sector%8+e->count+7)/8;
+        if(i!=CVOLUME&&i!=CFILE&&intersects(&f->mft,first,clusters))
+            return bad(f,"NON-MFT TARGET OVERLAPS MFT");
+    }
+    const unsigned system_data[]={2,4,6,7,10};
+    for(unsigned k=0;k<sizeof(system_data)/sizeof(system_data[0]);k++){
+        if(!record(f,system_data[k],r)||!get_stream(f,r,DATA_ATTR,0,s))return 0;
+        for(unsigned i=0;i<CCOUNT;i++){
+            const struct create_extent *e=&create.ext[i];
+            if(intersects(s,e->sector/8,(e->sector%8+e->count+7)/8))
+                return bad(f,"METADATA TARGET OVERLAPS SYSTEM DATA");
+        }
+    }
+    if(!record(f,5,r)||!get_stream(f,r,0x50,0,s))return 0;
+    for(unsigned i=0;i<CCOUNT;i++){
+        const struct create_extent *e=&create.ext[i];
+        if(intersects(s,e->sector/8,(e->sector%8+e->count+7)/8))
+            return bad(f,"METADATA TARGET OVERLAPS ROOT SECURITY");
+    }
+    /* Verify disjoint target sectors, not the report file, and allocated clusters. */
+    if(!record(f,6,r)||!get_stream(f,r,DATA_ATTR,0,s))return 0;
+    for(unsigned i=0;i<CCOUNT;i++){
+        struct create_extent *e=&create.ext[i];uint64_t last=e->sector+e->count;
+        if(e->sector<log_sector+128&&log_sector<last)return bad(f,"WRITE OVERLAPS REPORT FILE");
+        for(unsigned j=0;j<i;j++){
+            struct create_extent *other=&create.ext[j];
+            if(e->sector<other->sector+other->count&&other->sector<last)return bad(f,"METADATA WRITE OVERLAP");
+        }
+        for(uint64_t c=e->sector/8;c<=(last-1)/8;c++){
+            uint8_t b;
+            if(!stream_read(f,s,c/8,1,&b)||!(b&(1u<<(c%8))))return bad(f,"METADATA CLUSTER UNALLOCATED");
+        }
+        for(unsigned j=0;j<e->count;j++)
+            if(!sector(f,e->sector+j,create.scratch)||!bytes_same(create.scratch,e->before+j*512,512))
+                return bad(f,"METADATA CHANGED DURING PREVIEW");
+    }
+    *created=id;if(!write)return 1;
+    /* Dirty marker is persisted before metadata changes; on any incomplete
+     * write leave dirty and refuse further NTFS operations. No journal replay. */
+    if(!write_verified(f,write,flush,CVOLUME,create.dirty)||
+       !write_verified(f,write,flush,CMIRROR,create.dirty)||
+       !write_verified(f,write,flush,CFILE,create.ext[CFILE].after)||
+       !write_verified(f,write,flush,CBITMAP,create.ext[CBITMAP].after)||
+       !write_verified(f,write,flush,CINDEX,create.ext[CINDEX].after))return -1;
+    if(!confirm_created(f,name,id,data,len)){bad(f,"CREATED FILE VALIDATION FAILED; VOLUME LEFT DIRTY");return -1;}
+    if(!write_verified(f,write,flush,CMIRROR,create.ext[CMIRROR].after)||
+       !write_verified(f,write,flush,CVOLUME,create.ext[CVOLUME].after))return -1;
+    return 1;
+}
