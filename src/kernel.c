@@ -13,10 +13,11 @@
 #include "ntfs_recipe.h"
 #include "ntfs.h"
 #include "logstore.h"
+#include "install.h"
 #define MULTIBOOT2_MAGIC 0x36d76289U
 #define MAP_LIMIT 0x100000000ULL
 #define MAX_MBI 0x100000U
-#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.12"
+#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.13"
 
 struct __attribute__((packed)) idt_gate {
     uint16_t offset_low,selector;
@@ -367,10 +368,21 @@ static int ntfs_select(unsigned disk,unsigned part){
     }
     logstr("NO SUCH PRIMARY PARTITION\n");return 0;
 }
-/* Read-only installation planning. No write or confirmation command exists.
- * v0.12 proves a separate FAT32 boot partition in disposable disk images. */
+/* Removable media carries the verified standalone boot image. Installed
+ * media deliberately has no installer module and cannot deploy itself. */
+static struct boot_recipe boot_recipe;
+static struct {
+    int active;
+    unsigned disk;
+    uint32_t token;
+    uint64_t deadline;
+    struct ahci_disk identity;
+    uint8_t mbr[512],boot[512],data[512];
+} pending_install;
+static int same_disk(const struct ahci_disk *,const struct ahci_disk *);
 static void install_preview(char *args){
     unsigned disk,part;
+    pending_install.active=0;
     logstr("INSTALL PREVIEW ONLY - NO WRITES\n");
     if(!number(next_word(&args),&disk)||!number(next_word(&args),&part)||part!=1||next_word(&args)){
         logstr("USAGE: INSTALL DISK 1\n");return;
@@ -378,36 +390,33 @@ static void install_preview(char *args){
     if(disk>=ahci_probe()){logstr("NO SUCH AHCI DISK\n");return;}
     const struct ahci_disk *d=ahci_get(disk);
     logstr("DISK ");logdec(disk);emit(' ');logstr(d->model);emit('\n');
-    if(partition_read(read_sata,(void *)d,d->sectors,&partitions)!=PART_MBR||
-       partitions.count!=2){
-        logstr("INSTALL PLAN REFUSED: REQUIRES TWO VALID PRIMARY MBR PARTITIONS\n");return;
+    if(!ahci_read(d,0,pending_install.mbr)||
+       !install_layout_validate(pending_install.mbr,d->sectors)||
+       partition_read(read_sata,(void *)d,d->sectors,&partitions)!=PART_MBR||partitions.count!=2||
+       !ahci_read(d,INSTALL_FIRST,pending_install.boot)||!ahci_read(d,INSTALL_END,pending_install.data)){
+        logstr("INSTALL PLAN REFUSED: REQUIRES EXACT TWO-PARTITION MBR LAYOUT\n");return;
     }
-    struct partition boot=partitions.entries[0],data=partitions.entries[1];
-    if(boot.index!=1||boot.first!=2048||boot.last!=206847||
-       (boot.mbr_type!=7&&boot.mbr_type!=0x0b&&boot.mbr_type!=0x0c&&boot.mbr_type!=0xef)||
-       data.index!=2||data.first<206848||data.mbr_type!=7){
-        logstr("INSTALL PLAN REFUSED: UNSUPPORTED PARTITION LAYOUT\n");return;
-    }
-    uint8_t mbr[512],sector[512];
-    if(!ahci_read(d,0,mbr)||mbr[462]!=0||!ahci_read(d,boot.first,sector)){
-        logstr("INSTALL PLAN REFUSED: BOOT OR DATA PARTITION CHECK FAILED\n");return;
-    }
-    /* Reject hidden nonempty MBR entries even when their type is zero. */
-    for(unsigned i=478;i<510;i++)if(mbr[i]){
-        logstr("INSTALL PLAN REFUSED: UNUSED MBR ENTRY NOT EMPTY\n");return;
-    }
+    uint64_t last=partitions.entries[1].last;
     logstr("BOOT PARTITION 1: LBA 2048, SECTORS 204800 (100 MiB)\n");
-    show_volume(sector,204800);
+    show_volume(pending_install.boot,INSTALL_COUNT);
     if(!ntfs_select(disk,2)){
         logstr("INSTALL PLAN REFUSED: DATA PARTITION NOT VALIDATED\n");return;
     }
     logstr("[OK] NTFS DATA PARTITION 2 MFT AND ROOT VALIDATED\n");
-    logstr("PRESERVE LBA ");logdec(data.first);logstr(" THROUGH ");logdec(data.last);emit('\n');
+    logstr("PRESERVE LBA ");logdec(INSTALL_END);logstr(" THROUGH ");logdec(last);emit('\n');
     logstr("PROPOSED: FAT32 BOOT PARTITION 1, BIOS/UEFI LOADER\n");
-    logstr("FUTURE INSTALL WOULD ERASE PARTITION 1 AND REPLACE MBR BOOT CODE/GAP.\n");
+    logstr("INSTALL ERASES PARTITION 1 AND REPLACES MBR BOOT CODE/GAP.\n");
     logstr("BACK UP BOTH PARTITIONS FIRST. PARTITION 2 WILL NOT BE FORMATTED.\n");
     logstr("[OK] INSTALL LAYOUT PREVIEW; NO DISK WRITES\n");
-    logstr("PHYSICAL INSTALL NOT ENABLED IN THIS MILESTONE.\n");
+    if(!boot_recipe.data){logstr("INSTALL MEDIA REQUIRED; NO DEPLOYMENT AVAILABLE.\n");return;}
+    if(!d->lba48||!d->flush_ext){logstr("INSTALL REQUIRES LBA48 SATA DISK WITH CACHE FLUSH; NO WRITES\n");return;}
+    uint32_t token=(uint32_t)timer_ticks()^0x4e494e4au^disk;
+    for(unsigned i=0;i<512;i++)token=(token^pending_install.mbr[i]^pending_install.boot[i]^pending_install.data[i])*16777619u;
+    pending_install.disk=disk;pending_install.token=token;pending_install.identity=*d;
+    pending_install.deadline=timer_ticks()+12000;pending_install.active=1;
+    logstr("EXPERIMENTAL INSTALL: USE ONLY A BACKED-UP TEST DISK.\n");
+    logstr("TYPE WITHIN 120 SECONDS: DEPLOY ");logdec(disk);logstr(" 1 ");short_hex(token,8);emit('\n');
+    logstr("OR TYPE CANCEL.\n");
 }
 static void ntfs_entry(void *ctx,uint64_t id,int directory,const char *name){
     (void)ctx;
@@ -600,6 +609,39 @@ static int format_write(void *ctx,uint32_t off,unsigned n,const uint8_t *data){
 }
 static int format_flush(void *ctx){return ahci_flush(((struct format_context *)ctx)->disk);}
 static void format_progress(void *ctx,const char *msg){(void)ctx;logstr(msg);emit('\n');}
+static void install_confirm(char *args){
+    unsigned disk,part;uint32_t token;
+    int active=pending_install.active;pending_install.active=0;
+    if(!active||timer_ticks()>pending_install.deadline||!number(next_word(&args),&disk)||
+       !number(next_word(&args),&part)||!hex_token(next_word(&args),&token)||next_word(&args)||
+       part!=1||disk!=pending_install.disk||token!=pending_install.token||!boot_recipe.data){
+        logstr("DEPLOY DENIED - NO WRITES; RUN INSTALL AGAIN\n");return;
+    }
+    uint8_t sector[512];
+    if(disk>=ahci_probe()||!same_disk(ahci_get(disk),&pending_install.identity)||
+       !ahci_read(ahci_get(disk),0,sector)||!bytes_equal(sector,pending_install.mbr,512)||
+       !ahci_read(ahci_get(disk),INSTALL_FIRST,sector)||!bytes_equal(sector,pending_install.boot,512)||
+       !ahci_read(ahci_get(disk),INSTALL_END,sector)||!bytes_equal(sector,pending_install.data,512)||
+       !ntfs_select(disk,2)){
+        logstr("DEPLOY DENIED - DISK OR PARTITION CHANGED; NO WRITES\n");return;
+    }
+    const struct ahci_disk *d=ahci_get(disk);
+    /* The write callback cannot address the NTFS partition or anything beyond it. */
+    struct format_context ctx={d,0,INSTALL_END};
+    const struct fat32_ops ops={format_read,format_write,format_flush,format_progress};
+    logstr("INSTALLING CONFIRMED BOOT PARTITION. DO NOT POWER OFF.\n");
+    int result=boot_install_apply(&boot_recipe,pending_install.mbr,d->sectors,&ops,&ctx);
+    if(result!=1){
+        logstr(result==0?"DEPLOY REFUSED - NO WRITES\n":"INSTALL INCOMPLETE; BOOT PARTITION MAY NOT BOOT. DATA PARTITION OUTSIDE WRITE RANGE.\n");
+        return;
+    }
+    if(!ahci_read(d,INSTALL_END,sector)||!bytes_equal(sector,pending_install.data,512)||!ntfs_select(disk,2)){
+        logstr("BOOT AREA WRITTEN; DATA PARTITION RECHECK FAILED. STOP AND REVIEW.\n");return;
+    }
+    logstr("[OK] NINJA-OS SSD INSTALL VERIFIED\n");
+    logstr("BOOT AREA READ BACK; NTFS PARTITION 2 REVALIDATED.\n");
+    logstr("HALT, REMOVE INSTALL MEDIA, THEN RESTART FROM SSD.\n");
+}
 static void format_confirm(char *args){
     unsigned disk,part;uint32_t token;
     int active=pending.active;pending.active=0; /* single-use, even on failed confirmation */
@@ -743,6 +785,8 @@ static void command_execute(char *line){
     for(unsigned i=0;cmd[i];i++)if(cmd[i]>='A'&&cmd[i]<='Z')cmd[i]+=32;
     /* Preserve MKFILE payload case; other commands remain case-insensitive. */
     if(!equal(cmd,"mkfile"))for(unsigned i=0;args[i];i++)if(args[i]>='A'&&args[i]<='Z')args[i]+=32;
+    if(equal(cmd,"deploy")){pending.active=0;pending_create.active=0;install_confirm(args);return;}
+    pending_install.active=0;
     if(equal(cmd,"erase")){pending_create.active=0;format_confirm(args);return;}
     pending.active=0; /* any other command cancels the prior preview */
     if(equal(cmd,"create")){create_confirm(args);return;}
@@ -759,7 +803,7 @@ static void command_execute(char *line){
         shell_volumes(disk);return;
     }
     if(next_word(&args)){logstr("UNEXPECTED COMMAND ARGUMENT\n");return;}
-    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL CANCEL ABOUT CLEAR HALT\n");
+    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY CANCEL ABOUT CLEAR HALT\n");
     else if(equal(cmd,"mem"))shell_memory();
     else if(equal(cmd,"ticks")){logstr("PIT TICKS: ");logdec(timer_ticks());emit('\n');}
     else if(equal(cmd,"cpu"))log_cpu();
@@ -768,7 +812,7 @@ static void command_execute(char *line){
     else if(equal(cmd,"read0"))shell_read0(0);
     else if(equal(cmd,"ide0"))shell_read0(1);
     else if(equal(cmd,"parts"))shell_parts();
-    else if(equal(cmd,"about"))logstr(BUILD_ID "\nDISK WRITES ONLY ON CONFIRMED FORMAT/CREATE OR EXPLICIT SAVELOG\n");
+    else if(equal(cmd,"about"))logstr(BUILD_ID "\nDISK WRITES ONLY ON CONFIRMED FORMAT/CREATE/DEPLOY OR EXPLICIT SAVELOG\n");
     else if(equal(cmd,"clear"))console_clear();
     else if(equal(cmd,"halt")){logstr("HALTING SAFELY.\n");halt_forever();}
     else logstr("UNKNOWN COMMAND. TYPE HELP.\n");
@@ -779,7 +823,7 @@ static __attribute__((noreturn)) void shell_loop(void){
     for(;;){
         int c=keyboard_read();
         if(c<0){__asm__ volatile("hlt");continue;}
-        if(c=='\n'){echo('\n');line[n]=0;if(overflow){pending.active=0;pending_create.active=0;logstr("COMMAND TOO LONG - NO WRITES\n");}else command_execute(line);n=0;overflow=0;logstr("NINJA> ");}
+        if(c=='\n'){echo('\n');line[n]=0;if(overflow){pending_install.active=0;pending.active=0;pending_create.active=0;logstr("COMMAND TOO LONG - NO WRITES\n");}else command_execute(line);n=0;overflow=0;logstr("NINJA> ");}
         else if(c=='\b'){if(n){n--;echo('\b');}}
         else if(c>=32&&c<127){if(n<sizeof(line)-1){line[n++]=(char)c;echo((char)c);}else overflow=1;}
     }
@@ -874,6 +918,25 @@ static void load_ntfs_recipes(const uint8_t *mbi,uint32_t total){
     }
     logstr("VERIFIED NTFS FORMAT RECIPES: ");logdec(recipe_count);emit('\n');
 }
+static void load_boot_recipe(const uint8_t *mbi,uint32_t total,int installed){
+    unsigned seen=0;
+    if(installed)return;
+    for(uint32_t off=8;off+8<=total;){
+        const uint8_t *tag=mbi+off;uint32_t type=read32(tag),len=read32(tag+4);
+        if(!type)break;
+        if(type==3&&len>=17&&contains_word(tag+16,len-16,"ninja-boot")){
+            uint64_t start=read32(tag+8),end=read32(tag+12);
+            if(++seen==1&&start>=0x100000&&end>start&&
+               !(start<(uintptr_t)__kernel_end&&end>(uintptr_t)__kernel_start)&&
+               !(start<(uintptr_t)mbi+total&&end>(uintptr_t)mbi)&&
+               !(framebuffer_size&&start<framebuffer_base+framebuffer_size&&end>framebuffer_base)&&
+               boot_recipe_validate((const uint8_t *)(uintptr_t)start,(uint32_t)(end-start),&boot_recipe)){
+                logstr("[OK] BOOT INSTALL RECIPE VALIDATED\n");
+            }else{boot_recipe=(struct boot_recipe){0};logstr("WARNING: BOOT INSTALL RECIPE REJECTED\n");}
+        }
+        off+=(len+7)&~7u;
+    }
+}
 __attribute__((noreturn)) void kernel_main(uint32_t magic,uint32_t info){
     report_reset();
     qemu_debugcon=detect_qemu_tcg();
@@ -956,6 +1019,7 @@ __attribute__((noreturn)) void kernel_main(uint32_t magic,uint32_t info){
     initialize_memory(mbi,total,mmap,fb);
     if(splash_active)console_splash_progress(2,5,"MEMORY INITIALIZED");
     load_ntfs_recipes(mbi,total);
+    load_boot_recipe(mbi,total,cmd&&contains_word(cmd+8,read32(cmd+4)-8,"disk-installed"));
     if(splash_active)console_splash_progress(3,5,"STORAGE RECIPES VERIFIED");
     int kbd=legacy_devices_init();
     logstr(kbd?"[OK] PS/2 KEYBOARD INITIALIZED\n":"WARNING: PS/2 KEYBOARD UNAVAILABLE\n");
@@ -977,6 +1041,6 @@ __attribute__((noreturn)) void kernel_main(uint32_t magic,uint32_t info){
         for(unsigned i=0;i<100000000&&timer_ticks()-start<100;i++)__asm__ volatile("pause");
         finish_splash();
     }
-    logstr("NINJA-OS BOOT MILESTONE 12 REACHED\n");
+    logstr("NINJA-OS BOOT MILESTONE 13 REACHED\n");
     shell_loop();
 }

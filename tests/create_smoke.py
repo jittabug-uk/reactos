@@ -85,14 +85,14 @@ def boot(path,stage):
     log=out/f"create-boot-{stage}.txt";sock=path.parent/f"create{stage}.sock"
     cmd=["qemu-system-x86_64","-machine","pc,accel=tcg","-cpu","SandyBridge,+hypervisor","-m","4096",
          "-smp","1","-display","none","-monitor","none","-serial","none","-no-reboot","-no-shutdown",
-         "-boot","order=d","-cdrom",str(build/"Ninja-OS-v0.12.iso"),"-debugcon",f"file:{log}",
+         "-boot","order=d","-cdrom",str(build/"Ninja-OS-v0.13.iso"),"-debugcon",f"file:{log}",
          "-global","isa-debugcon.iobase=0xe9","-qmp",f"unix:{sock},server=on,wait=off",
          "-device","ich9-ahci,id=sata","-drive",f"file={path},format=raw,if=none,id=createdisk,cache=writeback",
          "-device","ide-hd,drive=createdisk,bus=sata.0,serial=NINJA-CREATE-TEST"]
     with (out/f"create-qemu-{stage}.txt").open("wb") as err:
         q=subprocess.Popen(cmd,stdout=err,stderr=subprocess.STDOUT)
         try:
-            wait(q,log,["NINJA-OS BOOT MILESTONE 12 REACHED","NINJA-OS SHELL READY"],seconds=150)
+            wait(q,log,["NINJA-OS BOOT MILESTONE 13 REACHED","NINJA-OS SHELL READY"],seconds=150)
             with socket.socket(socket.AF_UNIX) as s:
                 s.settimeout(10);s.connect(str(sock))
                 with s.makefile("rwb") as io:

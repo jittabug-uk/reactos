@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 build=pathlib.Path(sys.argv[1]).resolve()
-output=build/"Ninja-OS-v0.12-virtual-disk.raw"
+output=build/"Ninja-OS-v0.13-virtual-disk.raw"
 first,count=2048,204800
 data_first,data_count=first+count,131072
 disk_sectors=data_first+data_count+2048
@@ -112,5 +112,8 @@ with tempfile.TemporaryDirectory(prefix="ninja-disk-") as temp:
         assert extracted.read_bytes()==source.read_bytes(),f"installed file differs: {dest}"
         extracted.unlink()
     # Output is a fresh regular file in the build folder, never an existing device.
+    if output.exists():
+        assert output.is_file() and not output.is_symlink()
+        output.unlink()
     with output.open("xb") as f,disk.open("rb") as src:shutil.copyfileobj(src,f)
     print("PASS: standalone BIOS/UEFI disk assembled; NTFS data unchanged and boot files verified")

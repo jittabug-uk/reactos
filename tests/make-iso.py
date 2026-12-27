@@ -13,7 +13,8 @@ with tempfile.TemporaryDirectory() as temp:
     for recipe in recipes:
         source=pathlib.Path(recipe)
         shutil.copyfile(source,root/"boot"/source.name)
-        modules+=f" module2 /boot/{source.name} ninja-ntfs\n"
+        kind="ninja-boot" if source.suffix==".nbr" else "ninja-ntfs"
+        modules+=f" module2 /boot/{source.name} {kind}\n"
     normal='menuentry "Ninja-OS" {\n multiboot2 /boot/kernel.elf splash\n'+modules+' boot\n}\n'
     diagnostic='menuentry "Ninja-OS - text diagnostics" {\n multiboot2 /boot/kernel.elf diagnostic\n'+modules+' boot\n}\n'
     panic='menuentry "Ninja-OS - intentional crash test" {\n multiboot2 /boot/kernel.elf panic-test\n boot\n}\n'

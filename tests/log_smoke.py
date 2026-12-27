@@ -7,7 +7,7 @@ from log_seed import latest,seed
 
 build=pathlib.Path(sys.argv[1]).resolve()
 out=pathlib.Path(sys.argv[2]).resolve();out.mkdir(parents=True,exist_ok=True)
-iso=build/"Ninja-OS-v0.12.iso"
+iso=build/"Ninja-OS-v0.13.iso"
 start,length=GEOMETRIES["small"]
 def wait(q,log,markers,seconds=40):
     limit=time.monotonic()+seconds
@@ -46,7 +46,7 @@ def boot(path,stage):
     with qlog.open("wb") as f:
         q=subprocess.Popen(args,stdout=f,stderr=subprocess.STDOUT)
         try:
-            wait(q,log,["NINJA-OS BOOT MILESTONE 12 REACHED","NINJA-OS SHELL READY","NINJA> "],150)
+            wait(q,log,["NINJA-OS BOOT MILESTONE 13 REACHED","NINJA-OS SHELL READY","NINJA> "],150)
             with socket.socket(socket.AF_UNIX) as s:
                 s.settimeout(10);s.connect(str(sock))
                 with s.makefile("rwb") as io:
@@ -97,7 +97,7 @@ with tempfile.TemporaryDirectory(prefix="ninja-log-") as td:
         assert after[:report_off]==orig[:report_off] and after[report_off+65536:]==orig[report_off+65536:], "outside report file changed"
         raw=after[report_off:report_off+65536]
         summary=latest(raw);assert summary[:4]==expected and summary[0]==stage and summary[1]>0
-        assert b"NINJA-OS INDEPENDENT KERNEL V0.12" in summary[4]
+        assert b"NINJA-OS INDEPENDENT KERNEL V0.13" in summary[4]
         if stage==1:saved_first=raw[32768:]
         else:assert raw[32768:]==saved_first,"previous valid slot changed"
         volume.write_bytes(after[start*512:(start+length)*512])

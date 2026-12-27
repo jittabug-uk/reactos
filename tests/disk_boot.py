@@ -37,7 +37,7 @@ def send(io,word):
 
 with tempfile.TemporaryDirectory(prefix="ninja-diskboot-") as td:
     td=pathlib.Path(td);disk=td/"disk.raw";sock=td/"qmp.sock"
-    shutil.copyfile(build/"Ninja-OS-v0.12-virtual-disk.raw",disk)
+    shutil.copyfile(pathlib.Path(sys.argv[4]) if len(sys.argv)>4 else build/"Ninja-OS-v0.13-virtual-disk.raw",disk)
     before=digest(disk)
     cmd=["qemu-system-x86_64","-machine","pc,accel=tcg","-cpu","SandyBridge,+hypervisor",
          "-m","4096","-smp","1","-display","none","-monitor","none","-serial","none",
@@ -56,7 +56,7 @@ with tempfile.TemporaryDirectory(prefix="ninja-diskboot-") as td:
     with (out/"qemu-output.txt").open("wb") as err:
         proc=subprocess.Popen(cmd,stdout=err,stderr=subprocess.STDOUT)
         try:
-            wait(proc,["NINJA-OS BOOT MILESTONE 12 REACHED","BOOT SOURCE: INSTALLED DISK","NINJA-OS SHELL READY",
+            wait(proc,["NINJA-OS BOOT MILESTONE 13 REACHED","BOOT SOURCE: INSTALLED DISK","NINJA-OS SHELL READY",
                        "FIRMWARE: UEFI" if firmware=="uefi" else "FIRMWARE: LEGACY OR UNSPECIFIED"])
             with socket.socket(socket.AF_UNIX) as s:
                 s.settimeout(10);s.connect(str(sock))
@@ -66,7 +66,8 @@ with tempfile.TemporaryDirectory(prefix="ninja-diskboot-") as td:
                         offset=len(log.read_text(errors="replace"));send(io,text);wait(proc,markers,offset,60)
                     command("install 0 2",["INSTALL PREVIEW ONLY","USAGE: INSTALL DISK 1"])
                     command("install 0 1",["[OK] NTFS DATA PARTITION 2 MFT AND ROOT VALIDATED",
-                                           "[OK] INSTALL LAYOUT PREVIEW; NO DISK WRITES"])
+                                           "[OK] INSTALL LAYOUT PREVIEW; NO DISK WRITES","INSTALL MEDIA REQUIRED"])
+                    command("deploy 0 1 deadbeef",["DEPLOY DENIED - NO WRITES"])
                     command("dir 0 2",["FILE KEEP.TXT","FILE NINJALOG.BIN","DIRECTORY INDEX VALIDATED"])
                     command("cat 0 2 keep.txt",["NTFS data preserved across Ninja-OS disk boot"])
                     command("halt",["HALTING SAFELY"])

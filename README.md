@@ -1,3 +1,21 @@
+## v0.13 — guarded installation (experimental)
+The independent kernel now has an explicit deployment path for the exact
+two-primary-MBR-partition layout tested on the Acer: p1 starts at 2048 and
+is 204800 sectors (100 MiB); NTFS p2 begins at 206848. Other layouts are
+refused. The ISO embeds a validated boot-area recipe made from the standalone
+GRUB BIOS/UEFI virtual disk. It never contains a recipe for replacing p2.
+
+`INSTALL <disk> 1` previews only. A fresh matching `DEPLOY <disk> 1 <token>`
+within 120 seconds is required to write. Do not deploy unless both partitions
+are backed up and the entire first partition and previous bootloader may be
+lost. The installer bounds all writes to sectors 0–206847, flushes and reads
+back the boot area, and publishes the MBR last while retaining the disk
+signature and p2 table entry. Interruption can leave the boot area unusable.
+No transactional rollback is promised. Installed boot media has no deployment
+recipe. Secure Boot, GPT, arbitrary partitions and general installation are
+not yet supported. Only a disposable virtual disk should be used until the
+new CI deployment tests pass; the Acer must be validated separately.
+
 # Ninja-OS — independent kernel v0.11
 
 This is the new independent AMD64 kernel ninth milestone, separate from the former
