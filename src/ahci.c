@@ -1,5 +1,5 @@
-/* Original polled, read-only AHCI 1.x transport. No reset, NCQ, ATAPI,
- * power-state changes, media writes or new PCI bus-master enables.
+/* Original polled AHCI 1.x transport. Writes and flushes are reserved
+ * for the guarded formatter; no reset, NCQ, ATAPI or new bus-master enables.
  */
 #include "ahci.h"
 #include "pci.h"
@@ -20,7 +20,7 @@
 static volatile uint32_t cl[256] __attribute__((aligned(1024)));
 static volatile uint8_t rfis[256] __attribute__((aligned(256)));
 static volatile uint32_t table[36] __attribute__((aligned(128)));
-static volatile uint8_t payload[512] __attribute__((aligned(512)));
+static volatile uint8_t payload[AHCI_MAX_SECTORS*512] __attribute__((aligned(4096)));
 static struct ahci_disk disks[MAX_DISKS];
 static struct ahci_diag diag;
 static unsigned count;
@@ -94,40 +94,44 @@ static int active_ata(volatile uint8_t *p){
     uint32_t s=rd(p,0x28);
     return (s&15)==3&&((s>>8)&15)==1&&rd(p,0x24)==ATA_SIG;
 }
-/* Issue exactly IDENTIFY DEVICE, READ DMA EXT, or READ DMA. The command
- * header direction is always device-to-host. No arbitrary command interface.
- */
-static int transfer(volatile uint8_t *h,unsigned port,uint8_t opcode,uint64_t lba,uint8_t result[512]){
+/* Only whitelisted commands; correct DMA direction and bounded lengths. */
+static int transfer(volatile uint8_t *h,unsigned port,uint8_t opcode,uint64_t lba,unsigned n,uint8_t *result,const uint8_t *input){
     volatile uint8_t *p=h+0x100+port*0x80;
     if(quarantined){fail("AHCI QUARANTINED UNTIL REBOOT",p);return 0;}
     if(!active_ata(p)){fail("AHCI ATA LINK NOT ACTIVE",p);return 0;}
     if((rd(p,0x18)&(1u<<17))||rd(p,0x34)||rd(p,0x38)){
         fail("AHCI PORT MULTIPLIER OR ACTIVE COMMANDS",p);return 0;
     }
-    if(opcode!=0xec&&opcode!=0x25&&opcode!=0xc8){fail("AHCI COMMAND REJECTED",p);return 0;}
+    int write=opcode==0x35,flush=opcode==0xea,identify=opcode==0xec;
+    if((!write&&!flush&&!identify&&opcode!=0x25&&opcode!=0xc8)||
+       (flush?(n!=0):(n==0||n>AHCI_MAX_SECTORS))||
+       (identify&&n!=1)||(write&&!input)||(!write&&!flush&&!result)){
+        fail("AHCI COMMAND REJECTED",p);return 0;
+    }
+    unsigned bytes=n*512;
     if(!stop(p)){fail("AHCI FIRMWARE ENGINE STOP TIMEOUT",p);return 0;}
     if(rd(p,0x34)||rd(p,0x38)){fail("AHCI PORT NOT IDLE",p);return 0;}
     if(!wait_bits(p,0x20,0x88,0,100)){fail("AHCI DEVICE BUSY",p);return 0;}
     for(unsigned i=0;i<256;i++)cl[i]=0;
     for(unsigned i=0;i<256;i++)rfis[i]=0;
     for(unsigned i=0;i<36;i++)table[i]=0;
-    for(unsigned i=0;i<512;i++)payload[i]=0;
+    for(unsigned i=0;i<bytes;i++)payload[i]=write?input[i]:0;
     /* The entire kernel lies below 1 GiB; all DMA pointers are identity mapped. */
     uintptr_t a=(uintptr_t)cl,b=(uintptr_t)rfis,c=(uintptr_t)table,d=(uintptr_t)payload;
     if((a|b|c|d)>=PMM_LOW_LIMIT){fail("AHCI DMA ADDRESS OUTSIDE LOW RAM",p);return 0;}
-    cl[0]=5u|(1u<<16); /* CFL=5 dwords, PRDTL=1, W=0 */
+    cl[0]=5u|(bytes?(1u<<16):0u)|(write?(1u<<6):0u);
     cl[2]=(uint32_t)c;
     volatile uint8_t *fis=(volatile uint8_t *)table;
     fis[0]=0x27;fis[1]=0x80;fis[2]=opcode;
-    if(opcode!=0xec){
+    if(!identify&&!flush){
         fis[4]=(uint8_t)lba;fis[5]=(uint8_t)(lba>>8);fis[6]=(uint8_t)(lba>>16);
         fis[7]=0x40;
-        if(opcode==0x25){
+        if(opcode==0x25||write){
             fis[8]=(uint8_t)(lba>>24);fis[9]=(uint8_t)(lba>>32);fis[10]=(uint8_t)(lba>>40);
         }else fis[7]|=(uint8_t)((lba>>24)&15);
-        fis[12]=1;
+        fis[12]=(uint8_t)n;
     }
-    table[32]=(uint32_t)d;table[35]=511u; /* one 512-byte PRD, no IRQ */
+    if(bytes){table[32]=(uint32_t)d;table[35]=bytes-1;} /* one PRD, no IRQ */
     fence();
     wr(p,0x14,0); /* mask port interrupts */
     wr(p,0x10,UINT32_MAX);wr(p,0x30,UINT32_MAX); /* clear W1C status */
@@ -149,7 +153,7 @@ static int transfer(volatile uint8_t *h,unsigned port,uint8_t opcode,uint64_t lb
         }
     }
     fence();
-    if(!ok||cl[1]!=512){fail(issued?"AHCI TRANSFER FAILED OR SHORT":"AHCI DEVICE BUSY BEFORE ISSUE",p);ok=0;}
+    if(!ok||cl[1]!=bytes){fail(issued?"AHCI TRANSFER FAILED OR SHORT":"AHCI DEVICE BUSY BEFORE ISSUE",p);ok=0;}
     if(!stop(p)||rd(p,0x38)||rd(p,0x34)){
         fail("AHCI ENGINE NOT QUIESCENT; DMA BUFFER QUARANTINED",p);quarantined=1;return 0;
     }
@@ -157,7 +161,7 @@ static int transfer(volatile uint8_t *h,unsigned port,uint8_t opcode,uint64_t lb
     /* Do not point stopped engines back to reclaimed firmware memory. */
     wr(p,0,0);wr(p,4,0);wr(p,8,0);wr(p,12,0);
     if(!ok)return 0;
-    for(unsigned i=0;i<512;i++)result[i]=payload[i];
+    if(result)for(unsigned i=0;i<bytes;i++)result[i]=payload[i];
     diag.reason=NULL;
     return 1;
 }
@@ -173,6 +177,8 @@ static int decode(const uint8_t *d,struct ahci_disk *disk){
     }
     if(!sectors||(!disk->lba48&&sectors>UINT64_C(0x10000000)))return 0;
     disk->sectors=sectors;
+    disk->flush_ext=(word(d,83)&0xe000)==0x6000;
+    for(unsigned i=0;i<20;i++)disk->serial[i]=d[20+(i^1u)];
     for(unsigned i=0;i<40;i++){uint8_t c=d[54+(i^1u)];disk->model[i]=c>=32&&c<127?(char)c:'?';}
     disk->model[40]=0;
     for(unsigned n=40;n&&disk->model[n-1]==' ';n--)disk->model[n-1]=0;
@@ -193,7 +199,7 @@ unsigned ahci_probe(void){
                 if(!active_ata(h+0x100+port*0x80))continue;
                 uint8_t data[512];diag.port=port;
                 struct ahci_disk disk={.pci_index=i,.port=port};
-                if(transfer(h,port,0xec,0,data)){
+                if(transfer(h,port,0xec,0,1,data,NULL)){
                     if(decode(data,&disk))disks[count++]=disk;
                     else fail("AHCI DISK FORMAT NOT SUPPORTED",h+0x100+port*0x80);
                 }
@@ -204,14 +210,25 @@ unsigned ahci_probe(void){
     return count;
 }
 const struct ahci_disk *ahci_get(unsigned i){return i<count?&disks[i]:NULL;}
-int ahci_read(const struct ahci_disk *d,uint64_t lba,uint8_t data[512]){
+static int io(const struct ahci_disk *d,uint64_t lba,unsigned n,uint8_t *out,const uint8_t *in,int flush){
     diag=(struct ahci_diag){0};
-    if(!d||lba>=d->sectors||lba>=UINT64_C(0x1000000000000)||
-       (!d->lba48&&lba>=UINT64_C(0x10000000))||quarantined){
-        fail("AHCI READ ADDRESS OR STATE INVALID",NULL);return 0;
+    int write=in!=NULL;
+    if(!d||quarantined||((write||flush)&&(!d->lba48||!d->flush_ext))||
+       (!flush&&(!n||n>AHCI_MAX_SECTORS||lba>=d->sectors||n>d->sectors-lba||
+        lba>=UINT64_C(0x1000000000000)||n>UINT64_C(0x1000000000000)-lba||
+        (!d->lba48&&(lba>=UINT64_C(0x10000000)||n>UINT64_C(0x10000000)-lba))))){
+        fail("AHCI I/O ADDRESS OR STATE INVALID",NULL);return 0;
     }
     diag.pci_index=d->pci_index;diag.port=d->port;
     volatile uint8_t *h=controller_map(d->pci_index);if(!h)return 0;
-    int ok=acquire(h)&&transfer(h,d->port,d->lba48?0x25:0xc8,lba,data);
+    uint8_t opcode=flush?0xea:write?0x35:d->lba48?0x25:0xc8;
+    int ok=acquire(h)&&transfer(h,d->port,opcode,lba,n,out,in);
     vm_mmio_unmap();return ok;
 }
+int ahci_read_many(const struct ahci_disk *d,uint64_t lba,unsigned n,uint8_t *data){return io(d,lba,n,data,NULL,0);}
+int ahci_read(const struct ahci_disk *d,uint64_t lba,uint8_t data[512]){return ahci_read_many(d,lba,1,data);}
+int ahci_write_many(const struct ahci_disk *d,uint64_t lba,unsigned n,const uint8_t *data){
+    if(!data)return 0;
+    return io(d,lba,n,NULL,data,0);
+}
+int ahci_flush(const struct ahci_disk *d){return io(d,0,0,NULL,NULL,1);}

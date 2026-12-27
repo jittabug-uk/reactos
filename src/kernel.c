@@ -8,10 +8,12 @@
 #include "ata.h"
 #include "ahci.h"
 #include "partition.h"
+#include "volume.h"
+#include "fat32.h"
 #define MULTIBOOT2_MAGIC 0x36d76289U
 #define MAP_LIMIT 0x100000000ULL
 #define MAX_MBI 0x100000U
-#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.4"
+#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.5"
 
 struct __attribute__((packed)) idt_gate {
     uint16_t offset_low,selector;
@@ -75,7 +77,7 @@ static void panic_header(void){
 }
 static __attribute__((noreturn)) void panic_footer(void) {
     logstr("REPORT BUFFER RETAINED IN RAM\n");
-    logstr("FILE EXPORT NOT AVAILABLE; STORAGE IS READ ONLY\n");
+    logstr("FILE EXPORT NOT YET AVAILABLE\n");
     logstr("===== END NINJA-OS CRASH REPORT =====\n");
     halt_forever();
 }
@@ -190,7 +192,7 @@ static void probe_ahci(const struct pci_device *p){
         logstr("  SATA LINK UP PORT ");logdec(port);logstr(" SIGNATURE ");short_hex(signatures[port],8);emit('\n');
     }
     if(!present)logstr("  NO ACTIVE SATA LINKS OBSERVED\n");
-    logstr("  AHCI SATA DATA TRANSFERS: READ ONLY\n");
+    logstr("  AHCI SATA READS; GUARDED FAT32 FORMAT\n");
 }
 static void log_ahci_error(void){
     const struct ahci_diag *d=ahci_diagnostic();
@@ -284,24 +286,176 @@ static void shell_parts(void){
     }
     logstr("NO DISK WRITES\n");
 }
+static char *next_word(char **at){
+    char *p=*at;while(*p==' ')p++;
+    if(!*p){*at=p;return NULL;}
+    char *w=p;while(*p&&*p!=' ')p++;
+    if(*p)*p++=0;
+    *at=p;return w;
+}
+static int number(const char *s,unsigned *n){
+    if(!s||!*s)return 0;
+    unsigned v=0;
+    while(*s){if(*s<'0'||*s>'9'||v>1000)return 0;v=v*10+(unsigned)(*s++-'0');}
+    *n=v;return 1;
+}
+static int hex_token(const char *s,uint32_t *out){
+    if(!s)return 0;
+    uint32_t v=0;
+    for(unsigned i=0;i<8;i++){char c=*s++;if(c>='0'&&c<='9')v=(v<<4)|(c-'0');
+        else if(c>='a'&&c<='f')v=(v<<4)|(c-'a'+10);else return 0;}
+    if(*s)return 0;
+    *out=v;return 1;
+}
+static int bytes_equal(const uint8_t *a,const uint8_t *b,unsigned len){
+    for(unsigned i=0;i<len;i++)if(a[i]!=b[i])return 0;
+    return 1;
+}
+static void show_volume(const uint8_t b[512],uint64_t len){
+    struct volume_info v;
+    enum volume_kind k=volume_inspect(b,len,&v);
+    if(k==VOL_NTFS){
+        logstr("NTFS BOOT SECTOR RECOGNIZED; CLUSTER BYTES ");logdec(v.cluster_bytes);emit('\n');
+        logstr("MFT CLUSTER ");logdec(v.mft_lcn);emit('\n');
+    }else if(k==VOL_FAT32){
+        logstr("FAT32 BOOT SECTOR RECOGNIZED; CLUSTER BYTES ");logdec(v.cluster_bytes);emit('\n');
+    }else logstr("UNKNOWN OR UNSUPPORTED FILESYSTEM\n");
+}
+static void shell_volumes(unsigned disk){
+    if(disk>=ahci_probe()){logstr("NO SUCH AHCI DISK\n");return;}
+    const struct ahci_disk *d=ahci_get(disk);
+    enum part_kind k=partition_read(read_sata,(void *)d,d->sectors,&partitions);
+    if(k!=PART_MBR&&k!=PART_GPT){logstr("NO VALID PRIMARY PARTITION TABLE\n");return;}
+    for(unsigned i=0;i<partitions.count;i++){
+        const struct partition *p=&partitions.entries[i];
+        uint8_t sector[512];logstr("DISK ");logdec(disk);logstr(" PART ");logdec(p->index);
+        logstr(" START ");logdec(p->first);logstr(" SECTORS ");logdec(p->last-p->first+1);emit('\n');
+        if(ahci_read(d,p->first,sector))show_volume(sector,p->last-p->first+1);
+        else log_ahci_error();
+    }
+    logstr("NO DISK WRITES\n");
+}
+static struct {
+    int active;
+    unsigned disk,part;
+    uint32_t token;
+    uint64_t deadline;
+    struct ahci_disk identity;
+    struct fat32_plan plan;
+    uint8_t mbr[512],vbr[512];
+} pending;
+static int same_disk(const struct ahci_disk *a,const struct ahci_disk *b){
+    return a->pci_index==b->pci_index&&a->port==b->port&&a->sectors==b->sectors&&
+        a->lba48==b->lba48&&a->flush_ext==b->flush_ext&&equal(a->model,b->model)&&bytes_equal(a->serial,b->serial,20);
+}
+static void format_preview(char *args){
+    pending.active=0;
+    char *fs=next_word(&args);
+    if(fs&&equal(fs,"ntfs")){logstr("NTFS FORMAT NOT IMPLEMENTED. USE VOLUMES TO DETECT NTFS.\n");return;}
+    unsigned disk,part;
+    if(!fs||!equal(fs,"fat32")||!number(next_word(&args),&disk)||!number(next_word(&args),&part)||
+       next_word(&args)||!part||part>4){logstr("USAGE: FORMAT FAT32 DISK PART (MBR ONLY)\n");return;}
+    if(disk>=ahci_probe()){logstr("NO SUCH AHCI DISK\n");return;}
+    const struct ahci_disk *d=ahci_get(disk);
+    if(!d->lba48||!d->flush_ext){logstr("DISK DOES NOT SUPPORT REQUIRED ATA WRITE/FLUSH COMMANDS\n");return;}
+    if(partition_read(read_sata,(void *)d,d->sectors,&partitions)!=PART_MBR||
+       !ahci_read(d,0,pending.mbr)){logstr("FORMAT REQUIRES A VALID MBR TABLE; NO WRITES\n");return;}
+    const struct partition *p=NULL;
+    for(unsigned i=0;i<partitions.count;i++)if(partitions.entries[i].index==part)p=&partitions.entries[i];
+    if(!p||pending.mbr[446+(part-1)*16]!=0||p->first<2048||
+       (p->mbr_type!=7&&p->mbr_type!=0x0b&&p->mbr_type!=0x0c)){
+        logstr("REFUSED: ONLY NON-ACTIVE PRIMARY DATA PARTITIONS TYPE 07/0B/0C\n");return;
+    }
+    if(!ahci_read(d,p->first,pending.vbr)){log_ahci_error();return;}
+    uint64_t len=p->last-p->first+1;
+    uint32_t token=2166136261u;
+    for(unsigned i=0;i<512;i++)token=(token^pending.mbr[i])*16777619u;
+    for(unsigned i=0;i<20;i++)token=(token^d->serial[i])*16777619u;
+    token^=(uint32_t)timer_ticks()^(disk<<20)^part;
+    if(!fat32_plan(p->first,len,token,&pending.plan)){logstr("PARTITION SIZE NOT SUPPORTED FOR FAT32\n");return;}
+    pending.identity=*d;pending.disk=disk;pending.part=part;
+    pending.token=token;pending.deadline=timer_ticks()+12000;pending.active=1;
+    logstr("FORMAT PREVIEW ONLY - NO WRITES\nDISK ");logdec(disk);emit(' ');logstr(d->model);emit('\n');
+    logstr("PARTITION ");logdec(part);logstr(" START ");logdec(p->first);logstr(" SECTORS ");logdec(len);emit('\n');
+    show_volume(pending.vbr,len);
+    logstr("FAT32 QUICK FORMAT WILL DESTROY EXISTING FILE ACCESS.\n");
+    logstr("MBR TYPE WILL CHANGE TO 0C. NOT A SECURE ERASE.\n");
+    logstr("BACK UP FIRST. CONFIRM ONLY IF THIS IS THE RIGHT PARTITION.\n");
+    logstr("TYPE WITHIN 120 SECONDS: ERASE ");logdec(disk);emit(' ');logdec(part);emit(' ');short_hex(token,8);emit('\n');
+    logstr("OR TYPE CANCEL.\n");
+}
+struct format_context {const struct ahci_disk *disk;uint64_t first,sectors;};
+static int format_read(void *ctx,uint32_t off,unsigned n,uint8_t *data){
+    struct format_context *c=ctx;
+    return n&&off<c->sectors&&n<=c->sectors-off&&ahci_read_many(c->disk,c->first+off,n,data);
+}
+static int format_write(void *ctx,uint32_t off,unsigned n,const uint8_t *data){
+    struct format_context *c=ctx;
+    return n&&off<c->sectors&&n<=c->sectors-off&&ahci_write_many(c->disk,c->first+off,n,data);
+}
+static int format_flush(void *ctx){return ahci_flush(((struct format_context *)ctx)->disk);}
+static void format_progress(void *ctx,const char *msg){(void)ctx;logstr(msg);emit('\n');}
+static void format_confirm(char *args){
+    unsigned disk,part;uint32_t token;
+    int active=pending.active;pending.active=0; /* single-use, even on failed confirmation */
+    if(!active||timer_ticks()>pending.deadline||!number(next_word(&args),&disk)||
+       !number(next_word(&args),&part)||!hex_token(next_word(&args),&token)||next_word(&args)||
+       disk!=pending.disk||part!=pending.part||token!=pending.token){
+        logstr("ERASE DENIED - NO WRITES; RUN FORMAT AGAIN\n");return;
+    }
+    uint8_t mbr[512],vbr[512];
+    if(disk>=ahci_probe()||!same_disk(ahci_get(disk),&pending.identity)||
+       !ahci_read(ahci_get(disk),0,mbr)||!bytes_equal(mbr,pending.mbr,512)||
+       !ahci_read(ahci_get(disk),pending.plan.start,vbr)||!bytes_equal(vbr,pending.vbr,512)){
+        logstr("ERASE DENIED - DISK OR PARTITION CHANGED; NO WRITES\n");return;
+    }
+    const struct ahci_disk *d=ahci_get(disk);
+    struct format_context ctx={d,pending.plan.start,pending.plan.total};
+    const struct fat32_ops ops={format_read,format_write,format_flush,format_progress};
+    logstr("FORMATTING CONFIRMED PARTITION. DO NOT POWER OFF.\n");
+    if(!fat32_format(&pending.plan,&ops,&ctx)){
+        logstr("FORMAT FAILED OR INCOMPLETE. PARTITION MAY BE DAMAGED.\n");log_ahci_error();return;
+    }
+    /* Change only the selected entry's type byte, after verified FAT metadata. */
+    if(!ahci_read(d,0,mbr)||!bytes_equal(mbr,pending.mbr,512)){
+        logstr("FAT32 WRITTEN; MBR CHANGED, TYPE UPDATE REFUSED\n");return;
+    }
+    unsigned type_offset=446+(part-1)*16+4;
+    if(mbr[type_offset]!=0x0c){
+        mbr[type_offset]=0x0c;
+        if(!ahci_write_many(d,0,1,mbr)||!ahci_flush(d)||!ahci_read(d,0,vbr)||!bytes_equal(mbr,vbr,512)){
+            logstr("FAT32 WRITTEN; MBR UPDATE FAILED OR NOT VERIFIED\n");log_ahci_error();return;
+        }
+    }
+    logstr("[OK] FAT32 QUICK FORMAT VERIFIED\n");
+    logstr("PARTITION TYPE 0C; NO BOOTLOADER INSTALLED\n");
+}
 static void command_execute(char *line){
-    while(*line==' ')line++;
-    unsigned len=0;while(line[len])len++;
-    while(len&&line[len-1]==' ')line[--len]=0;
-    for(unsigned i=0;i<len;i++)if(line[i]>='A'&&line[i]<='Z')line[i]+=32;
-    if(!*line)return;
-    if(equal(line,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS ABOUT CLEAR HALT\n");
-    else if(equal(line,"mem"))shell_memory();
-    else if(equal(line,"ticks")){logstr("PIT TICKS: ");logdec(timer_ticks());emit('\n');}
-    else if(equal(line,"cpu"))log_cpu();
-    else if(equal(line,"pci"))shell_pci();
-    else if(equal(line,"disks"))shell_disks();
-    else if(equal(line,"read0"))shell_read0(0);
-    else if(equal(line,"ide0"))shell_read0(1);
-    else if(equal(line,"parts"))shell_parts();
-    else if(equal(line,"about"))logstr(BUILD_ID "\nINDEPENDENT AMD64 SHELL: NO DISK WRITES\n");
-    else if(equal(line,"clear"))console_clear();
-    else if(equal(line,"halt")){logstr("NO DISK WRITES. HALTING SAFELY.\n");halt_forever();}
+    for(unsigned i=0;line[i];i++)if(line[i]>='A'&&line[i]<='Z')line[i]+=32;
+    char *args=line,*cmd=next_word(&args);
+    if(!cmd)return;
+    if(equal(cmd,"erase")){format_confirm(args);return;}
+    pending.active=0; /* any other command cancels the prior preview */
+    if(equal(cmd,"format")){format_preview(args);return;}
+    if(equal(cmd,"cancel")){logstr("FORMAT CANCELLED - NO WRITES\n");return;}
+    if(equal(cmd,"volumes")){
+        char *arg=next_word(&args);unsigned disk=0;
+        if((arg&&!number(arg,&disk))||next_word(&args)){logstr("USAGE: VOLUMES [DISK]\n");return;}
+        shell_volumes(disk);return;
+    }
+    if(next_word(&args)){logstr("UNEXPECTED COMMAND ARGUMENT\n");return;}
+    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES FORMAT CANCEL ABOUT CLEAR HALT\n");
+    else if(equal(cmd,"mem"))shell_memory();
+    else if(equal(cmd,"ticks")){logstr("PIT TICKS: ");logdec(timer_ticks());emit('\n');}
+    else if(equal(cmd,"cpu"))log_cpu();
+    else if(equal(cmd,"pci"))shell_pci();
+    else if(equal(cmd,"disks"))shell_disks();
+    else if(equal(cmd,"read0"))shell_read0(0);
+    else if(equal(cmd,"ide0"))shell_read0(1);
+    else if(equal(cmd,"parts"))shell_parts();
+    else if(equal(cmd,"about"))logstr(BUILD_ID "\nDISK WRITES ONLY AFTER EXPLICIT FORMAT CONFIRMATION\n");
+    else if(equal(cmd,"clear"))console_clear();
+    else if(equal(cmd,"halt")){logstr("HALTING SAFELY.\n");halt_forever();}
     else logstr("UNKNOWN COMMAND. TYPE HELP.\n");
 }
 static __attribute__((noreturn)) void shell_loop(void){
@@ -459,6 +613,6 @@ __attribute__((noreturn)) void kernel_main(uint32_t magic,uint32_t info){
     ahci_set_framebuffer(framebuffer_base,framebuffer_size);
     pci_scan();
     logstr("[OK] PCI HARDWARE ENUMERATED: ");logdec(pci_total());emit('\n');
-    logstr("NINJA-OS BOOT MILESTONE 4 REACHED\n");
+    logstr("NINJA-OS BOOT MILESTONE 5 REACHED\n");
     shell_loop();
 }

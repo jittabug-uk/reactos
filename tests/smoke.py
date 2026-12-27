@@ -1,5 +1,5 @@
 """Run QEMU from the independent ISO and exercise its keyboard-driven shell."""
-import argparse,hashlib,json,pathlib,re,shutil,socket,subprocess,time
+import argparse,hashlib,json,pathlib,re,shutil,socket,struct,subprocess,time
 from disk_fixture import mbr_image,gpt_image,fnv
 
 p=argparse.ArgumentParser()
@@ -7,11 +7,12 @@ p.add_argument("iso");p.add_argument("firmware",choices=["bios","uefi"])
 p.add_argument("mode",choices=["normal","panic"]);p.add_argument("memory",type=int)
 p.add_argument("output");p.add_argument("--cpu",default="qemu64")
 a=p.parse_args()
+do_format=a.mode=="normal" and a.firmware=="bios" and a.cpu=="SandyBridge"
 out=pathlib.Path(a.output).resolve();out.mkdir(parents=True,exist_ok=True)
 log=out/("NinjaOS-Crash.txt" if a.mode=="panic" else "NinjaOS-Boot.txt")
 log.unlink(missing_ok=True)
 # Keep the UNIX path short regardless of checkout directory.
-sock=pathlib.Path("/tmp")/f"ninja-v04-{__import__('os').getpid()}.sock"
+sock=pathlib.Path("/tmp")/f"ninja-v05-{__import__('os').getpid()}.sock"
 sock.unlink(missing_ok=True)
 cmd=["qemu-system-x86_64","-machine","pc,accel=tcg","-cpu",a.cpu+",+hypervisor",
      "-m",str(a.memory),"-smp","1","-display","none","-monitor","none",
@@ -35,6 +36,24 @@ if a.mode=="normal":
         cmd+=["-device","ich9-ahci,id=sata","-drive",
               f"file={sata},format=raw,if=none,id=satadisk,snapshot=on",
               "-device","ide-hd,drive=satadisk,bus=sata.0"]
+# Only this separately generated, disposable disk is writable. Its first
+# partition is active (must be refused); the second is a real mkntfs volume.
+if do_format:
+    fmt_start,fmt_len=4096,131072
+    ntfs=out/"ntfs-before.raw"
+    with ntfs.open("wb") as f:f.truncate(fmt_len*512)
+    subprocess.run(["mkntfs","-F","-Q","-L","NINJA_TEST","-s","512","-p",str(fmt_start),str(ntfs)],check=True)
+    fmt_before=bytearray(b"\xa5")*((fmt_start+fmt_len+2048)*512)
+    fmt_before[446:512]=bytes(66)
+    struct.pack_into("<B3xB3xII",fmt_before,446,0x80,0x07,2048,2048)
+    struct.pack_into("<B3xB3xII",fmt_before,462,0,0x07,fmt_start,fmt_len)
+    fmt_before[510:512]=b"\x55\xaa"
+    fmt_before[fmt_start*512:(fmt_start+fmt_len)*512]=ntfs.read_bytes()
+    ntfs.unlink()
+    fmt_path=out/"format-fixture.raw";fmt_path.write_bytes(fmt_before)
+    fmt_hash=hashlib.sha256(fmt_before).hexdigest()
+    cmd+=["-drive",f"file={fmt_path},format=raw,if=none,id=formatdisk,cache=writeback",
+          "-device","ide-hd,drive=formatdisk,bus=sata.1,serial=NINJA-FORMAT-TEST"]
 if a.firmware=="uefi":
     targets=[(pathlib.Path("/usr/share/OVMF/OVMF_CODE_4M.fd"),pathlib.Path("/usr/share/OVMF/OVMF_VARS_4M.fd")),
              (pathlib.Path("/usr/share/OVMF/OVMF_CODE.fd"),pathlib.Path("/usr/share/OVMF/OVMF_VARS.fd"))]
@@ -42,21 +61,21 @@ if a.firmware=="uefi":
     if not fw:raise SystemExit("OVMF firmware files not found")
     vars=out/"OVMF_VARS.fd";shutil.copyfile(fw[1],vars)
     cmd+=["-drive",f"if=pflash,format=raw,readonly=on,file={fw[0]}","-drive",f"if=pflash,format=raw,file={vars}"]
-common=["NINJA-OS INDEPENDENT KERNEL V0.4","[OK] X86-64 LONG MODE","[OK] EXCEPTION HANDLERS INSTALLED","[OK] BOOT TAGS VALIDATED",
+common=["NINJA-OS INDEPENDENT KERNEL V0.5","[OK] X86-64 LONG MODE","[OK] EXCEPTION HANDLERS INSTALLED","[OK] BOOT TAGS VALIDATED",
         "[OK] EARLY REPORT BUFFER READY",
         "FIRMWARE: UEFI" if a.firmware=="uefi" else "FIRMWARE: LEGACY OR UNSPECIFIED"]
 if a.cpu=="SandyBridge": common+=["CPU VENDOR: GenuineIntel"]
 def content():return log.read_text(errors="replace") if log.exists() else ""
-def wait_markers(q,required,seconds):
+def wait_markers(q,required,seconds,start=0):
     end=time.monotonic()+seconds
     while time.monotonic()<end:
         s=content()
-        missing=[x for x in required if x not in s]
+        missing=[x for x in required if x not in s[start:]]
         if a.mode=="normal" and "NINJA-OS CRASH REPORT" in s:raise RuntimeError("unexpected crash")
         if not missing:return s
         if q.poll() is not None:break
         time.sleep(.2)
-    raise RuntimeError("missing markers: "+repr([x for x in required if x not in content()]))
+    raise RuntimeError("missing markers: "+repr([x for x in required if x not in content()[start:]]))
 def qmp_call(io,command,args=None):
     obj={"execute":command}
     if args is not None:obj["arguments"]=args
@@ -69,6 +88,7 @@ def qmp_call(io,command,args=None):
         if "return" in msg:return msg["return"]
 def send_command(io,word):
     for key in [*word,"ret"]:
+        if key==" ":key="spc"
         qmp_call(io,"send-key",{"keys":[{"type":"qcode","data":key}],"hold-time":50})
         time.sleep(.12)
 with (out/"qemu.log").open("wb") as qlog:
@@ -82,7 +102,7 @@ with (out/"qemu.log").open("wb") as qlog:
                        "[OK] PS/2 KEYBOARD INITIALIZED","[OK] TIMER INTERRUPTS RECEIVED",
                        "[OK] PCI HARDWARE ENUMERATED:",
                        "[OK] HIGH MEMORY ABOVE 4 GiB SELF TEST" if a.memory>=4096 else "NO USABLE RAM ABOVE 4 GiB",
-                       "NINJA-OS BOOT MILESTONE 4 REACHED","NINJA-OS SHELL READY","NINJA> "],150)
+                       "NINJA-OS BOOT MILESTONE 5 REACHED","NINJA-OS SHELL READY","NINJA> "],150)
             with socket.socket(socket.AF_UNIX) as s:
                 s.settimeout(10);s.connect(str(sock))
                 with s.makefile("rwb") as io:
@@ -90,7 +110,7 @@ with (out/"qemu.log").open("wb") as qlog:
                     if "QMP" not in hello:raise RuntimeError("invalid QMP greeting")
                     qmp_call(io,"qmp_capabilities")
                     send_command(io,"help")
-                    wait_markers(q,["NINJA> help","COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS ABOUT CLEAR HALT"],10)
+                    wait_markers(q,["NINJA> help","COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES FORMAT CANCEL ABOUT CLEAR HALT"],10)
                     send_command(io,"mem")
                     wait_markers(q,["NINJA> mem\nFREE MAPPED 4K PAGES: ","FREE MAPPED RAM MiB: "],10)
                     send_command(io,"ticks")
@@ -107,7 +127,7 @@ with (out/"qemu.log").open("wb") as qlog:
                     wait_markers(q,["NINJA> pci","PCI DEVICES: "],15)
                     send_command(io,"disks")
                     required=["NINJA> disks","IDE CONTROLLER","READABLE ATA DISKS: 1","ATA DISK 0"]
-                    if a.firmware=="bios":required+=["AHCI CONTROLLER","AHCI SATA DATA TRANSFERS: READ ONLY","SATA LINK UP PORT 0","READABLE AHCI DISKS: 1","AHCI DISK 0 PORT 0"]
+                    if a.firmware=="bios":required+=["AHCI CONTROLLER","AHCI SATA READS; GUARDED FAT32 FORMAT","SATA LINK UP PORT 0","READABLE AHCI DISKS: 2" if do_format else "READABLE AHCI DISKS: 1","AHCI DISK 0 PORT 0"]
                     wait_markers(q,required,30)
                     send_command(io,"read0")
                     kind="AHCI" if a.firmware=="bios" else "ATA"
@@ -121,8 +141,33 @@ with (out/"qemu.log").open("wb") as qlog:
                         send_command(io,"ide0")
                         wait_markers(q,["NINJA> ide0","[OK] ATA DISK 0 LBA 0 READ: 512 BYTES",
                                         f"FNV1A32 {fnv(ide_data):08X}"],30)
+                    if do_format:
+                        send_command(io,"volumes 1")
+                        wait_markers(q,["NINJA> volumes 1","NTFS BOOT SECTOR RECOGNIZED"],30)
+                        send_command(io,"format ntfs 1 2")
+                        wait_markers(q,["NTFS FORMAT NOT IMPLEMENTED"],10)
+                        send_command(io,"format fat32 1 1")
+                        wait_markers(q,["REFUSED: ONLY NON-ACTIVE PRIMARY DATA PARTITIONS"],20)
+                        start=len(content())
+                        send_command(io,"format fat32 1 2")
+                        wait_markers(q,["FORMAT PREVIEW ONLY - NO WRITES","TYPE WITHIN 120 SECONDS: ERASE 1 2 "],30,start)
+                        send_command(io,"cancel")
+                        wait_markers(q,["FORMAT CANCELLED - NO WRITES"],10)
+                        send_command(io,"erase 1 2 00000000")
+                        wait_markers(q,["ERASE DENIED - NO WRITES"],10)
+                        if hashlib.sha256(fmt_path.read_bytes()).hexdigest()!=fmt_hash:
+                            raise RuntimeError("preview/cancel modified disk")
+                        start=len(content())
+                        send_command(io,"format fat32 1 2")
+                        txt=wait_markers(q,["TYPE WITHIN 120 SECONDS: ERASE 1 2 ","OR TYPE CANCEL."],30,start)
+                        match=re.search(r"ERASE 1 2 ([0-9A-F]{8})",txt[start:])
+                        if not match:raise RuntimeError("format token not found")
+                        send_command(io,"erase 1 2 "+match.group(1).lower())
+                        wait_markers(q,["[OK] FAT32 QUICK FORMAT VERIFIED","PARTITION TYPE 0C"],120)
+                        send_command(io,"volumes 1")
+                        wait_markers(q,["FAT32 BOOT SECTOR RECOGNIZED"],30)
                     send_command(io,"halt")
-                    wait_markers(q,["NINJA> halt","NO DISK WRITES. HALTING SAFELY."],10)
+                    wait_markers(q,["NINJA> halt","HALTING SAFELY."],10)
             if "NINJA-OS CRASH REPORT" in content():raise RuntimeError("unexpected crash")
         print(content())
     except (RuntimeError,OSError,ValueError) as e:
@@ -138,4 +183,15 @@ for path,digest in fixtures:
         raise SystemExit(f"FAIL: fixture changed: {path}")
     path.unlink()
     print(f"PASS: unchanged fixture {path.name}")
+if do_format:
+    final=fmt_path.read_bytes()
+    type_offset=462+4
+    fmt_before[type_offset]=0x0c
+    if final[:fmt_start*512]!=fmt_before[:fmt_start*512] or final[(fmt_start+fmt_len)*512:]!=fmt_before[(fmt_start+fmt_len)*512:]:
+        raise SystemExit("FAIL: format modified data outside selected partition and type byte")
+    volume=out/"fat32-after.raw";volume.write_bytes(final[fmt_start*512:(fmt_start+fmt_len)*512])
+    subprocess.run(["fsck.fat","-n","-v",str(volume)],check=True)
+    subprocess.run(["mdir","-i",str(volume),"::"],check=True)
+    print("PASS: NTFS recognition, guarded FAT32 format, exact MBR update, untouched neighboring partitions, host FAT check")
+    volume.unlink();fmt_path.unlink()
 print(f"PASS: {a.firmware} {a.mode}, {a.cpu}, {a.memory} MiB RAM")
