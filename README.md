@@ -1,3 +1,24 @@
+## v0.14 — native graphical desktop (experimental)
+
+Choose **Ninja-OS - graphical desktop** in the ISO menu, or type
+`DESKTOP` at the normal Ninja shell. The installed-disk boot menu also
+offers a graphical session. The diagnostic shell remains the default
+while this first GUI is validated. No disk writes are available in the
+desktop itself.
+
+The graphical session uses a bounded RGB backbuffer, the original
+Ninja-OS logo wallpaper, a left app launcher, overlapping movable
+windows, a live system-information panel, an editable RAM-only notes
+window, and three selectable wallpaper color schemes. F1–F3 open the
+built-ins, arrows move the active window, F5 closes it, and F4/Escape
+returns to the shell. PS/2 mouse support is initialized only during the
+GUI, with keyboard operation retained if no mouse is available.
+Notes are discarded on session exit. USB input, GPU acceleration,
+general app processes and Windows application APIs are not implemented.
+Guest tests capture real QEMU framebuffers and exercise mouse/keyboard input;
+host tests check renderer bounds and window state. The existing storage
+and installation regressions are unchanged except for version markers.
+
 ## v0.13 — guarded installation (experimental)
 The independent kernel now has an explicit deployment path for the exact
 two-primary-MBR-partition layout tested on the Acer: p1 starts at 2048 and

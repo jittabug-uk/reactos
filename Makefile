@@ -3,12 +3,12 @@ LD ?= ld
 CFLAGS := -m64 -march=x86-64 -mtune=generic -mno-bmi -mno-bmi2 -ffreestanding -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -mno-red-zone -mgeneral-regs-only -Wall -Wextra -Werror -O2 -g
 LDFLAGS := -m elf_x86_64 -nostdlib -z max-page-size=0x1000 -T src/linker.ld
 BUILD := build
-OBJS := $(BUILD)/boot.o $(BUILD)/interrupts.o $(BUILD)/kernel.o $(BUILD)/report.o $(BUILD)/console.o $(BUILD)/logo.o $(BUILD)/memory.o $(BUILD)/vm.o $(BUILD)/devices.o $(BUILD)/pci.o $(BUILD)/ata.o $(BUILD)/ahci.o $(BUILD)/partition.o $(BUILD)/volume.o $(BUILD)/fat32.o $(BUILD)/ntfs_recipe.o $(BUILD)/ntfs.o $(BUILD)/logstore.o $(BUILD)/install.o
+OBJS := $(BUILD)/boot.o $(BUILD)/interrupts.o $(BUILD)/kernel.o $(BUILD)/report.o $(BUILD)/console.o $(BUILD)/logo.o $(BUILD)/memory.o $(BUILD)/vm.o $(BUILD)/devices.o $(BUILD)/pci.o $(BUILD)/ata.o $(BUILD)/ahci.o $(BUILD)/partition.o $(BUILD)/volume.o $(BUILD)/fat32.o $(BUILD)/ntfs_recipe.o $(BUILD)/ntfs.o $(BUILD)/logstore.o $(BUILD)/install.o $(BUILD)/desktop.o
 .PHONY: all test iso panic-iso clean
 all: $(BUILD)/kernel.elf
 $(BUILD):
 	mkdir -p $@
-$(BUILD)/%.o: src/%.c src/report.h src/console.h src/memory.h src/devices.h src/pci.h src/ata.h src/ahci.h src/partition.h src/volume.h src/fat32.h src/ntfs_recipe.h src/ntfs.h src/logstore.h src/install.h | $(BUILD)
+$(BUILD)/%.o: src/%.c src/report.h src/console.h src/memory.h src/devices.h src/pci.h src/ata.h src/ahci.h src/partition.h src/volume.h src/fat32.h src/ntfs_recipe.h src/ntfs.h src/logstore.h src/install.h src/desktop.h | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 $(BUILD)/%.o: src/%.S | $(BUILD)
 	$(CC) -m64 -march=x86-64 -mtune=generic -ffreestanding -fno-pie -c $< -o $@
@@ -41,7 +41,10 @@ $(BUILD)/console-test: tests/console-test.c src/console.c src/console.h $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/console-test.c src/console.c $(BUILD)/logo.o -o $@
 $(BUILD)/install-test: tests/install-test.c src/install.c src/install.h src/volume.c src/volume.h | $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/install-test.c src/install.c src/volume.c -o $@
-test: $(BUILD)/install-test $(BUILD)/console-test $(BUILD)/logstore-test $(BUILD)/NINJALOG.BIN $(BUILD)/ntfs-test $(BUILD)/kernel.elf $(BUILD)/report-test $(BUILD)/memory-test $(BUILD)/partition-test $(BUILD)/fat32-test $(BUILD)/recipe-test
+$(BUILD)/desktop-test: tests/desktop-test.c src/desktop.c src/desktop.h src/console.c src/console.h $(BUILD)/logo.o | $(BUILD)
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/desktop-test.c src/desktop.c src/console.c $(BUILD)/logo.o -o $@
+test: $(BUILD)/desktop-test $(BUILD)/install-test $(BUILD)/console-test $(BUILD)/logstore-test $(BUILD)/NINJALOG.BIN $(BUILD)/ntfs-test $(BUILD)/kernel.elf $(BUILD)/report-test $(BUILD)/memory-test $(BUILD)/partition-test $(BUILD)/fat32-test $(BUILD)/recipe-test
+	$(BUILD)/desktop-test
 	$(BUILD)/install-test
 	$(BUILD)/console-test
 	$(BUILD)/report-test
@@ -59,11 +62,11 @@ $(BUILD)/ntfs-recipes.stamp: tests/ntfs_recipe.py tests/log_seed.py $(BUILD)/ntf
 	touch $@
 $(BUILD)/boot.nbr: $(BUILD)/kernel.elf $(BUILD)/NINJALOG.BIN $(BUILD)/install-test tests/make-disk.py tests/boot_recipe.py
 	python3 tests/make-disk.py $(BUILD)
-	python3 tests/boot_recipe.py $(BUILD)/Ninja-OS-v0.13-virtual-disk.raw $@
+	python3 tests/boot_recipe.py $(BUILD)/Ninja-OS-v0.14-virtual-disk.raw $@
 	$(BUILD)/install-test $@
 iso: $(BUILD)/NINJALOG.BIN $(BUILD)/kernel.elf $(BUILD)/ntfs-recipes.stamp $(BUILD)/boot.nbr
-	python3 tests/make-iso.py $(BUILD)/kernel.elf $(BUILD)/Ninja-OS-v0.13.iso normal $(BUILD)/ntfs-small.ntr $(BUILD)/ntfs-acer.ntr $(BUILD)/boot.nbr
+	python3 tests/make-iso.py $(BUILD)/kernel.elf $(BUILD)/Ninja-OS-v0.14.iso normal $(BUILD)/ntfs-small.ntr $(BUILD)/ntfs-acer.ntr $(BUILD)/boot.nbr
 panic-iso: $(BUILD)/kernel.elf
-	python3 tests/make-iso.py $(BUILD)/kernel.elf $(BUILD)/Ninja-OS-v0.13-panic-test.iso panic-test
+	python3 tests/make-iso.py $(BUILD)/kernel.elf $(BUILD)/Ninja-OS-v0.14-panic-test.iso panic-test
 clean:
 	rm -rf $(BUILD)

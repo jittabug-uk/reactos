@@ -157,3 +157,22 @@ void console_splash_progress(unsigned completed,unsigned total,const char *statu
     rectangle(0,text_top,width,16,0);
     centered(status,text_top,width>=640?2:1,white);
 }
+
+/* RGB backbuffer presentation. Desktop has no access to framebuffer MMIO
+ * itself; the existing validated console retains the pitch/channel bounds. */
+int console_graphics_size(unsigned *w,unsigned *h){
+    if(!pixels)return 0;
+    *w=width;*h=height;return 1;
+}
+uint8_t console_glyph_row(char c,unsigned r){return r<7?glyph(c,r):0;}
+int console_present(const uint32_t *image,unsigned w,unsigned h){
+    if(!pixels||!image||!w||!h||w>1024||h>768)return 0;
+    for(unsigned j=0;j<height;j++){
+        unsigned sy=(uint64_t)j*h/height;
+        for(unsigned i=0;i<width;i++){
+            uint32_t c=image[sy*w+(uint64_t)i*w/width];
+            pixel(i,j,rgb_color((c>>16)&255,(c>>8)&255,c&255));
+        }
+    }
+    return 1;
+}

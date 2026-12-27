@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 build=pathlib.Path(sys.argv[1]).resolve()
-output=build/"Ninja-OS-v0.13-virtual-disk.raw"
+output=build/"Ninja-OS-v0.14-virtual-disk.raw"
 first,count=2048,204800
 data_first,data_count=first+count,131072
 disk_sectors=data_first+data_count+2048
@@ -47,7 +47,8 @@ with tempfile.TemporaryDirectory(prefix="ninja-disk-") as temp:
         'set timeout=1\nset default=0\ninsmod all_video\nset gfxmode=1024x768x32,auto\n'
         'if loadfont /boot/grub/fonts/unicode.pf2; then\n insmod gfxterm\n terminal_output gfxterm\nfi\n'
         'set gfxpayload=keep\nmenuentry "Ninja-OS installed disk" {\n multiboot2 /boot/kernel.elf splash disk-installed\n boot\n}\n'
-        'menuentry "Ninja-OS disk diagnostics" {\n multiboot2 /boot/kernel.elf diagnostic disk-installed\n boot\n}\n')
+        'menuentry "Ninja-OS disk diagnostics" {\n multiboot2 /boot/kernel.elf diagnostic disk-installed\n boot\n}\n'
+        'menuentry "Ninja-OS graphical desktop" {\n multiboot2 /boot/kernel.elf splash desktop disk-installed\n boot\n}\n')
     modules=["part_msdos","fat","search","search_label","normal","configfile","multiboot2","all_video","gfxterm","font"]
     efi=temp/"BOOTX64.EFI"
     run("grub-mkimage","-O","x86_64-efi","-d","/usr/lib/grub/x86_64-efi","-o",efi,

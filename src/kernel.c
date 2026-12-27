@@ -14,10 +14,11 @@
 #include "ntfs.h"
 #include "logstore.h"
 #include "install.h"
+#include "desktop.h"
 #define MULTIBOOT2_MAGIC 0x36d76289U
 #define MAP_LIMIT 0x100000000ULL
 #define MAX_MBI 0x100000U
-#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.13"
+#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.14"
 
 struct __attribute__((packed)) idt_gate {
     uint16_t offset_low,selector;
@@ -37,6 +38,7 @@ extern uintptr_t exception_stubs[32];
 static struct idt_gate idt[256];
 static int console_ready;
 static int splash_active;
+static int desktop_active;
 static int qemu_debugcon;
 static volatile int in_panic;
 static void outb(uint16_t port,uint8_t val) {
@@ -46,7 +48,7 @@ static void outb(uint16_t port,uint8_t val) {
 static void emit(char c) {
     report_char(c);
     if(qemu_debugcon)outb(0xe9,(uint8_t)c);
-    if(console_ready&&!splash_active) console_char(c);
+    if(console_ready&&!splash_active&&!desktop_active) console_char(c);
 }
 static void logstr(const char *s){while(*s)emit(*s++);}
 static void loghex(uint64_t n){
@@ -79,6 +81,7 @@ static void panic_header(void){
     __asm__ volatile("cli":::"memory");
     if(in_panic)halt_forever();
     in_panic=1;
+    if(desktop_active){desktop_active=0;console_clear();}
     finish_splash();
     /* Reserve room for the exception details even after a large boot log. */
     report_begin_crash();
@@ -779,6 +782,56 @@ static void create_confirm(char *args){
     }
     logstr(pending_create.directory?"[OK] NTFS DIRECTORY CREATED AND VERIFIED\nMFT RECORD: ":"[OK] NTFS FILE CREATED AND VERIFIED\nMFT RECORD: ");logdec(id);emit('\n');
 }
+/* Native graphical session. No file writes, application loading, or storage
+ * callbacks; exiting always returns to the existing diagnostic shell. */
+static struct desktop workspace;
+static void desktop_log(enum desktop_event ev){
+    switch(ev){
+        case DESKTOP_SYSTEM:logstr("DESKTOP SYSTEM OPEN\n");break;
+        case DESKTOP_NOTES:logstr("DESKTOP NOTES OPEN\n");break;
+        case DESKTOP_APPEARANCE:logstr("DESKTOP APPEARANCE OPEN\n");break;
+        case DESKTOP_MOVED:logstr("DESKTOP WINDOW MOVED\n");break;
+        case DESKTOP_CLOSED:logstr("DESKTOP WINDOW CLOSED\n");break;
+        case DESKTOP_WALLPAPER:logstr("DESKTOP WALLPAPER CHANGED\n");break;
+        default:break;
+    }
+}
+static void desktop_session(void){
+    unsigned w,h;uint32_t a,b,c,d;cpuid(0,&a,&b,&c,&d);
+    uint32_t words[]={b,d,c};char vendor[13];
+    for(unsigned i=0;i<12;i++)vendor[i]=(char)(words[i/4]>>(8*(i%4)));
+    vendor[12]=0;
+    if(!console_graphics_size(&w,&h)||
+       !desktop_init(&workspace,w,h,pmm_free_count()/256,pci_total(),vendor)){
+        logstr("DESKTOP NEEDS A SUPPORTED RGB FRAMEBUFFER (640X400 OR LARGER)\n");return;
+    }
+    desktop_active=1;
+    logstr(mouse_start()?"[OK] DESKTOP PS/2 MOUSE READY\n":"DESKTOP KEYBOARD MODE (NO PS/2 MOUSE)\n");
+    console_present(desktop_render(&workspace),(unsigned)workspace.w,(unsigned)workspace.h);
+    logstr("NINJA-OS GRAPHICAL DESKTOP READY\n");
+    int quit=0,moved=0;
+    while(!quit){
+        int redraw=0,key;
+        while((key=keyboard_read())>=0){
+            enum desktop_event ev=desktop_key(&workspace,key);
+            if(ev==DESKTOP_QUIT){quit=1;break;}
+            if(ev!=DESKTOP_NONE){desktop_log(ev);redraw=1;}
+        }
+        struct mouse_event mouse;
+        while(!quit&&mouse_read(&mouse)){
+            enum desktop_event ev=desktop_mouse(&workspace,mouse.dx,mouse.dy,mouse.buttons);
+            if(ev==DESKTOP_QUIT){quit=1;break;}
+            if(ev==DESKTOP_MOVED){if(!moved)desktop_log(ev);moved=1;}
+            else {desktop_log(ev);if(!(mouse.buttons&1))moved=0;}
+            if(ev!=DESKTOP_NONE)redraw=1;
+        }
+        if(!quit&&redraw)console_present(desktop_render(&workspace),(unsigned)workspace.w,(unsigned)workspace.h);
+        if(!quit)__asm__ volatile("hlt");
+    }
+    mouse_stop();
+    desktop_active=0;console_clear();
+    logstr("NINJA-OS DESKTOP CLOSED; DIAGNOSTIC SHELL\n");
+}
 static void command_execute(char *line){
     char *args=line,*cmd=next_word(&args);
     if(!cmd)return;
@@ -803,7 +856,7 @@ static void command_execute(char *line){
         shell_volumes(disk);return;
     }
     if(next_word(&args)){logstr("UNEXPECTED COMMAND ARGUMENT\n");return;}
-    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY CANCEL ABOUT CLEAR HALT\n");
+    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP CANCEL ABOUT CLEAR HALT\n");
     else if(equal(cmd,"mem"))shell_memory();
     else if(equal(cmd,"ticks")){logstr("PIT TICKS: ");logdec(timer_ticks());emit('\n');}
     else if(equal(cmd,"cpu"))log_cpu();
@@ -813,6 +866,7 @@ static void command_execute(char *line){
     else if(equal(cmd,"ide0"))shell_read0(1);
     else if(equal(cmd,"parts"))shell_parts();
     else if(equal(cmd,"about"))logstr(BUILD_ID "\nDISK WRITES ONLY ON CONFIRMED FORMAT/CREATE/DEPLOY OR EXPLICIT SAVELOG\n");
+    else if(equal(cmd,"desktop"))desktop_session();
     else if(equal(cmd,"clear"))console_clear();
     else if(equal(cmd,"halt")){logstr("HALTING SAFELY.\n");halt_forever();}
     else logstr("UNKNOWN COMMAND. TYPE HELP.\n");
@@ -1041,6 +1095,7 @@ __attribute__((noreturn)) void kernel_main(uint32_t magic,uint32_t info){
         for(unsigned i=0;i<100000000&&timer_ticks()-start<100;i++)__asm__ volatile("pause");
         finish_splash();
     }
-    logstr("NINJA-OS BOOT MILESTONE 13 REACHED\n");
+    logstr("NINJA-OS BOOT MILESTONE 14 REACHED\n");
+    if(cmd&&contains_word(cmd+8,read32(cmd+4)-8,"desktop"))desktop_session();
     shell_loop();
 }

@@ -1,10 +1,15 @@
 #include "devices.h"
+#include "desktop.h"
 #include <stdint.h>
 static volatile uint64_t ticks;
 static volatile unsigned head,tail;
 static char queue[128];
 static uint8_t shifts,caps,extended,pause_bytes;
 static int keyboard_present;
+static int mouse_present;
+static unsigned mouse_head,mouse_tail,mouse_byte;
+static uint8_t packet[3];
+static struct mouse_event mouse_queue[64];
 static inline void out(uint16_t port,uint8_t v){__asm__ volatile("outb %0,%1"::"a"(v),"Nd"(port));}
 static inline uint8_t in(uint16_t port){uint8_t v;__asm__ volatile("inb %1,%0":"=a"(v):"Nd"(port));return v;}
 static void io_wait(void){out(0x80,0);}
@@ -49,7 +54,7 @@ static int ps2_init(void){
     return 1;
 }
 static const char keys[128]={
- [0x02]='1',[0x03]='2',[0x04]='3',[0x05]='4',[0x06]='5',[0x07]='6',[0x08]='7',[0x09]='8',[0x0a]='9',[0x0b]='0',
+ [0x01]=27,[0x0f]=9,[0x02]='1',[0x03]='2',[0x04]='3',[0x05]='4',[0x06]='5',[0x07]='6',[0x08]='7',[0x09]='8',[0x0a]='9',[0x0b]='0',
  [0x0c]='-',[0x0d]='=',[0x0e]='\b',[0x10]='q',[0x11]='w',[0x12]='e',[0x13]='r',[0x14]='t',[0x15]='y',[0x16]='u',
  [0x17]='i',[0x18]='o',[0x19]='p',[0x1a]='[',[0x1b]=']',[0x1c]='\n',[0x1e]='a',[0x1f]='s',[0x20]='d',[0x21]='f',
  [0x22]='g',[0x23]='h',[0x24]='j',[0x25]='k',[0x26]='l',[0x27]=';',[0x28]='\'',[0x29]='`',[0x2b]='\\',
@@ -62,7 +67,15 @@ static void scancode(uint8_t b){
     if(pause_bytes){pause_bytes--;return;}
     if(b==0xe1){pause_bytes=5;return;}
     if(b==0xe0){extended=1;return;}
-    if(extended){extended=0;if(b==0x1c)enqueue('\n');return;}
+    if(extended){extended=0;
+        if(b==0x1c)enqueue('\n');
+        else if(b==0x48)enqueue((char)DESKTOP_KEY_UP);
+        else if(b==0x50)enqueue((char)DESKTOP_KEY_DOWN);
+        else if(b==0x4b)enqueue((char)DESKTOP_KEY_LEFT);
+        else if(b==0x4d)enqueue((char)DESKTOP_KEY_RIGHT);
+        return;
+    }
+    if(b>=0x3b&&b<=0x3f){enqueue((char)(DESKTOP_KEY_F1+b-0x3b));return;}
     if(b==0x2a){shifts|=1;return;}if(b==0x36){shifts|=2;return;}
     if(b==0xaa){shifts&=(uint8_t)~1;return;}if(b==0xb6){shifts&=(uint8_t)~2;return;}
     if(b==0x3a){caps^=1;return;}
@@ -71,12 +84,80 @@ static void scancode(uint8_t b){
     if(c>='a'&&c<='z'&&((shifts!=0)^caps))c-=32;
     if(c)enqueue(c);
 }
+static void mouse_packet(uint8_t b){
+    if(!mouse_byte&&!(b&8))return;
+    packet[mouse_byte++]=b;
+    if(mouse_byte!=3)return;
+    mouse_byte=0;
+    if(packet[0]&0xc0)return;
+    int dx=(int)packet[1]-(packet[0]&0x10?256:0);
+    int dy=(int)packet[2]-(packet[0]&0x20?256:0);
+    unsigned next=(mouse_head+1)%64;
+    if(next!=mouse_tail){
+        mouse_queue[mouse_head]=(struct mouse_event){dx,-dy,packet[0]&7u};
+        mouse_head=next;
+    }
+}
 static void poll_keyboard(void){
-    uint8_t s=in(0x64);
-    if(s!=0xff&&(s&1)){uint8_t b=in(0x60);if(!(s&0xe0))scancode(b);}
+    for(unsigned i=0;i<32;i++){
+        uint8_t s=in(0x64);
+        if(s==0xff||!(s&1))break;
+        uint8_t b=in(0x60);
+        if(s&0xc0)continue;
+        if(s&0x20){if(mouse_present)mouse_packet(b);}
+        else scancode(b);
+    }
+}
+/* AUX is enabled only for the graphical session. IRQ12 stays masked; the
+ * 100 Hz PIT-driven main loop polls the shared controller. Never reset the
+ * controller or change the first-port keyboard configuration. */
+static int mouse_command(uint8_t v){
+    for(unsigned attempt=0;attempt<2;attempt++){
+        if(!command(0xd4)||!data(v))return 0;
+        for(unsigned i=0;i<I8042_POLLS;i++){
+            uint8_t s=in(0x64);
+            if(s==0xff)return 0;
+            if(s&1){
+                uint8_t b=in(0x60);
+                if(s&0xc0)continue;
+                if(!(s&0x20)){scancode(b);continue;}
+                if(b==0xfa)return 1;
+                if(b==0xfe)break;
+            }
+            __asm__ volatile("pause");
+        }
+    }
+    return 0;
+}
+int mouse_start(void){
+    if(!keyboard_present)return 0;
+    uint64_t flags;
+    __asm__ volatile("pushfq;pop %0;cli":"=r"(flags)::"memory");
+    mouse_present=0;mouse_head=mouse_tail=mouse_byte=0;
+    poll_keyboard();
+    if(command(0xa8)&&mouse_command(0xf6)&&mouse_command(0xf4))mouse_present=1;
+    else (void)command(0xa7);
+    if(flags&(1u<<9))__asm__ volatile("sti":::"memory");
+    return mouse_present;
+}
+void mouse_stop(void){
+    uint64_t flags;
+    __asm__ volatile("pushfq;pop %0;cli":"=r"(flags)::"memory");
+    if(mouse_present){(void)mouse_command(0xf5);(void)command(0xa7);}
+    mouse_present=0;mouse_head=mouse_tail=mouse_byte=0;
+    if(flags&(1u<<9))__asm__ volatile("sti":::"memory");
+}
+int mouse_read(struct mouse_event *event){
+    uint64_t flags;
+    __asm__ volatile("pushfq;pop %0;cli":"=r"(flags)::"memory");
+    if(mouse_present)poll_keyboard();
+    int found=mouse_head!=mouse_tail;
+    if(found){*event=mouse_queue[mouse_tail];mouse_tail=(mouse_tail+1)%64;}
+    if(flags&(1u<<9))__asm__ volatile("sti":::"memory");
+    return found;
 }
 int legacy_devices_init(void){
-    ticks=0;head=tail=0;shifts=caps=extended=pause_bytes=0;
+    ticks=0;head=tail=0;mouse_present=0;mouse_head=mouse_tail=mouse_byte=0;shifts=caps=extended=pause_bytes=0;
     /* Mask IRQs before changing firmware controller settings. */
     out(0x21,0xff);out(0xa1,0xff);
     keyboard_present=ps2_init();

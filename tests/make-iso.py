@@ -17,11 +17,12 @@ with tempfile.TemporaryDirectory() as temp:
         modules+=f" module2 /boot/{source.name} {kind}\n"
     normal='menuentry "Ninja-OS" {\n multiboot2 /boot/kernel.elf splash\n'+modules+' boot\n}\n'
     diagnostic='menuentry "Ninja-OS - text diagnostics" {\n multiboot2 /boot/kernel.elf diagnostic\n'+modules+' boot\n}\n'
+    desktop='menuentry "Ninja-OS - graphical desktop" {\n multiboot2 /boot/kernel.elf splash desktop\n'+modules+' boot\n}\n'
     panic='menuentry "Ninja-OS - intentional crash test" {\n multiboot2 /boot/kernel.elf panic-test\n boot\n}\n'
     (root/"boot/grub/grub.cfg").write_text(
         "set timeout=3\nset default="+("2" if mode=="panic-test" else "0")+"\n"+
         "insmod all_video\nset gfxmode=1024x768x32,auto\n"
         "if loadfont /boot/grub/fonts/unicode.pf2; then\n insmod gfxterm\n terminal_output gfxterm\nfi\n"
-        "set gfxpayload=keep\n"+normal+diagnostic+panic
+        "set gfxpayload=keep\n"+normal+diagnostic+panic+desktop
     )
     subprocess.run(["grub-mkrescue","-o",output,str(root)],check=True)
