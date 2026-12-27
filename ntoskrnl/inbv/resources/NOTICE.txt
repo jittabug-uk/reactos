@@ -1,0 +1,9 @@
+Original ReactOS boot splash copyright notice:
+Copyright (c) 1996-2026
+ReactOS Team & Contributors
+
+Ninja-OS boot splash artwork and branding:
+Copyright (c) 2027
+Ninja-OS Team & Contributors
+
+Existing source-code copyright notices and license terms remain unchanged.
