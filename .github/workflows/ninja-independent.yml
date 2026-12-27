@@ -1,0 +1,65 @@
+name: Ninja-OS Independent Kernel v0.1
+on:
+  workflow_dispatch:
+  push:
+    branches: [ninja-independent-kernel-v0.1]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build and ISO tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc binutils make python3 grub-pc-bin grub-efi-amd64-bin grub-common xorriso mtools
+      - name: Compile independent AMD64 kernel and run unit tests
+        run: make test
+      - name: Generate BIOS and UEFI rescue ISOs
+        run: |
+          make iso panic-iso
+          sha256sum build/*.iso > build/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ninja-OS-independent-v0.1
+          path: |
+            build/Ninja-OS-v0.1.iso
+            build/Ninja-OS-v0.1-panic-test.iso
+            build/kernel.elf
+            build/SHA256SUMS
+          retention-days: 30
+  boot:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {firmware: bios, mode: normal, memory: 4096}
+          - {firmware: uefi, mode: normal, memory: 4096}
+          - {firmware: bios, mode: panic, memory: 4096}
+          - {firmware: uefi, mode: panic, memory: 4096}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Ninja-OS-independent-v0.1
+          path: build
+      - name: Install QEMU and UEFI firmware
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 ovmf
+      - name: Test independent boot and crash capture
+        run: |
+          iso=build/Ninja-OS-v0.1.iso
+          if [ "${{ matrix.mode }}" = panic ]; then iso=build/Ninja-OS-v0.1-panic-test.iso; fi
+          python3 tests/smoke.py "$iso" "${{ matrix.firmware }}" "${{ matrix.mode }}" "${{ matrix.memory }}" diagnostics
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Ninja-OS-v0.1-${{ matrix.firmware }}-${{ matrix.mode }}-${{ matrix.memory }}mb
+          path: diagnostics/
+          retention-days: 30
