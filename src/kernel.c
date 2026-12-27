@@ -856,7 +856,20 @@ __attribute__((noreturn)) void kernel_main(uint32_t magic,uint32_t info){
     console_ready=1;
     if(cmd&&contains_word(cmd+8,read32(cmd+4)-8,"splash"))splash_active=console_splash_begin();
     if(splash_active){console_splash_progress(1,5,"READING BOOT INFORMATION");logstr("NINJA-OS SPLASH READY\n");}
-    else for(uint32_t i=0;i<ninja_report.length;i++)console_char(ninja_report.text[i]);
+    else {
+        for(uint32_t i=0;i<ninja_report.length;i++)console_char(ninja_report.text[i]);
+        if(cmd&&contains_word(cmd+8,read32(cmd+4)-8,"splash")){
+            logstr("NINJA-OS SPLASH UNAVAILABLE; USING DIAGNOSTICS\n");
+            if(fb&&read32(fb+4)>=32){
+                field("FRAMEBUFFER ADDRESS ",framebuffer_base);
+                logstr("FRAMEBUFFER TYPE ");logdec(fb[29]);logstr(" BPP ");logdec(fb[28]);emit('\n');
+                logstr("FRAMEBUFFER WIDTH ");logdec(read32(fb+20));logstr(" HEIGHT ");logdec(read32(fb+24));emit('\n');
+                if(read32(fb+4)>=38&&fb[29]==1){
+                    logstr("FRAMEBUFFER RGB CHANNELS ");for(unsigned i=0;i<6;i++){logdec(fb[32+i]);emit(' ');}emit('\n');
+                }
+            }else logstr("NO MULTIBOOT FRAMEBUFFER TAG\n");
+        }
+    }
     logstr("[OK] BOOT TAGS VALIDATED\n");
     logstr(efi?"FIRMWARE: UEFI\n":"FIRMWARE: LEGACY OR UNSPECIFIED\n");
     log_cpu();

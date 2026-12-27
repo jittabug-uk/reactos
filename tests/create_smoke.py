@@ -174,7 +174,11 @@ with tempfile.TemporaryDirectory(prefix="ninja-create-") as td:
     assert run(["ntfscat",vol,"/BIG.TXT"])==b"a"*512
     assert "DOCS" in run(["ntfsls","-a",vol]).decode()
     print(run(["ntfsinfo","-F","/DOCS",vol]).decode())
-    assert not run(["ntfsls","-p","/DOCS",vol]).strip()
+    # NTFS tools may synthesize "." and ".." even for a genuinely empty index.
+    # Do not accept any actual child name, and retain the exact tool output.
+    listing=run(["ntfsls","-a","-q","-p","/DOCS",vol]).decode()
+    print("External empty directory listing:",repr(listing))
+    assert all(line.strip() in ("",".","..","/DOCS:") for line in listing.splitlines()),listing
     verify(vol)
     extended=vol.read_bytes()
     extended_allowed,_=locations(before,(32,33,34,35))
