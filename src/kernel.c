@@ -11,10 +11,11 @@
 #include "volume.h"
 #include "fat32.h"
 #include "ntfs_recipe.h"
+#include "ntfs.h"
 #define MULTIBOOT2_MAGIC 0x36d76289U
 #define MAP_LIMIT 0x100000000ULL
 #define MAX_MBI 0x100000U
-#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.6"
+#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.7"
 
 struct __attribute__((packed)) idt_gate {
     uint16_t offset_low,selector;
@@ -336,6 +337,82 @@ static void shell_volumes(unsigned disk){
     }
     logstr("NO DISK WRITES\n");
 }
+/* The NTFS reader receives only a partition-bounded read callback. */
+struct ntfs_context {const struct ahci_disk *disk;uint64_t first,sectors;};
+static struct ntfs_fs ntfs;
+static struct ntfs_context ntfs_ctx;
+static int ntfs_sector(void *opaque,uint64_t lba,uint8_t data[512]){
+    struct ntfs_context *c=opaque;
+    return lba<c->sectors&&ahci_read(c->disk,c->first+lba,data);
+}
+static int ntfs_select(unsigned disk,unsigned part){
+    if(disk>=ahci_probe()){logstr("NO SUCH AHCI DISK\n");return 0;}
+    const struct ahci_disk *d=ahci_get(disk);
+    enum part_kind k=partition_read(read_sata,(void *)d,d->sectors,&partitions);
+    if(k!=PART_MBR&&k!=PART_GPT){logstr("NO VALID PRIMARY PARTITION TABLE\n");return 0;}
+    for(unsigned i=0;i<partitions.count;i++){
+        const struct partition *p=&partitions.entries[i];
+        if(p->index!=part)continue;
+        ntfs_ctx=(struct ntfs_context){d,p->first,p->last-p->first+1};
+        if(ntfs_open(&ntfs,ntfs_sector,&ntfs_ctx,ntfs_ctx.sectors))return 1;
+        logstr("NTFS READ REFUSED: ");logstr(ntfs.error);emit('\n');return 0;
+    }
+    logstr("NO SUCH PRIMARY PARTITION\n");return 0;
+}
+static void ntfs_entry(void *ctx,uint64_t id,int directory,const char *name){
+    (void)ctx;
+    logstr("MFT ");logdec(id);logstr(directory?" DIR ":" FILE ");logstr(name);emit('\n');
+}
+static int record_number(const char *s,uint64_t *n){
+    if(!s||!*s)return 0;
+    uint64_t v=0,limit=UINT64_C(0xffffffffffff);
+    for(;*s;s++){
+        if(*s<'0'||*s>'9'||v>(limit-(unsigned)(*s-'0'))/10)return 0;
+        v=v*10+(unsigned)(*s-'0');
+    }
+    *n=v;return 1;
+}
+static void shell_ntfs(const char *cmd,char *args){
+    unsigned disk,part;
+    uint64_t id=5;
+    int info=equal(cmd,"ntfs"),cat=equal(cmd,"cat");
+    if(!number(next_word(&args),&disk)||!number(next_word(&args),&part)||!part){
+        logstr("USAGE: NTFS DISK PART; DIR DISK PART [MFT]; CAT DISK PART MFT\n");return;
+    }
+    char *arg=next_word(&args);
+    if((info&&arg)||(cat&&!arg)||(arg&&!record_number(arg,&id))||next_word(&args)){
+        logstr("USAGE: NTFS DISK PART; DIR DISK PART [MFT]; CAT DISK PART MFT\n");return;
+    }
+    if(!ntfs_select(disk,part))return;
+    logstr("[OK] NTFS MFT AND ROOT RECORD VALIDATED\n");
+    if(info){
+        logstr("MFT RECORD BYTES: ");logdec(ntfs.record_bytes);emit('\n');
+        logstr("MFT STREAM BYTES: ");logdec(ntfs.mft.size);emit('\n');
+        logstr("MFT DATA RUNS: ");logdec(ntfs.mft.count);emit('\n');
+    }else if(cat){
+        uint8_t data[NTFS_PREVIEW_LIMIT];unsigned got;uint64_t size;
+        if(ntfs_preview(&ntfs,id,data,&got,&size)){
+            logstr("FILE BYTES: ");logdec(size);logstr("; PREVIEW BYTES: ");logdec(got);emit('\n');
+            uint32_t hash=2166136261u;
+            for(unsigned i=0;i<got;i++){hash=(hash^data[i])*16777619u;}
+            logstr("PREVIEW FNV1A32 ");short_hex(hash,8);emit('\n');
+            logstr("===== FILE PREVIEW =====\n");
+            for(unsigned i=0;i<got;i++){
+                uint8_t c=data[i];
+                if(c=='\r')continue;
+                emit(c=='\n'?'\n':c>=32&&c<127?(char)c:'.');
+            }
+            logstr("\n===== END FILE PREVIEW =====\n");
+            if(size>got)logstr("PREVIEW TRUNCATED\n");
+        }else{logstr("NTFS READ REFUSED: ");logstr(ntfs.error);emit('\n');}
+    }else{
+        unsigned count;
+        if(ntfs_list(&ntfs,id,ntfs_entry,NULL,&count)){
+            logstr("[OK] DIRECTORY INDEX VALIDATED; ENTRIES: ");logdec(count);emit('\n');
+        }else{logstr("NTFS DIRECTORY INCOMPLETE: ");logstr(ntfs.error);emit('\n');}
+    }
+    logstr("READ ONLY - NO DISK WRITES\n");
+}
 static struct ntfs_recipe recipes[4];
 static unsigned recipe_count;
 static const struct ntfs_recipe *find_recipe(uint64_t first,uint64_t len){
@@ -458,13 +535,14 @@ static void command_execute(char *line){
     pending.active=0; /* any other command cancels the prior preview */
     if(equal(cmd,"format")){format_preview(args);return;}
     if(equal(cmd,"cancel")){logstr("FORMAT CANCELLED - NO WRITES\n");return;}
+    if(equal(cmd,"ntfs")||equal(cmd,"dir")||equal(cmd,"cat")){shell_ntfs(cmd,args);return;}
     if(equal(cmd,"volumes")){
         char *arg=next_word(&args);unsigned disk=0;
         if((arg&&!number(arg,&disk))||next_word(&args)){logstr("USAGE: VOLUMES [DISK]\n");return;}
         shell_volumes(disk);return;
     }
     if(next_word(&args)){logstr("UNEXPECTED COMMAND ARGUMENT\n");return;}
-    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES FORMAT CANCEL ABOUT CLEAR HALT\n");
+    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT FORMAT CANCEL ABOUT CLEAR HALT\n");
     else if(equal(cmd,"mem"))shell_memory();
     else if(equal(cmd,"ticks")){logstr("PIT TICKS: ");logdec(timer_ticks());emit('\n');}
     else if(equal(cmd,"cpu"))log_cpu();
@@ -654,6 +732,6 @@ __attribute__((noreturn)) void kernel_main(uint32_t magic,uint32_t info){
     ahci_set_framebuffer(framebuffer_base,framebuffer_size);
     pci_scan();
     logstr("[OK] PCI HARDWARE ENUMERATED: ");logdec(pci_total());emit('\n');
-    logstr("NINJA-OS BOOT MILESTONE 6 REACHED\n");
+    logstr("NINJA-OS BOOT MILESTONE 7 REACHED\n");
     shell_loop();
 }

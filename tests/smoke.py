@@ -13,7 +13,7 @@ out=pathlib.Path(a.output).resolve();out.mkdir(parents=True,exist_ok=True)
 log=out/("NinjaOS-Crash.txt" if a.mode=="panic" else "NinjaOS-Boot.txt")
 log.unlink(missing_ok=True)
 # Keep the UNIX path short regardless of checkout directory.
-sock=pathlib.Path("/tmp")/f"ninja-v06-{__import__('os').getpid()}.sock"
+sock=pathlib.Path("/tmp")/f"ninja-v07-{__import__('os').getpid()}.sock"
 sock.unlink(missing_ok=True)
 cmd=["qemu-system-x86_64","-machine","pc,accel=tcg","-cpu",a.cpu+",+hypervisor",
      "-m",str(a.memory),"-smp","1","-display","none","-monitor","none",
@@ -44,6 +44,12 @@ if do_format:
     ntfs=out/"ntfs-before.raw"
     with ntfs.open("wb") as f:f.truncate(fmt_len*512)
     subprocess.run(["mkntfs","-F","-Q","-L","NINJA_TEST","-s","512","-p",str(fmt_start),str(ntfs)],check=True)
+    small_payload=b"NINJA-OS NTFS RESIDENT FILE\n"
+    large_payload=(b"NINJA-OS NTFS NONRESIDENT FILE\n"*180)
+    with tempfile.TemporaryDirectory() as td:
+        for name,payload in (("NINJA.TXT",small_payload),("LARGE.TXT",large_payload)):
+            src=pathlib.Path(td)/name;src.write_bytes(payload)
+            subprocess.run(["ntfscp","-f",str(ntfs),str(src),"/"+name],check=True)
     fmt_before=bytearray(b"\xa5")*((fmt_start+fmt_len+2048)*512)
     fmt_before[446:512]=bytes(66)
     struct.pack_into("<B3xB3xII",fmt_before,446,0x80,0x07,2048,2048)
@@ -88,10 +94,14 @@ if a.firmware=="uefi":
     if not fw:raise SystemExit("OVMF firmware files not found")
     vars=out/"OVMF_VARS.fd";shutil.copyfile(fw[1],vars)
     cmd+=["-drive",f"if=pflash,format=raw,readonly=on,file={fw[0]}","-drive",f"if=pflash,format=raw,file={vars}"]
-common=["NINJA-OS INDEPENDENT KERNEL V0.6","[OK] X86-64 LONG MODE","[OK] EXCEPTION HANDLERS INSTALLED","[OK] BOOT TAGS VALIDATED",
+common=["NINJA-OS INDEPENDENT KERNEL V0.7","[OK] X86-64 LONG MODE","[OK] EXCEPTION HANDLERS INSTALLED","[OK] BOOT TAGS VALIDATED",
         "[OK] EARLY REPORT BUFFER READY",
         "FIRMWARE: UEFI" if a.firmware=="uefi" else "FIRMWARE: LEGACY OR UNSPECIFIED"]
 if a.cpu=="SandyBridge": common+=["CPU VENDOR: GenuineIntel"]
+def preview_fnv(data):
+    h=2166136261
+    for b in data:h=((h^b)*16777619)&0xffffffff
+    return h
 def content():return log.read_text(errors="replace") if log.exists() else ""
 def wait_markers(q,required,seconds,start=0):
     end=time.monotonic()+seconds
@@ -129,7 +139,7 @@ with (out/"qemu.log").open("wb") as qlog:
                        "[OK] PS/2 KEYBOARD INITIALIZED","[OK] TIMER INTERRUPTS RECEIVED",
                        "[OK] PCI HARDWARE ENUMERATED:","VERIFIED NTFS FORMAT RECIPES: 2",
                        "[OK] HIGH MEMORY ABOVE 4 GiB SELF TEST" if a.memory>=4096 else "NO USABLE RAM ABOVE 4 GiB",
-                       "NINJA-OS BOOT MILESTONE 6 REACHED","NINJA-OS SHELL READY","NINJA> "],150)
+                       "NINJA-OS BOOT MILESTONE 7 REACHED","NINJA-OS SHELL READY","NINJA> "],150)
             with socket.socket(socket.AF_UNIX) as s:
                 s.settimeout(10);s.connect(str(sock))
                 with s.makefile("rwb") as io:
@@ -137,7 +147,7 @@ with (out/"qemu.log").open("wb") as qlog:
                     if "QMP" not in hello:raise RuntimeError("invalid QMP greeting")
                     qmp_call(io,"qmp_capabilities")
                     send_command(io,"help")
-                    wait_markers(q,["NINJA> help","COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES FORMAT CANCEL ABOUT CLEAR HALT"],10)
+                    wait_markers(q,["NINJA> help","COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT FORMAT CANCEL ABOUT CLEAR HALT"],10)
                     send_command(io,"mem")
                     wait_markers(q,["NINJA> mem\nFREE MAPPED 4K PAGES: ","FREE MAPPED RAM MiB: "],10)
                     send_command(io,"ticks")
@@ -171,6 +181,24 @@ with (out/"qemu.log").open("wb") as qlog:
                     if do_format:
                         send_command(io,"volumes 1")
                         wait_markers(q,["NINJA> volumes 1","NTFS BOOT SECTOR RECOGNIZED"],30)
+                        start=len(content())
+                        send_command(io,"ntfs 1 2")
+                        wait_markers(q,["[OK] NTFS MFT AND ROOT RECORD VALIDATED","MFT RECORD BYTES: 1024","READ ONLY - NO DISK WRITES"],30,start)
+                        start=len(content())
+                        send_command(io,"dir 1 2")
+                        listing=wait_markers(q,["FILE NINJA.TXT","FILE LARGE.TXT","[OK] DIRECTORY INDEX VALIDATED"],30,start)
+                        listing_slice=listing[start:]
+                        for name,payload in (("NINJA.TXT",small_payload),("LARGE.TXT",large_payload)):
+                            match=re.search(r"MFT (\d+) FILE "+re.escape(name),listing_slice)
+                            if not match:raise RuntimeError("missing directory record "+name)
+                            start=len(content())
+                            send_command(io,"cat 1 2 "+match.group(1))
+                            expected=payload[:1024]
+                            wait_markers(q,[f"FILE BYTES: {len(payload)}; PREVIEW BYTES: {len(expected)}",
+                                f"PREVIEW FNV1A32 {preview_fnv(expected):08X}","===== END FILE PREVIEW ====="],30,start)
+                        if hashlib.sha256(fmt_path.read_bytes()).hexdigest()!=fmt_hash:
+                            raise RuntimeError("NTFS reader modified disk")
+                        print("PASS: actual NTFS resident and nonresident file previews and unchanged source disk")
                         send_command(io,"format ntfs 0 1")
                         wait_markers(q,["FORMAT REQUIRES A VALID MBR TABLE; NO WRITES"],20)
                         send_command(io,"format fat32 1 1")
@@ -213,6 +241,9 @@ with (out/"qemu.log").open("wb") as qlog:
                             start=len(content())
                             send_command(io,f"volumes {target}")
                             wait_markers(q,["NTFS BOOT SECTOR RECOGNIZED"],30,start)
+                            start=len(content())
+                            send_command(io,f"dir {target} 2")
+                            wait_markers(q,["[OK] NTFS MFT AND ROOT RECORD VALIDATED","[OK] DIRECTORY INDEX VALIDATED","READ ONLY - NO DISK WRITES"],30,start)
                     send_command(io,"halt")
                     wait_markers(q,["NINJA> halt","HALTING SAFELY."],10)
             if "NINJA-OS CRASH REPORT" in content():raise RuntimeError("unexpected crash")

@@ -89,6 +89,7 @@ def make(name,out):
                     f.seek(lba*512);assert f.read(len(payload))==payload
                     g.seek(lba*512);g.write(payload)
             checks(rebuilt)
+            subprocess.run([str(out.parent / "ntfs-image-test"),str(rebuilt)],check=True)
             assert subprocess.check_output(["ntfscat","-i","6",str(rebuilt)])==bitmap
             out.write_bytes(recipe)
             print(f"PASS: {name} NTFS recipe start={start} sectors={sectors}, {count} extents, {written} metadata bytes, {len(recipe)} recipe bytes")
