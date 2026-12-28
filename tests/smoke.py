@@ -149,7 +149,7 @@ with (out/"qemu.log").open("wb") as qlog:
                     if "QMP" not in hello:raise RuntimeError("invalid QMP greeting")
                     qmp_call(io,"qmp_capabilities")
                     send_command(io,"help")
-                    wait_markers(q,["NINJA> help","COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 CANCEL ABOUT CLEAR HALT"],10)
+                    wait_markers(q,["NINJA> help","COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST CANCEL ABOUT CLEAR HALT"],10)
                     send_command(io,"mem")
                     wait_markers(q,["NINJA> mem\nFREE MAPPED 4K PAGES: ","FREE MAPPED RAM MiB: "],10)
                     send_command(io,"ticks")
@@ -164,6 +164,14 @@ with (out/"qemu.log").open("wb") as qlog:
                     if len(counts)<2 or counts[1]<=counts[0]:raise RuntimeError("PIT timer did not advance")
                     send_command(io,"pci")
                     wait_markers(q,["NINJA> pci","PCI DEVICES: "],15)
+                    if a.firmware=="bios" and a.memory==1024:
+                        send_command(io,"netdevices")
+                        wait_markers(q,["NINJA> netdevices","NETWORK CONTROLLERS: ","HARDWARE NETWORK DRIVERS NOT ENABLED"],15)
+                        send_command(io,"nettest")
+                        wait_markers(q,["LWIP 2.2.0 (REACTOS 0.4.16 SOURCE) - ISOLATED ETHERNET TEST",
+                            "[OK] ARP","[OK] ICMP","[OK] CORRUPT CHECKSUM REJECTED","[OK] UDP RECEIVE",
+                            "[OK] DHCP DISCOVER FRAME","NO PHYSICAL NETWORK CONNECTION OR DISK WRITES"],20)
+
                     send_command(io,"disks")
                     required=["NINJA> disks","IDE CONTROLLER","READABLE ATA DISKS: 1","ATA DISK 0"]
                     if a.firmware=="bios":required+=["AHCI CONTROLLER","AHCI SATA READS; GUARDED FORMAT","SATA LINK UP PORT 0","READABLE AHCI DISKS: 3" if do_format else "READABLE AHCI DISKS: 1","AHCI DISK 0 PORT 0"]

@@ -56,6 +56,7 @@ with tempfile.TemporaryDirectory(prefix="ninja-disk-") as temp:
     for source,dest in ((build/"kernel.elf","::/boot/kernel.elf"),(cfg,"::/boot/grub/grub.cfg"),
                         (font,"::/boot/grub/fonts/unicode.pf2"),(efi,"::/EFI/BOOT/BOOTX64.EFI")):
         run("mcopy","-i",fat,source,dest)
+    run("mcopy","-i",fat,pathlib.Path(__file__).resolve().parents[1]/"third_party/lwip/NOTICES.txt","::/LWIP-NOTICES.TXT")
     with ntfs.open("xb") as f:f.truncate(data_count*512)
     run("mkntfs","-F","-Q","-L","NINJA-OS","-c","4096","-s","512","-p",data_first,"-H","255","-S","63",ntfs)
     run("ntfscp","-f",ntfs,build/"NINJALOG.BIN","/NINJALOG.BIN")

@@ -1,4 +1,4 @@
-"""Use GRUB's standard BIOS and UEFI loader, no ReactOS files."""
+"""Use GRUB's standard BIOS and UEFI loader, with the independent kernel."""
 import pathlib, shutil, subprocess, sys, tempfile
 kernel,output,mode,*recipes=sys.argv[1:]
 for tool in ("grub-mkrescue","grub-file","xorriso","mformat"):
@@ -9,6 +9,7 @@ with tempfile.TemporaryDirectory() as temp:
     root=pathlib.Path(temp)
     (root/"boot/grub").mkdir(parents=True)
     shutil.copyfile(kernel,root/"boot/kernel.elf")
+    shutil.copyfile(pathlib.Path(__file__).resolve().parents[1]/"third_party/lwip/NOTICES.txt",root/"LWIP-NOTICES.TXT")
     modules=""
     for recipe in recipes:
         source=pathlib.Path(recipe)

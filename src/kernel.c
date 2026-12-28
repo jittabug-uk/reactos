@@ -17,6 +17,7 @@
 #include "desktop.h"
 #include "usb.h"
 #include "storage.h"
+#include "network.h"
 #define MULTIBOOT2_MAGIC 0x36d76289U
 #define MAP_LIMIT 0x100000000ULL
 #define MAX_MBI 0x100000U
@@ -114,6 +115,37 @@ __attribute__((noreturn)) void kernel_exception(const struct trap_frame *f){
     field("R10 ",f->r10);field("R11 ",f->r11);field("R12 ",f->r12);
     field("R13 ",f->r13);field("R14 ",f->r14);field("R15 ",f->r15);
     panic_footer();
+}
+/* lwIP runs only in the shell context, never in an interrupt. */
+uint32_t sys_now(void){return (uint32_t)(timer_ticks()*10);}
+uint32_t ninja_net_rand(void){
+    /* This is a protocol transaction ID PRNG for the isolated test adapter,
+       not a cryptographic random number generator. */
+    static uint32_t state=0x4e494e4a;
+    state^=(uint32_t)timer_ticks();state^=state<<13;state^=state>>17;state^=state<<5;
+    return state;
+}
+void ninja_net_assert(const char *message){panic(message);}
+static void shell_nettest(void){
+    const unsigned result=network_selftest();
+    logstr("LWIP 2.2.0 (REACTOS 0.4.16 SOURCE) - ISOLATED ETHERNET TEST\n");
+    logstr(result&NET_TEST_ARP?"[OK] ARP\n":"[FAIL] ARP\n");
+    logstr(result&NET_TEST_ICMP?"[OK] ICMP\n":"[FAIL] ICMP\n");
+    logstr(result&NET_TEST_BAD_CHECKSUM?"[OK] CORRUPT CHECKSUM REJECTED\n":"[FAIL] CORRUPT CHECKSUM REJECTED\n");
+    logstr(result&NET_TEST_UDP?"[OK] UDP RECEIVE\n":"[FAIL] UDP RECEIVE\n");
+    logstr(result&NET_TEST_DHCP?"[OK] DHCP DISCOVER FRAME\n":"[FAIL] DHCP DISCOVER FRAME\n");
+    logstr("NO PHYSICAL NETWORK CONNECTION OR DISK WRITES\n");
+}
+static void shell_netdevices(void){
+    unsigned n=0;
+    for(unsigned i=0;i<pci_count();i++){
+        const struct pci_device *d=pci_get(i);
+        if(d->class_code!=2)continue;
+        logstr(d->subclass==0?"ETHERNET PCI ":"NETWORK PCI ");
+        loghex(d->vendor);logstr(":");loghex(d->device_id);emit('\n');n++;
+    }
+    logstr("NETWORK CONTROLLERS: ");logdec(n);emit('\n');
+    logstr("HARDWARE NETWORK DRIVERS NOT ENABLED\n");
 }
 /* Multiboot2 data is little-endian; avoid unaligned C pointer reads. */
 static uint32_t read32(const uint8_t *p){
@@ -1170,11 +1202,13 @@ static void command_execute(char *line){
         shell_volumes(disk);return;
     }
     if(next_word(&args)){logstr("UNEXPECTED COMMAND ARGUMENT\n");return;}
-    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 CANCEL ABOUT CLEAR HALT\n");
+    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST CANCEL ABOUT CLEAR HALT\n");
     else if(equal(cmd,"mem"))shell_memory();
     else if(equal(cmd,"ticks")){logstr("PIT TICKS: ");logdec(timer_ticks());emit('\n');}
     else if(equal(cmd,"cpu"))log_cpu();
     else if(equal(cmd,"pci"))shell_pci();
+    else if(equal(cmd,"netdevices"))shell_netdevices();
+    else if(equal(cmd,"nettest"))shell_nettest();
     else if(equal(cmd,"disks"))shell_disks();
     else if(equal(cmd,"read0"))shell_read0(0);
     else if(equal(cmd,"ide0"))shell_read0(1);

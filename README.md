@@ -1,3 +1,37 @@
+# Networking checkpoint — v0.23 development
+
+**Direct source reuse:** the original lwIP 2.2.0 IPv4 core and required
+headers from the supplied ReactOS-0.4.16-src.zip, directory
+`drivers/network/tcpip/lwip`, are included in `third_party/lwip` without
+modification. The original COPYING and all extracted copyright/license
+notices are retained, with notices also placed on the rescue ISO and
+installed boot partition. SOURCE-SHA256 records the original file bytes.
+The independently written kernel remains the operating-system kernel;
+this imports a network protocol library, not the ReactOS kernel.
+
+The new freestanding, polling-only binding builds TCP, UDP, IPv4, ARP,
+ICMP, DHCP and DNS. `NETTEST` exercises real protocol code against an
+isolated in-memory Ethernet interface: ARP request/reply, ICMP echo/reply,
+corrupt checksum refusal, UDP delivery and a DHCP DISCOVER frame.
+The host test repeats the full sequence; a BIOS QEMU boot test checks the
+kernel command. DHCP lease acquisition, TCP connections and DNS queries
+are not yet tested. There is no real network interface or Internet access
+in this checkpoint; no networking is started automatically.
+
+`NETDEVICES` lists detected PCI network controller vendor/device IDs
+without configuring or sending traffic to them. On the Acer this identifies
+the actual Ethernet and Wi-Fi chipsets to target next.
+
+ReactOS WLAN API implementation is not a ready-to-use radio driver:
+`base/services/wlansvc/rpcserver.c` returns ERROR_CALL_NOT_IMPLEMENTED for
+_RpcConnect and _RpcDisconnect; the scan request is commented out. Its
+NDIS drivers and WLAN RPC service require NT/NDIS facilities missing from
+this kernel. The next step is a real Ethernet transport, then a
+chipset-specific Wi-Fi driver and authenticated association. This checkpoint
+does not claim Windows driver compatibility or working Wi-Fi.
+
+---
+
 ## v0.23-dev — integrated development checkpoint 6
 
 Appearance now supports 100%, 125% and 150% desktop UI scaling relative
@@ -253,8 +287,9 @@ new CI deployment tests pass; the Acer must be validated separately.
 # Ninja-OS — independent kernel v0.11
 
 This is the new independent AMD64 kernel ninth milestone, separate from the former
-ReactOS-based prototype. No ReactOS, Windows, or Linux kernel source code is
-included. The code is freestanding C and assembly with a small Multiboot2
+ReactOS-based prototype. No ReactOS, Windows, or Linux kernel implementation is
+included; the later v0.23 networking checkpoint imports third-party lwIP from
+the ReactOS source distribution. The code is freestanding C and assembly with a small Multiboot2
 bootstrap. GRUB is used as a separate third-party bootloader for the first
 milestone rather than writing our own firmware loaders immediately.
 
