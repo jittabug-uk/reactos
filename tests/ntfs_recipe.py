@@ -45,6 +45,8 @@ def make(name,out):
                         "-p",str(start),"-H","255","-S","63",str(src)],check=True)
         report=td/"NINJALOG.BIN";report.write_bytes(seed())
         subprocess.run(["ntfscp","-f",str(src),str(report),"/NINJALOG.BIN"],check=True)
+        catalog=td/"NINJAAPP.BIN";catalog.write_bytes(seed(b"NINJAA01"))
+        subprocess.run(["ntfscp","-f",str(src),str(catalog),"/NINJAAPP.BIN"],check=True)
         checks(src)
         bitmap=subprocess.check_output(["ntfscat","-i","6",str(src)])
         with src.open("rb") as f:
@@ -93,6 +95,9 @@ def make(name,out):
                     g.seek(lba*512);g.write(payload)
             checks(rebuilt)
             subprocess.run([str(out.parent / "ntfs-image-test"),str(rebuilt),"report"],check=True)
+            subprocess.run([str(out.parent / "ntfs-image-test"),str(rebuilt),"apps"],check=True)
+            assert subprocess.check_output(["ntfscat",str(rebuilt),"/NINJAAPP.BIN"])==seed(b"NINJAA01")
+            assert subprocess.check_output(["ntfscat",str(rebuilt),"/NINJALOG.BIN"])==seed()
             assert subprocess.check_output(["ntfscat","-i","6",str(rebuilt)])==bitmap
             out.write_bytes(recipe)
             print(f"PASS: {name} NTFS recipe start={start} sectors={sectors}, {count} extents, {written} metadata bytes, {len(recipe)} recipe bytes")

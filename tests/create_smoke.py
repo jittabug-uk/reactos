@@ -19,6 +19,7 @@ def verify(path):
     assert run(["ntfscat",path,"/HELLO.TXT"])==payload
     assert run(["ntfscat",path,"/ZTEST.TXT"])==b""
     assert run(["ntfscat",path,"/NINJALOG.BIN"])==seed()
+    assert run(["ntfscat",path,"/NINJAAPP.BIN"])==seed(b"NINJAA01")
     names=run(["ntfsls","-a",path]).decode()
     assert "HELLO.TXT" in names and "ZTEST.TXT" in names,names
     for name in ("HELLO.TXT","ZTEST.TXT"):
@@ -148,6 +149,25 @@ def boot(path,stage):
 with tempfile.TemporaryDirectory(prefix="ninja-create-") as td:
     td=pathlib.Path(td);vol=td/"vol.raw"
     volume(vol,"small");before=vol.read_bytes()
+    # A malformed reserved name must never become an exemption from the
+    # ordinary-file checks. A legacy volume without the store still works.
+    legacy=td/"legacy.raw"
+    with legacy.open("wb") as f:f.truncate(GEOMETRIES["small"][1]*512)
+    first=GEOMETRIES["small"][0]
+    run(["mkntfs","-F","-Q","-L","NINJA-OS","-c","4096","-s","512","-p",first,"-H","255","-S","63",legacy])
+    report=td/"report.bin";report.write_bytes(seed())
+    run(["ntfscp","-f",legacy,report,"/NINJALOG.BIN"])
+    print(run([build/"ntfs-create-test",legacy]).decode())
+    assert run(["ntfscat",legacy,"/HELLO.TXT"])==payload
+    assert run(["ntfscat",legacy,"/NINJALOG.BIN"])==seed()
+    legacy.unlink()
+    bad=td/"bad.raw";bad.write_bytes(before)
+    short=td/"short.bin";short.write_bytes(b"not a reserved store")
+    run(["ntfscp","-f",bad,short,"/NINJAAPP.BIN"])
+    corrupted=bad.read_bytes()
+    print(run([build/"ntfs-create-test",bad,"refuse-catalog"]).decode())
+    assert bad.read_bytes()==corrupted
+    bad.unlink()
     allowed,mft=locations(before,(32,33))
     # Validate on real mkntfs layouts, including exact Acer geometry.
     print(run([build/"ntfs-create-test",vol]).decode())

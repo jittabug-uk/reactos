@@ -688,6 +688,29 @@ static void format_confirm(char *args){
             logstr("FILESYSTEM WRITTEN; MBR UPDATE FAILED OR NOT VERIFIED\n");log_ahci_error();return;
         }
     }
+    if(pending.ntfs){
+        /* Byte readback of the recipe isn't enough: actually reopen the
+         * formatted NTFS data partition and validate both empty stores. */
+        uint64_t report_lba,app_lba,id;
+        struct log_info info;
+        const struct log_ops ro={report_file_read,NULL,NULL};
+        if(!ntfs_select(disk,part)||!same_disk(ntfs_ctx.disk,&pending.identity)||
+           ntfs_ctx.first!=pending.first||ntfs_ctx.sectors!=pending.sectors||
+           !ntfs_report_location(&ntfs,&report_lba,&id)||
+           !ntfs_app_location(&ntfs,&app_lba,&id)||
+           report_lba>=ntfs_ctx.sectors||app_lba>=ntfs_ctx.sectors||
+           LOG_FILE_BYTES/512>ntfs_ctx.sectors-report_lba||
+           LOG_FILE_BYTES/512>ntfs_ctx.sectors-app_lba){
+            logstr("NTFS METADATA WRITTEN; RESERVED STORE VALIDATION FAILED.\n");return;
+        }
+        struct report_file_context rc={ntfs_ctx.disk,ntfs_ctx.first+report_lba};
+        struct report_file_context ac={ntfs_ctx.disk,ntfs_ctx.first+app_lba};
+        if(!logstore_read(&ro,&rc,&info,saved_text)||info.sequence||info.length||
+           !appstore_read(&ro,&ac,&info,saved_text)||info.sequence||info.length){
+            logstr("NTFS METADATA WRITTEN; EMPTY STORE VALIDATION FAILED.\n");return;
+        }
+        logstr("[OK] NTFS REPORT AND APPLICATION STORES READY\n");
+    }
     logstr(pending.ntfs?"[OK] NTFS QUICK FORMAT VERIFIED\n":"[OK] FAT32 QUICK FORMAT VERIFIED\n");
     logstr(pending.ntfs?"PARTITION TYPE 07; NO OS BOOTLOADER INSTALLED\n":"PARTITION TYPE 0C; NO BOOTLOADER INSTALLED\n");
 }

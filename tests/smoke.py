@@ -1,6 +1,7 @@
 """Run QEMU from the independent ISO and exercise its keyboard-driven shell."""
 import argparse,hashlib,json,pathlib,re,shutil,socket,struct,subprocess,tempfile,time
 from disk_fixture import mbr_image,gpt_image,fnv
+from log_seed import seed
 from ntfs_recipe import parse,checks,GEOMETRIES
 
 p=argparse.ArgumentParser()
@@ -247,13 +248,16 @@ with (out/"qemu.log").open("wb") as qlog:
                             match=re.search(rf"ERASE {target} 2 ([0-9A-F]{{8}})",txt[start:])
                             if not match:raise RuntimeError("NTFS format token not found")
                             send_command(io,f"erase {target} 2 "+match.group(1).lower())
-                            wait_markers(q,["[OK] NTFS QUICK FORMAT VERIFIED","PARTITION TYPE 07"],300,start)
+                            wait_markers(q,["[OK] NTFS REPORT AND APPLICATION STORES READY","[OK] NTFS QUICK FORMAT VERIFIED","PARTITION TYPE 07"],300,start)
                             start=len(content())
                             send_command(io,f"volumes {target}")
                             wait_markers(q,["NTFS BOOT SECTOR RECOGNIZED"],30,start)
                             start=len(content())
                             send_command(io,f"dir {target} 2")
-                            wait_markers(q,["[OK] NTFS MFT AND ROOT RECORD VALIDATED","[OK] DIRECTORY INDEX VALIDATED","READ ONLY - NO DISK WRITES"],30,start)
+                            wait_markers(q,["[OK] NTFS MFT AND ROOT RECORD VALIDATED","FILE NINJAAPP.BIN","FILE NINJALOG.BIN","[OK] DIRECTORY INDEX VALIDATED","READ ONLY - NO DISK WRITES"],30,start)
+                            start=len(content())
+                            send_command(io,f"appload {target} 2")
+                            wait_markers(q,["APP CATALOG LOADED; GENERATION: 0","READ ONLY - NO DISK WRITES"],30,start)
                     send_command(io,"halt")
                     wait_markers(q,["NINJA> halt","HALTING SAFELY."],10)
             if "NINJA-OS CRASH REPORT" in content():raise RuntimeError("unexpected crash")
@@ -288,7 +292,10 @@ if do_format:
                 v.seek(lba*512);v.write(actual)
             if name=="small":
                 f.seek(first*512);v.seek(0);v.write(f.read(length*512))
-        checks(volume);volume.unlink()
+        checks(volume)
+        assert subprocess.check_output(["ntfscat",str(volume),"/NINJALOG.BIN"])==seed()
+        assert subprocess.check_output(["ntfscat",str(volume),"/NINJAAPP.BIN"])==seed(b"NINJAA01")
+        volume.unlink()
         print(f"PASS: exact {name} NTFS metadata written and independently checked")
     if hash_region(big_path,0,big_first*512)!=big_prefix or hash_region(big_path,(big_first+big_len)*512,(big_disk_sectors-big_first-big_len)*512)!=big_suffix:
         raise SystemExit("FAIL: Acer geometry neighboring partition modified")

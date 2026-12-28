@@ -1,3 +1,19 @@
+## v0.23-dev — integrated development checkpoint 5
+
+New, explicitly confirmed NTFS quick formats at both supported geometries
+(small test image and Acer test SSD) now provision the independent empty
+NINJAAPP.BIN catalog and NINJALOG.BIN crash report. Both are independently
+validated when building the recipes and reopened by the kernel after
+formatting before success is reported. Native file creation protects both
+reserved streams, refuses malformed reserved catalog names and still accepts
+older prepared volumes without a catalog. Package save/reload QEMU tests
+now use the actual format template, not a separately injected catalog.
+
+No existing physical volume is reformatted or automatically migrated.
+Volumes created by an older format require separate non-destructive
+provisioning of NINJAAPP.BIN before persistent application storage is
+available. Only explicitly confirmed writes are supported.
+
 ## v0.23-dev — integrated development checkpoint 4
 
 The graphical App Manager (F7) now has Disk Store (P). Select the SATA

@@ -31,6 +31,13 @@ int main(int argc,char **argv){
     struct ntfs_fs fs;uint64_t id=0;unsigned count,n;uint64_t size;
     uint8_t buf[NTFS_PREVIEW_LIMIT];const uint8_t data[]="ninja-os native resident file";
     assert(ntfs_open(&fs,rd,&s,s.sectors));
+    if(argc==3&&!strcmp(argv[2],"refuse-catalog")){
+        assert(!ntfs_create_small(&fs,"HELLO.TXT",data,sizeof(data)-1,wr,flush,&id));
+        assert(!s.writes&&!s.flushes);
+        assert(fs.error&&strstr(fs.error,"RESERVED CATALOG INVALID"));
+        puts("PASS: malformed reserved catalog refused before any write");
+        fclose(f);return 0;
+    }
     if(argc==5&&!strcmp(argv[2],"large-fault")){
         uint8_t big[NTFS_LARGE_MAX];
         for(unsigned i=0;i<sizeof(big);i++)big[i]=(uint8_t)('A'+i%26);
@@ -93,6 +100,8 @@ int main(int argc,char **argv){
         fclose(f);return 0;
     }
     assert(!ntfs_create_small(&fs,"NINJALOG.BIN",data,sizeof(data)-1,wr,flush,&id));
+    assert(!ntfs_create_small(&fs,"NINJAAPP.BIN",data,sizeof(data)-1,wr,flush,&id));
+    assert(!ntfs_create_directory(&fs,"ninjaapp.bin",wr,flush,&id));
     assert(!ntfs_create_small(&fs,"CON.TXT",data,sizeof(data)-1,wr,flush,&id));
     assert(!s.writes&&!s.flushes);
     if(!ntfs_create_small(&fs,"hello.txt",data,sizeof(data)-1,NULL,NULL,&id)){

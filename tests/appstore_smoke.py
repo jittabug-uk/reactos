@@ -138,12 +138,11 @@ with tempfile.TemporaryDirectory(prefix="ninja-app-") as td:
         f.truncate(length*512)
         for lba,data in parse((build/"ntfs-small.ntr").read_bytes()):
             f.seek(lba*512);f.write(data)
-    appfile=td/"NINJAAPP.BIN";appfile.write_bytes(seed(b"NINJAA01"))
+    assert subprocess.check_output(["ntfscat",str(volume),"/NINJAAPP.BIN"])==seed(b"NINJAA01")
     for name,contents in (("SAMPLE.NAP",b"NINJAAPP1\nCARD\nSample Card\nFirst data package.\n"),
                           ("SECOND.NAP",b"NINJAAPP1\nCARD\nSecond Card\nSecond data package.\n")):
         p=td/name;p.write_bytes(contents)
         subprocess.run(["ntfscp","-f",str(volume),str(p),"/"+name],check=True)
-    subprocess.run(["ntfscp","-f",str(volume),str(appfile),"/NINJAAPP.BIN"],check=True)
     result=subprocess.check_output([str(build/"ntfs-image-test"),str(volume),"apps"],text=True)
     print(result)
     match=re.search(r"APP FILE SECTOR (\d+) RECORD (\d+)",result);assert match
