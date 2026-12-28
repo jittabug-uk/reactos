@@ -1,3 +1,26 @@
+## v0.23-dev — integrated development checkpoint 1 (not the final release)
+
+This branch retains the verified v0.17 boot baseline and its milestone-17
+boot marker. The final v0.23 milestone will be declared only after the
+combined feature set and regression tests pass.
+
+- F11 or the rightmost taskbar button hides visible windows; repeat to
+  restore those windows without restoring previously minimized windows.
+  Selecting another application discards the pending restore set.
+- Clicking the RTC clock opens System Overview. System reports the
+  firmware-provided framebuffer dimensions; no mode switching is exposed.
+- System > Devices (D, O to return) displays the real bounded PCI snapshot
+  from boot, including PCI address, vendor/device ID and class/interface.
+  Up/Down scrolls. This is detection, not proof of a working driver: there
+  is no device enable/disable action or Wi-Fi connection feature yet.
+- No changes to file writes, USB ownership, or physical installation guards.
+
+Host tests exercise these interactions; BIOS/UEFI guest tests check the
+real PCI inventory, show/restore desktop and prior regression scenarios.
+Artifacts carry the -dev suffix and are for internal testing. Further
+work remains on full storage navigation, application installation,
+display configuration and networking, including Wi-Fi.
+
 ## v0.17 — independent classic desktop shell
 
 The desktop now has a full-area Ninja-OS wallpaper, colorful desktop icons,

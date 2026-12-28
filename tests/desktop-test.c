@@ -72,6 +72,23 @@ int main(void){
     point(&d,512,384,0);
     capture(&d,"build/desktop-preview.ppm");
     assert(desktop_key(&d,DESKTOP_KEY_F1)==DESKTOP_SYSTEM&&d.windows[0].open);
+    d.pci_count=18;
+    for(unsigned i=0;i<d.pci_count;i++)d.pci[i]=(struct pci_device){
+        .vendor=0x8086,.device_id=(uint16_t)(0x1000+i),.bus=0,.slot=(uint8_t)i,
+        .class_code=(uint8_t)(i%3+1),.subclass=0,.interface=0
+    };
+    assert(desktop_key(&d,'d')==DESKTOP_DEVICES&&d.device_tab);
+    for(unsigned i=0;i<100;i++)assert(desktop_key(&d,DESKTOP_KEY_DOWN)==DESKTOP_REDRAW);
+    assert(d.pci_offset==d.pci_count-(unsigned)(d.windows[0].h-116)/20);
+    unsigned offset=d.pci_offset;
+    assert(point(&d,d.windows[0].x+d.windows[0].w-99,d.windows[0].y+53,1)==DESKTOP_REDRAW&&d.pci_offset==offset-1);
+    point(&d,d.mx,d.my,0);
+    assert(point(&d,d.windows[0].x+d.windows[0].w-45,d.windows[0].y+53,1)==DESKTOP_REDRAW&&d.pci_offset==offset);
+    point(&d,d.mx,d.my,0);
+    assert(desktop_key(&d,DESKTOP_KEY_F10)==DESKTOP_MAXIMIZED);
+    assert(desktop_key(&d,DESKTOP_KEY_F10)==DESKTOP_RESTORED&&d.pci_offset<=d.pci_count);
+    capture(&d,"build/desktop-device-manager.ppm");
+    assert(desktop_key(&d,'o')==DESKTOP_OVERVIEW&&!d.device_tab);
     int oldx=d.windows[0].x,oldy=d.windows[0].y;
     assert(desktop_key(&d,DESKTOP_KEY_RIGHT)==DESKTOP_MOVED&&d.windows[0].x==oldx+16);
     point(&d,d.windows[0].x+20,d.windows[0].y+12,1);
@@ -83,6 +100,17 @@ int main(void){
     for(unsigned i=0;msg[i];i++)assert(desktop_key(&d,msg[i])==DESKTOP_REDRAW);
     assert(!strcmp(d.notes,msg));desktop_key(&d,'\b');assert(!strcmp(d.notes,"Hello Ninj"));
     desktop_key(&d,'a');
+    /* Show Desktop retains z order and restores only previously visible windows. */
+    assert(desktop_key(&d,DESKTOP_KEY_F11)==DESKTOP_SHOW_DESKTOP&&d.active==-1&&d.hidden_mask==3);
+    assert(d.windows[0].minimized&&d.windows[1].minimized);
+    assert(point(&d,d.w-17,d.h-18,1)==DESKTOP_RESTORE_DESKTOP&&d.active==1&&!d.hidden_mask);
+    point(&d,d.w-17,d.h-18,0);
+    assert(!d.windows[0].minimized&&!d.windows[1].minimized&&!strcmp(d.notes,msg));
+    assert(desktop_key(&d,DESKTOP_KEY_F9)==DESKTOP_MINIMIZED);
+    assert(desktop_key(&d,DESKTOP_KEY_F11)==DESKTOP_SHOW_DESKTOP&&d.hidden_mask==1);
+    assert(desktop_key(&d,DESKTOP_KEY_F11)==DESKTOP_RESTORE_DESKTOP&&d.windows[1].minimized);
+    assert(point(&d,d.w-66,d.h-18,1)==DESKTOP_SYSTEM&&d.active==0);point(&d,d.w-66,d.h-18,0);
+    assert(desktop_key(&d,DESKTOP_KEY_F2)==DESKTOP_NOTES);
     /* Minimized windows stay open and keep their content. Taskbar clicks
        restore them, including maximized geometry. */
     struct desktop_window *notes=&d.windows[1];
@@ -149,6 +177,9 @@ int main(void){
     assert(desktop_key(&d,27)==DESKTOP_QUIT);
     /* Check exact clipping for narrow screen and 24-bit reverse channel order. */
     assert(desktop_init(&d,640,400,1000,2,"AuthenticAMD"));
+    assert(d.fb_w==640&&d.fb_h==400);
+    d.pointer_speed=1;
+    assert(point(&d,639-16,382,1)==DESKTOP_SHOW_DESKTOP);point(&d,623,382,0);
     desktop_key(&d,DESKTOP_KEY_F3);
     for(unsigned i=0;i<100;i++)desktop_key(&d,DESKTOP_KEY_RIGHT);
     assert(d.windows[2].x+d.windows[2].w<=d.w);
@@ -163,5 +194,5 @@ int main(void){
     for(unsigned i=0;i<4096;i++)assert(fb[size+i]==0xa5);
     assert(fb[0]==(p[0]>>16&255)&&fb[1]==(p[0]>>8&255)&&fb[2]==(p[0]&255));
     assert(munmap(fb,size+4096)==0);
-    puts("PASS: RTC decoding, package validation, Start menu, task switching, app install/launch/remove, native desktop, minimize/maximize/restore, retained notes and window state, dragging, pointer speed, bounded saved-under cursor, pixel-exact redraw and framebuffer clipping");
+    puts("PASS: RTC decoding, package validation, Start menu, task switching, app install/launch/remove, native desktop, minimize/maximize/restore, retained notes and window state, show desktop, PCI inventory, dragging, pointer speed, bounded saved-under cursor, pixel-exact redraw and framebuffer clipping");
 }

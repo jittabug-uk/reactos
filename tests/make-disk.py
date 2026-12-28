@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 build=pathlib.Path(sys.argv[1]).resolve()
-output=build/"Ninja-OS-v0.17-virtual-disk.raw"
+output=build/"Ninja-OS-v0.23-dev-virtual-disk.raw"
 first,count=2048,204800
 data_first,data_count=first+count,131072
 disk_sectors=data_first+data_count+2048

@@ -85,7 +85,7 @@ def boot(path,stage):
     log=out/f"create-boot-{stage}.txt";sock=path.parent/f"create{stage}.sock"
     cmd=["qemu-system-x86_64","-machine","pc,accel=tcg","-cpu","SandyBridge,+hypervisor","-m","4096",
          "-smp","1","-display","none","-monitor","none","-serial","none","-no-reboot","-no-shutdown",
-         "-boot","order=d","-cdrom",str(build/"Ninja-OS-v0.17.iso"),"-debugcon",f"file:{log}",
+         "-boot","order=d","-cdrom",str(build/"Ninja-OS-v0.23-dev.iso"),"-debugcon",f"file:{log}",
          "-global","isa-debugcon.iobase=0xe9","-qmp",f"unix:{sock},server=on,wait=off",
          "-device","ich9-ahci,id=sata","-drive",f"file={path},format=raw,if=none,id=createdisk,cache=writeback",
          "-device","ide-hd,drive=createdisk,bus=sata.0,serial=NINJA-CREATE-TEST"]

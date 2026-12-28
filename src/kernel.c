@@ -20,7 +20,7 @@
 #define MULTIBOOT2_MAGIC 0x36d76289U
 #define MAP_LIMIT 0x100000000ULL
 #define MAX_MBI 0x100000U
-#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.17"
+#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.23-DEV"
 
 struct __attribute__((packed)) idt_gate {
     uint16_t offset_low,selector;
@@ -844,6 +844,10 @@ static void storage_event(enum desktop_event ev){
 static void desktop_log(enum desktop_event ev){
     storage_event(ev);
     switch(ev){
+        case DESKTOP_SHOW_DESKTOP:logstr("DESKTOP ALL WINDOWS HIDDEN\n");break;
+        case DESKTOP_RESTORE_DESKTOP:logstr("DESKTOP WINDOWS RESTORED\n");break;
+        case DESKTOP_DEVICES:logstr("DESKTOP DEVICE MANAGER PCI SNAPSHOT: ");logdec(workspace.pci_count);emit('\n');break;
+        case DESKTOP_OVERVIEW:logstr("DESKTOP SYSTEM OVERVIEW\n");break;
         case DESKTOP_SYSTEM:logstr("DESKTOP SYSTEM OPEN\n");break;
         case DESKTOP_NOTES:logstr("DESKTOP NOTES OPEN\n");break;
         case DESKTOP_APPEARANCE:logstr("DESKTOP APPEARANCE OPEN\n");break;
@@ -874,6 +878,8 @@ static void desktop_session(void){
        !desktop_init(&workspace,w,h,pmm_free_count()/256,pci_total(),vendor)){
         logstr("DESKTOP NEEDS A SUPPORTED RGB FRAMEBUFFER (640X400 OR LARGER)\n");return;
     }
+    workspace.pci_count=pci_count()<DESKTOP_PCI_LIMIT?pci_count():DESKTOP_PCI_LIMIT;
+    for(unsigned i=0;i<workspace.pci_count;i++)workspace.pci[i]=*pci_get(i);
     workspace.apps=&catalog;workspace.storage=&storage_view;
     storage_init(&storage_view);storage_initialized=0;
     struct rtc_time now={0};

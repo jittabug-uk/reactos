@@ -1,4 +1,5 @@
 """Exercise the actual kernel GUI under QEMU, not a hosted mock-up."""
+import re
 import hashlib,json,pathlib,shutil,socket,struct,subprocess,sys,tempfile,time
 build=pathlib.Path(sys.argv[1]).resolve()
 out=pathlib.Path(sys.argv[2]).resolve();out.mkdir(parents=True,exist_ok=True)
@@ -53,7 +54,7 @@ with tempfile.TemporaryDirectory(prefix="ninja-desktop-") as td:
     td=pathlib.Path(td);sock=td/"qmp.sock"
     cmd=["qemu-system-x86_64","-machine","pc,accel=tcg","-cpu","SandyBridge,+hypervisor",
          "-m","4096","-rtc","base=2026-12-27T12:00:00,clock=vm","-smp","1","-display","none","-monitor","none","-serial","none",
-         "-no-reboot","-no-shutdown","-boot","order=d","-cdrom",str(build/"Ninja-OS-v0.17.iso"),
+         "-no-reboot","-no-shutdown","-boot","order=d","-cdrom",str(build/"Ninja-OS-v0.23-dev.iso"),
          "-debugcon",f"file:{log}","-global","isa-debugcon.iobase=0xe9",
          "-qmp",f"unix:{sock},server=on,wait=off"]
     # Disposable real filesystems: SATA NTFS and directly connected USB EHCI
@@ -123,6 +124,15 @@ with tempfile.TemporaryDirectory(prefix="ninja-desktop-") as td:
                     assert maximized[2]!=system[2]
                     command(["f10"],["DESKTOP WINDOW RESTORED"])
                     assert snap(io,"02d-restored-size")[2]==system[2]
+                    command(["d"],["DESKTOP DEVICE MANAGER PCI SNAPSHOT: "])
+                    assert re.search(r"DESKTOP DEVICE MANAGER PCI SNAPSHOT: [1-9][0-9]*",log.read_text())
+                    assert snap(io,"02e-device-manager")[2]!=system[2]
+                    key(io,"down")
+                    command(["o"],["DESKTOP SYSTEM OVERVIEW"])
+                    command(["f11"],["DESKTOP ALL WINDOWS HIDDEN"])
+                    assert snap(io,"02f-show-desktop")[2]!=system[2]
+                    command(["f11"],["DESKTOP WINDOWS RESTORED"])
+                    assert snap(io,"02g-show-desktop-restored")[2]==system[2]
                     command(["right"],["DESKTOP WINDOW MOVED"])
                     assert snap(io,"03-keyboard-move")[2]!=system[2]
                     command(["f5"],["DESKTOP WINDOW CLOSED"])
@@ -203,7 +213,7 @@ with tempfile.TemporaryDirectory(prefix="ninja-desktop-") as td:
                     command(["esc"],["NINJA-OS DESKTOP CLOSED; DIAGNOSTIC SHELL","NINJA> "])
                     if firmware=="bios":
                         command([*"usbread0","ret"],["[OK] USB DISK 0 LBA 0 READ: 512 BYTES"])
-                    command([*"about","ret"],["NINJA-OS INDEPENDENT KERNEL V0.17"])
+                    command([*"about","ret"],["NINJA-OS INDEPENDENT KERNEL V0.23-DEV"])
                     command([*"halt","ret"],["HALTING SAFELY"])
         finally:
             q.terminate()

@@ -76,6 +76,7 @@ static void scancode(uint8_t b){
         return;
     }
     if(b>=0x3b&&b<=0x44){enqueue((char)(DESKTOP_KEY_F1+b-0x3b));return;}
+    if(b==0x57){enqueue((char)DESKTOP_KEY_F11);return;}
     if(b==0x2a){shifts|=1;return;}if(b==0x36){shifts|=2;return;}
     if(b==0xaa){shifts&=(uint8_t)~1;return;}if(b==0xb6){shifts&=(uint8_t)~2;return;}
     if(b==0x3a){caps^=1;return;}
