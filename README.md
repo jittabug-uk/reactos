@@ -14,9 +14,14 @@ ICMP, DHCP and DNS. `NETTEST` exercises real protocol code against an
 isolated in-memory Ethernet interface: ARP request/reply, ICMP echo/reply,
 corrupt checksum refusal, UDP delivery and a DHCP DISCOVER frame.
 The host test repeats the full sequence; a BIOS QEMU boot test checks the
-kernel command. DHCP lease acquisition, TCP connections and DNS queries
-are not yet tested. There is no real network interface or Internet access
-in this checkpoint; no networking is started automatically.
+kernel command. The native driver boundary in `src/network.h` now exposes
+bounded frame send/receive callbacks and an explicitly started polling
+DHCP session. Host-side tests exercise the full DHCP DISCOVER/OFFER/
+REQUEST/ACK sequence, address-conflict ARP probes, lease parameters and
+DNS configuration restoration, timeout (including clock wrap), malformed
+frames, RX budgets and driver failures. The server is simulated in memory:
+TCP connections, DNS queries, a hardware transport and Internet access
+are not yet verified. No networking is started automatically.
 
 `NETDEVICES` lists detected PCI network controller vendor/device IDs
 without configuring or sending traffic to them. On the Acer this identifies
@@ -26,8 +31,15 @@ ReactOS WLAN API implementation is not a ready-to-use radio driver:
 `base/services/wlansvc/rpcserver.c` returns ERROR_CALL_NOT_IMPLEMENTED for
 _RpcConnect and _RpcDisconnect; the scan request is commented out. Its
 NDIS drivers and WLAN RPC service require NT/NDIS facilities missing from
-this kernel. The next step is a real Ethernet transport, then a
-chipset-specific Wi-Fi driver and authenticated association. This checkpoint
+this kernel. The supplied ReactOS 0.4.16 and master archives contain
+NDIS drivers for DC21x4, E1000, NE2000, NetKVM (VirtIO), NVNet, PCNet
+and RTL8139, but not a matching BCM57785 (14e4:16b5) or AR9287
+(168c:002e) driver, the two PCI IDs reported on the Acer Aspire 5750.
+The BSD-licensed VirtIO ring and legacy PCI sources are candidates for a
+native QEMU test transport; the Windows-specific dependencies must be
+adapted, not bypassed. Chipset-specific ports remain necessary for
+physical Ethernet and authenticated Wi-Fi. No additional third-party
+driver source has been imported in this change. This checkpoint
 does not claim Windows driver compatibility or working Wi-Fi.
 
 ---
