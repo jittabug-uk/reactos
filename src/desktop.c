@@ -115,6 +115,7 @@ static enum desktop_event toggle_maximize(struct desktop *d,int id){
     }
     v->rx=v->x;v->ry=v->y;v->rw=v->w;v->rh=v->h;
     v->x=4;v->y=4;v->w=d->w-8;v->h=d->h-44;v->maximized=1;
+    if(id==4)storage_scroll(d,0);
     if(id==0)device_scroll(d,0);
     return DESKTOP_MAXIMIZED;
 }
@@ -228,38 +229,95 @@ static void draw_apps(const struct desktop *d,int x,int y,int w,int h){
             label(d,x+45,row+9,d->apps&&d->apps->entries[i].kind?d->apps->entries[i].title:"EMPTY SLOT",1,d->app_selected==i?WHITE:INK);
         }
         label(d,x+18,y+h-30,"CLICK OR 1-4 TO OPEN; B TO RETURN",1,MUTED);
-        label(d,x+18,y+h-16,"IMPORT: CONSOLE APPADD DISK PART PATH.NAP",1,MUTED);
+        label(d,x+18,y+h-16,"IMPORT .NAP PACKAGES FROM STORAGE (F8)",1,MUTED);
     }
 }
 static unsigned storage_visible(const struct desktop *d){return (unsigned)(d->windows[4].h-136)/24;}
+static unsigned preview_cols(const struct desktop *d){return (unsigned)(d->windows[4].w-48)/6;}
+static unsigned preview_visible(const struct desktop *d){return (unsigned)(d->windows[4].h-150)/10;}
+/* Count the exact rows emitted by the preview renderer. Bounded by 1024
+ * bytes regardless of the disk's file length or untrusted contents. */
+static unsigned preview_rows(const struct desktop *d){
+    const struct storage_view *s=d->storage;
+    unsigned cols=preview_cols(d),rows=1,c=0;
+    for(unsigned i=0;i<s->preview_len&&i<STORAGE_PREVIEW;i++){
+        unsigned ch=s->preview[i];
+        if(ch=='\r')continue;
+        if(ch=='\n'){rows++;c=0;continue;}
+        if(c==cols){rows++;c=0;}
+        c++;
+    }
+    return rows;
+}
 static void storage_scroll(struct desktop *d,int delta){
     struct storage_view *s=d->storage;
-    if(!s||!s->count||s->mode==ST_PREVIEW)return;
+    if(!s)return;
+    if(s->mode==ST_PREVIEW){
+        unsigned total=preview_rows(d),visible=preview_visible(d);
+        unsigned limit=total>visible?total-visible:0;
+        s->preview_line=(unsigned)clamp((int)s->preview_line+delta,0,(int)limit);
+        return;
+    }
+    if(!s->count)return;
     s->selected=(unsigned)clamp((int)s->selected+delta,0,(int)s->count-1);
-    unsigned visible=storage_visible(d);
+    unsigned visible=storage_visible(d),limit=s->count>visible?s->count-visible:0;
+    if(s->offset>limit)s->offset=limit;
     if(s->selected<s->offset)s->offset=s->selected;
     if(s->selected>=s->offset+visible)s->offset=s->selected-visible+1;
+}
+static int package_name(const struct storage_view *s){
+    unsigned n=0;while(n<sizeof(s->title)&&s->title[n])n++;
+    if(n<5||n==sizeof(s->title))return 0;
+    const char *end=s->title+n-4;
+    return end[0]=='.'&&(end[1]=='N'||end[1]=='n')&&(end[2]=='A'||end[2]=='a')&&(end[3]=='P'||end[3]=='p');
+}
+static int package_available(const struct storage_view *s){
+    return s&&s->mode==ST_PREVIEW&&s->preview_len&&
+           s->preview_len<=APP_PACKAGE_MAX&&s->preview_size==s->preview_len&&package_name(s);
+}
+static void preview_message(struct storage_view *s,const char *msg){
+    unsigned i=0;while(i+1<sizeof(s->message)&&msg[i]){s->message[i]=msg[i];i++;}s->message[i]=0;
+}
+static enum desktop_event import_package(struct desktop *d){
+    struct storage_view *s=d->storage;
+    int slot=package_available(s)?app_install(d->apps,s->preview,s->preview_len):-1;
+    if(slot<0){
+        if(s)preview_message(s,"IMPORT REFUSED - INVALID, DUPLICATE, FULL OR TRUNCATED");
+        return DESKTOP_IMPORT_REFUSED;
+    }
+    preview_message(s,"PACKAGE IMPORTED INTO RAM - NO DISK WRITES");
+    d->app_selected=slot;d->app_view=0;open_window(d,3);
+    return DESKTOP_APP_IMPORTED;
 }
 static void draw_storage(const struct desktop *d,int x,int y,int w,int h){
     const struct storage_view *v=d->storage;
     if(!v)return;
     label(d,x+18,y+47,v->title,1,INK);
     button(d,x+18,y+64,70,23,"B - BACK");
-    button(d,x+96,y+64,110,23,"R - SATA SCAN");
-    button(d,x+214,y+64,110,23,"U - USB SCAN");
+    button(d,x+w-116,y+64,44,23,"UP");
+    button(d,x+w-66,y+64,48,23,"DOWN");
     if(v->mode==ST_PREVIEW){
+        if(package_available(v))button(d,x+96,y+64,136,23,"I - IMPORT TO RAM");
         rect(d,x+18,y+98,w-36,h-137,FIELD);
-        unsigned cols=(unsigned)(w-48)/6,lines=(unsigned)(h-150)/10,c=0,r=0;
-        for(unsigned i=0;i<v->preview_len&&r<lines;i++){
+        unsigned cols=preview_cols(d),lines=preview_visible(d),c=0,r=0;
+        for(unsigned i=0;i<v->preview_len&&i<STORAGE_PREVIEW&&r<v->preview_line+lines;i++){
             uint8_t ch=v->preview[i];
             if(ch=='\r')continue;
             if(ch=='\n'){c=0;r++;continue;}
             if(c==cols){c=0;r++;}
-            if(r>=lines)break;
-            char str[2]={ch>=32&&ch<127?(char)ch:'.',0};
-            label(d,x+24+(int)c*6,y+105+(int)r*10,str,1,INK);c++;
+            if(r>=v->preview_line+lines)break;
+            if(r>=v->preview_line){
+                char str[2]={ch>=32&&ch<127?(char)ch:'.',0};
+                label(d,x+24+(int)c*6,y+105+(int)(r-v->preview_line)*10,str,1,INK);
+            }
+            c++;
         }
+        label(d,x+18,y+h-35,"LINE",1,MUTED);number(d,x+48,y+h-35,v->preview_line+1,1,MUTED);
+        label(d,x+86,y+h-35,"OF",1,MUTED);number(d,x+104,y+h-35,preview_rows(d),1,MUTED);
+        number(d,x+170,y+h-35,v->preview_len,1,MUTED);label(d,x+210,y+h-35,"PREVIEW BYTES",1,MUTED);
     }else{
+        button(d,x+96,y+64,110,23,"R - SATA SCAN");
+        button(d,x+214,y+64,110,23,"U - USB SCAN");
         unsigned n=storage_visible(d);
         for(unsigned i=0;i<n&&v->offset+i<v->count;i++){
             unsigned j=v->offset+i;const struct storage_row *r=&v->rows[j];
@@ -473,7 +531,11 @@ enum desktop_event desktop_key(struct desktop *d,int key){
         if(key=='r'||key=='R')return DESKTOP_STORAGE_SCAN;
         if(key=='u'||key=='U')return DESKTOP_STORAGE_USB;
         if(key=='b'||key=='B'||key=='\b')return DESKTOP_STORAGE_BACK;
-        if(key=='\n')return DESKTOP_STORAGE_ENTRY;
+        if(key=='i'||key=='I'){
+            if(d->storage->mode==ST_PREVIEW)return import_package(d);
+            return DESKTOP_NONE;
+        }
+        if(key=='\n')return d->storage->mode==ST_PREVIEW?DESKTOP_NONE:DESKTOP_STORAGE_ENTRY;
         if(key==DESKTOP_KEY_UP||key==DESKTOP_KEY_DOWN){storage_scroll(d,key==DESKTOP_KEY_UP?-1:1);return DESKTOP_REDRAW;}
     }
     if(d->active>=0&&key>=DESKTOP_KEY_UP&&key<=DESKTOP_KEY_RIGHT){
@@ -556,13 +618,18 @@ enum desktop_event desktop_mouse(struct desktop *d,int dx,int dy,unsigned button
             }
             if(id==4&&d->storage){
                 if(hit(d->mx,d->my,v->x+18,v->y+64,70,23))return DESKTOP_STORAGE_BACK;
-                if(hit(d->mx,d->my,v->x+96,v->y+64,110,23))return DESKTOP_STORAGE_SCAN;
-                if(hit(d->mx,d->my,v->x+214,v->y+64,110,23))return DESKTOP_STORAGE_USB;
-                if(d->storage->mode!=ST_PREVIEW)
+                if(hit(d->mx,d->my,v->x+v->w-116,v->y+64,44,23)){storage_scroll(d,-1);return DESKTOP_REDRAW;}
+                if(hit(d->mx,d->my,v->x+v->w-66,v->y+64,48,23)){storage_scroll(d,1);return DESKTOP_REDRAW;}
+                if(d->storage->mode==ST_PREVIEW){
+                    if(package_available(d->storage)&&hit(d->mx,d->my,v->x+96,v->y+64,136,23))return import_package(d);
+                }else{
+                    if(hit(d->mx,d->my,v->x+96,v->y+64,110,23))return DESKTOP_STORAGE_SCAN;
+                    if(hit(d->mx,d->my,v->x+214,v->y+64,110,23))return DESKTOP_STORAGE_USB;
                     for(unsigned k=0;k<storage_visible(d)&&d->storage->offset+k<d->storage->count;k++)
                         if(hit(d->mx,d->my,v->x+18,v->y+98+(int)k*24,v->w-36,22)){
                             d->storage->selected=d->storage->offset+k;return DESKTOP_STORAGE_ENTRY;
                         }
+                }
             }
             if(id==3){
                 if(d->app_view){

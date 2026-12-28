@@ -1,3 +1,22 @@
+## v0.23-dev — integrated development checkpoint 2
+
+Storage now supports keyboard and mouse scrolling through all bytes in its
+bounded 1024-byte file preview, including wrapped lines; maximizing and
+restoring the window clamps the scroll position. The graphical App Manager
+can import a complete, validated .NAP native data package directly from
+NTFS SATA or FAT32 USB storage. Open the file in Storage (F8), then choose
+Import to RAM (I). Import accepts at most 512 bytes, refuses non-.NAP,
+truncated, invalid, duplicate or full-catalog packages and opens App
+Manager with the registered entry selected. Import and preview are
+read-only on disk. The catalog is still RAM-only and does not execute EXE
+files. No physical-install guards changed.
+
+Regression coverage adds host checks for preview scroll limits, resize,
+mouse import and invalid packages, plus BIOS QEMU tests for actual SATA
+and USB package import, launch and source-disk SHA256 preservation.
+This is not the final v0.23 release. The work remains on the independent
+kernel and no ReactOS implementation was imported for this checkpoint.
+
 ## v0.23-dev — integrated development checkpoint 1 (not the final release)
 
 This branch retains the verified v0.17 boot baseline and its milestone-17

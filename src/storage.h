@@ -16,7 +16,7 @@ struct storage_view {
     struct storage_row rows[STORAGE_ROWS];
     char message[80],title[STORAGE_NAME];
     uint8_t preview[STORAGE_PREVIEW];
-    unsigned preview_len;
+    unsigned preview_len,preview_line;
     uint64_t preview_size;
     int usb_available;
 };

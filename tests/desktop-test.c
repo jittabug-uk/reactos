@@ -174,6 +174,40 @@ int main(void){
     for(unsigned i=0;i<7;i++)desktop_key(&d,DESKTOP_KEY_DOWN);
     assert(desktop_key(&d,DESKTOP_KEY_F10)==DESKTOP_RESTORED);
     assert(storage.selected>=storage.offset&&storage.selected<storage.offset+(unsigned)(d.windows[4].h-136)/24);
+    /* Complete-file, extension and parser validation before GUI import. */
+    storage.mode=ST_PREVIEW;
+    storage.preview_line=0;
+    strcpy(storage.title,"SAMPLE.TXT");
+    for(unsigned i=0;i<32;i++){storage.preview[2*i]=(uint8_t)('A'+i%26);storage.preview[2*i+1]='\n';}
+    storage.preview_len=64;storage.preview_size=64;
+    assert(desktop_key(&d,DESKTOP_KEY_DOWN)==DESKTOP_REDRAW&&storage.preview_line==1);
+    for(unsigned i=0;i<100;i++)desktop_key(&d,DESKTOP_KEY_DOWN);
+    assert(storage.preview_line==33-(unsigned)(d.windows[4].h-150)/10);
+    capture(&d,"build/desktop-preview-end.ppm");
+    assert(desktop_key(&d,DESKTOP_KEY_F10)==DESKTOP_MAXIMIZED&&storage.preview_line==0);
+    assert(desktop_key(&d,DESKTOP_KEY_F10)==DESKTOP_RESTORED);
+    assert(desktop_key(&d,'i')==DESKTOP_IMPORT_REFUSED&&!catalog.entries[0].kind);
+    strcpy(storage.title,"SAMPLE.nap");
+    memcpy(storage.preview,card,sizeof(card)-1);
+    storage.preview_len=sizeof(card)-1;storage.preview_size=sizeof(card);
+    assert(desktop_key(&d,'i')==DESKTOP_IMPORT_REFUSED&&!catalog.entries[0].kind);
+    storage.preview_size=storage.preview_len;
+    assert(desktop_key(&d,'i')==DESKTOP_APP_IMPORTED&&d.active==3&&d.app_selected==0);
+    assert(!strcmp(catalog.entries[0].title,"Sample Card"));
+    assert(desktop_key(&d,'1')==DESKTOP_APP_OPEN);
+    assert(desktop_key(&d,DESKTOP_KEY_F8)==DESKTOP_STORAGE_OPEN);
+    assert(desktop_key(&d,'i')==DESKTOP_IMPORT_REFUSED);
+    assert(desktop_key(&d,DESKTOP_KEY_F7)==DESKTOP_APPS_OPEN);
+    assert(desktop_key(&d,'b')==DESKTOP_REDRAW);
+    assert(desktop_key(&d,'r')==DESKTOP_APP_REMOVED);
+    assert(desktop_key(&d,DESKTOP_KEY_F8)==DESKTOP_STORAGE_OPEN);
+    /* Import by mouse, then return and reject an arbitrary executable package. */
+    assert(point(&d,d.windows[4].x+110,d.windows[4].y+75,1)==DESKTOP_APP_IMPORTED);
+    point(&d,d.mx,d.my,0);
+    assert(desktop_key(&d,DESKTOP_KEY_F8)==DESKTOP_STORAGE_OPEN);
+    memcpy(storage.preview,bad,sizeof(bad)-1);storage.preview_len=sizeof(bad)-1;storage.preview_size=storage.preview_len;
+    assert(desktop_key(&d,'i')==DESKTOP_IMPORT_REFUSED);
+    assert(!strcmp(catalog.entries[0].title,"Sample Card"));
     assert(desktop_key(&d,27)==DESKTOP_QUIT);
     /* Check exact clipping for narrow screen and 24-bit reverse channel order. */
     assert(desktop_init(&d,640,400,1000,2,"AuthenticAMD"));
@@ -194,5 +228,5 @@ int main(void){
     for(unsigned i=0;i<4096;i++)assert(fb[size+i]==0xa5);
     assert(fb[0]==(p[0]>>16&255)&&fb[1]==(p[0]>>8&255)&&fb[2]==(p[0]&255));
     assert(munmap(fb,size+4096)==0);
-    puts("PASS: RTC decoding, package validation, Start menu, task switching, app install/launch/remove, native desktop, minimize/maximize/restore, retained notes and window state, show desktop, PCI inventory, dragging, pointer speed, bounded saved-under cursor, pixel-exact redraw and framebuffer clipping");
+    puts("PASS: RTC decoding, package validation, Start menu, task switching, app install/launch/remove, native desktop, minimize/maximize/restore, retained notes and window state, show desktop, PCI inventory, scrollable file previews, guarded GUI package import, dragging, pointer speed, bounded saved-under cursor, pixel-exact redraw and framebuffer clipping");
 }

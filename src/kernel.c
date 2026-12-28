@@ -860,6 +860,9 @@ static void desktop_log(enum desktop_event ev){
         case DESKTOP_STORAGE_OPEN:logstr("DESKTOP STORAGE OPEN\n");break;
         case DESKTOP_START:logstr("DESKTOP START MENU TOGGLED\n");break;
         case DESKTOP_APPS_OPEN:logstr("DESKTOP APP MANAGER OPEN\n");break;
+        case DESKTOP_APP_IMPORTED:
+            logstr("[OK] DESKTOP PACKAGE IMPORTED IN RAM: ");logstr(catalog.entries[workspace.app_selected].title);emit('\n');break;
+        case DESKTOP_IMPORT_REFUSED:logstr("DESKTOP PACKAGE IMPORT REFUSED - NO DISK WRITES\n");break;
         case DESKTOP_APP_INSTALLED:logstr("[OK] DESKTOP DEMO APP INSTALLED IN RAM\n");break;
         case DESKTOP_APP_OPEN:logstr("DESKTOP APP LAUNCHED\n");break;
         case DESKTOP_APP_REMOVED:logstr("DESKTOP SESSION APP REMOVED\n");break;

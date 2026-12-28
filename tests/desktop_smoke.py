@@ -60,7 +60,9 @@ with tempfile.TemporaryDirectory(prefix="ninja-desktop-") as td:
     # Disposable real filesystems: SATA NTFS and directly connected USB EHCI
     # FAT32. Both source images must be byte-identical after all guest reads.
     storage_checks=[]
-    sata_payload=b"NINJA SATA FILE\n"
+    sata_payload=b"".join(f"NINJA SATA LINE {i:02d}\n".encode() for i in range(32))
+    sata_package=b"NINJAAPP1\nCARD\nSATA Card\nRead-only graphical import from NTFS.\n"
+    usb_package=b"NINJAAPP1\nCOUNTER\nUSB Counter\nImported from FAT32.\n"
     usb_payload=b"NINJA USB FILE\n"
     def fnv(data):
         h=2166136261
@@ -72,6 +74,8 @@ with tempfile.TemporaryDirectory(prefix="ninja-desktop-") as td:
         subprocess.run(["mkntfs","-F","-Q","-s","512","-p","2048",str(nt)],check=True)
         f=td/"HELLO.TXT";f.write_bytes(sata_payload)
         subprocess.run(["ntfscp","-f",str(nt),str(f),"/HELLO.TXT"],check=True)
+        package=td/"WELCOME.NAP";package.write_bytes(sata_package)
+        subprocess.run(["ntfscp","-f",str(nt),str(package),"/WELCOME.NAP"],check=True)
         mbr=bytearray(512);struct.pack_into("<B3xB3xII",mbr,446,0,7,2048,131072)
         mbr[510:512]=b"\x55\xaa"
         with sata.open("wb") as f:
@@ -81,6 +85,8 @@ with tempfile.TemporaryDirectory(prefix="ninja-desktop-") as td:
         subprocess.run(["mkfs.fat","-F","32","-s","1",str(usb)],check=True)
         f=td/"USB.TXT";f.write_bytes(usb_payload)
         subprocess.run(["mcopy","-i",str(usb),str(f),"::USB.TXT"],check=True)
+        package=td/"ZZAPP.NAP";package.write_bytes(usb_package)
+        subprocess.run(["mcopy","-i",str(usb),str(package),"::ZZAPP.NAP"],check=True)
         storage_checks=[(p,hashlib.sha256(p.read_bytes()).hexdigest()) for p in (sata,usb)]
         cmd+=["-device","ich9-ahci,id=sata","-drive",f"file={sata},format=raw,if=none,id=satadisk",
               "-device","ide-hd,bus=sata.0,drive=satadisk","-device","usb-ehci,id=ehci",
@@ -196,19 +202,38 @@ with tempfile.TemporaryDirectory(prefix="ninja-desktop-") as td:
                         command(["f8"],["DESKTOP STORAGE OPEN","DESKTOP STORAGE VIEW 0 ITEMS 1"])
                         snap(io,"11-sata-drive")
                         command(["ret"],["DESKTOP STORAGE VIEW 1 ITEMS 1"])
-                        command(["ret"],["DESKTOP STORAGE VIEW 2 ITEMS 1"])
+                        command(["ret"],["DESKTOP STORAGE VIEW 2 ITEMS 2"])
                         command(["ret"],[f"[OK] STORAGE FILE PREVIEW BYTES {len(sata_payload)} FNV1A32 {fnv(sata_payload)}"])
-                        snap(io,"12-sata-file")
-                        command(["b"],["DESKTOP STORAGE VIEW 2 ITEMS 1"])
+                        top=snap(io,"12-sata-file")
+                        key(io,"down")
+                        assert snap(io,"12a-sata-scroll")[2]!=top[2]
+                        command(["i"],["DESKTOP PACKAGE IMPORT REFUSED"])
+                        command(["b"],["DESKTOP STORAGE VIEW 2 ITEMS 2"])
+                        key(io,"down")
+                        command(["ret"],[f"[OK] STORAGE FILE PREVIEW BYTES {len(sata_package)} FNV1A32 {fnv(sata_package)}"])
+                        command(["i"],["[OK] DESKTOP PACKAGE IMPORTED IN RAM: SATA Card"])
+                        command(["1"],["DESKTOP APP LAUNCHED"])
+                        snap(io,"12b-sata-app")
+                        command(["b"],[])
+                        command(["r"],["DESKTOP SESSION APP REMOVED"])
+                        command(["f8"],["DESKTOP STORAGE OPEN"])
+                        command(["b"],["DESKTOP STORAGE VIEW 2 ITEMS 2"])
                         command(["b"],["DESKTOP STORAGE VIEW 1 ITEMS 1"])
                         command(["b"],["DESKTOP STORAGE VIEW 0 ITEMS 1"])
                         command(["u"],["USB HIGH SPEED BOT STORAGE READY (READ ONLY)","DESKTOP STORAGE VIEW 0 ITEMS 2"])
                         snap(io,"13-usb-drive")
                         key(io,"down")
                         command(["ret"],["DESKTOP STORAGE VIEW 1 ITEMS 1"])
-                        command(["ret"],["DESKTOP STORAGE VIEW 2 ITEMS 1"])
+                        command(["ret"],["DESKTOP STORAGE VIEW 2 ITEMS 2"])
                         command(["ret"],[f"[OK] STORAGE FILE PREVIEW BYTES {len(usb_payload)} FNV1A32 {fnv(usb_payload)}"])
                         snap(io,"14-usb-file")
+                        command(["b"],["DESKTOP STORAGE VIEW 2 ITEMS 2"])
+                        key(io,"down")
+                        command(["ret"],[f"[OK] STORAGE FILE PREVIEW BYTES {len(usb_package)} FNV1A32 {fnv(usb_package)}"])
+                        command(["i"],["[OK] DESKTOP PACKAGE IMPORTED IN RAM: USB Counter"])
+                        command(["1"],["DESKTOP APP LAUNCHED"])
+                        command(["spc"],["DESKTOP APP COUNTER INCREMENTED"])
+                        snap(io,"14a-usb-app")
                         command(["f5"],["DESKTOP WINDOW CLOSED"])
                     command(["esc"],["NINJA-OS DESKTOP CLOSED; DIAGNOSTIC SHELL","NINJA> "])
                     if firmware=="bios":
@@ -221,5 +246,5 @@ with tempfile.TemporaryDirectory(prefix="ninja-desktop-") as td:
             except subprocess.TimeoutExpired:q.kill();q.wait()
     for path,expected in storage_checks:
         assert hashlib.sha256(path.read_bytes()).hexdigest()==expected,"Storage browser changed source image"
-    if storage_checks:print("PASS: real SATA NTFS and EHCI USB FAT32 desktop file preview; source disks unchanged")
+    if storage_checks:print("PASS: real SATA NTFS and EHCI USB FAT32 desktop scrollable file preview and native package import; source disks unchanged")
     print(f"PASS: {firmware} native clock, Start menu, app package install/launch/remove, actual framebuffer captures, minimize/maximize/restore, keyboard, PS/2 mouse, windows, dragging, notes, wallpaper and shell return")

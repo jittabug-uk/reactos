@@ -36,7 +36,7 @@ static int part(void *ctx,uint64_t lba,uint8_t b[512]){
     (void)ctx;return lba<sectors&&raw(NULL,first+lba,b);
 }
 void storage_init(struct storage_view *v){
-    v->mode=ST_DRIVES;reset_rows(v);v->preview_len=0;v->preview_size=0;v->usb_available=0;copy(v->title,"STORAGE",sizeof(v->title));message(v,"R - SCAN SATA / U - SCAN USB 2.0");
+    v->mode=ST_DRIVES;reset_rows(v);v->preview_len=0;v->preview_line=0;v->preview_size=0;v->usb_available=0;copy(v->title,"STORAGE",sizeof(v->title));message(v,"R - SCAN SATA / U - SCAN USB 2.0");
 }
 int storage_drives(struct storage_view *v,int scan_usb){
     reset_rows(v);v->mode=ST_DRIVES;fs=VOL_UNKNOWN;depth=0;
@@ -119,7 +119,7 @@ int storage_open(struct storage_view *v,unsigned row){
     int ok=fs==VOL_NTFS?ntfs_preview(&ntfs,r.id,v->preview,&got,&size):
         fatread_preview(&fat,(uint32_t)r.id,(uint32_t)size,v->preview,&got);
     if(!ok){message(v,"FILE PREVIEW REFUSED");return 0;}
-    v->preview_len=got;v->preview_size=size;v->mode=ST_PREVIEW;copy(v->title,r.name,sizeof(v->title));
+    v->preview_len=got;v->preview_line=0;v->preview_size=size;v->mode=ST_PREVIEW;copy(v->title,r.name,sizeof(v->title));
     message(v,size>got?"PREVIEW TRUNCATED - READ ONLY":"FILE PREVIEW - READ ONLY");return 1;
 }
 int storage_back(struct storage_view *v){
