@@ -71,3 +71,21 @@ int pci_usb_enable_master(unsigned index){
     outl(0xcf8,old);
     return (pci_usb_read(index,4)&6)==6;
 }
+
+/* Only the explicit virtual Ethernet diagnostic may change this command.
+ * Keep IRQ disabled (device IMR also masked), preserve unrelated command
+ * bits, and never write adjacent PCI status W1C flags. */
+int pci_rtl8139_master(unsigned index,int enable){
+    const struct pci_device *d=pci_get(index);
+    if(!d||d->vendor!=0x10ec||d->device_id!=0x8139||d->class_code!=2||
+       d->subclass!=0||d->header||config(d->bus,d->slot,d->function,0)!=0x813910ecu||
+       config(d->bus,d->slot,d->function,0x10)!=d->bar0)return 0;
+    uint32_t old=inl(0xcf8);select_config(d,4);
+    uint16_t cmd=(uint16_t)inl(0xcfc);
+    if(cmd==UINT16_MAX){outl(0xcf8,old);return 0;}
+    cmd=(uint16_t)((cmd&~4u)|1u|0x400u|(enable?4u:0u));
+    __asm__ volatile("outw %0,%1"::"a"(cmd),"Nd"((uint16_t)0xcfc));
+    uint16_t observed=(uint16_t)inl(0xcfc);
+    outl(0xcf8,old);
+    return observed!=UINT16_MAX&&(observed&0x405u)==(cmd&0x405u);
+}

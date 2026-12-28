@@ -1,5 +1,46 @@
 # Networking checkpoint — v0.23 development
 
+### Native virtual NIC diagnostic
+
+`NETDHCP` now explicitly starts a legacy RTL8139 adapter **only under
+QEMU TCG**, using the existing lwIP Ethernet callback API. The original
+polled transport uses fixed, kernel-reserved low DMA buffers, bounded
+reset and transmit completion, four transmit slots, receive-ring
+bounds, FCS removal, minimum transmit padding, masked IRQs and PCI
+bus-master shutdown. Failed shutdown quarantines the buffers until
+reboot. The diagnostic detaches after lease acquisition or failure;
+it does not provide a persistent connection or enable hardware on
+the physical Acer. It does not write to disk.
+
+Register semantics were checked against the Realtek RTL8139(A/B)
+programming guide and the RTL8139 driver in the supplied ReactOS and
+LiberNT source archives. No GPL driver implementation was copied;
+the unchanged BSD lwIP import retains its original notices. Unit tests
+exercise DMA ring wrap, incomplete and invalid packets, transmit
+padding and descriptor cycling, reset/TX timeout and stop failure.
+The BIOS 1 GiB QEMU smoke test explicitly supplies an RTL8139 with
+a restricted SLIRP backend, obtains an actual DHCP lease twice,
+checks that no gateway is advertised, and verifies bounded failure
+and DMA shutdown with the virtual link disconnected.
+
+### LiberNT source audit (user-supplied archive)
+
+Archive: `LiberNT-master.zip`, SHA-256
+`5e832460fc1f22d1a9d59fa4e2ca3811d092d4bd098c8a312c315cfdde414704`.
+Its top-level COPYING is GPLv3; individual imported files retain
+their own licenses. The RTL8139 register header has identical bytes
+to the supplied ReactOS 0.4.16 header (SHA-256
+`9c82fa134b583077c4a5ee483d39f0dff500c7ae3cbf8afd0f591bbc8d91dba1`).
+Additional candidates include `drivers/network/dd/e1000e` (Intel),
+`drivers/network/dd/rt2800usb` (Ralink USB), and
+`drivers/network/netadaptercx` (MIT license, Microsoft copyright).
+The latter is a possible future Windows network-driver compatibility
+reference; it needs the NT/WDF/NDIS dependencies before use. A scan
+of the archive's networking INF/source/header files found no exact
+BCM57785 (14e4:16b5) or AR9287 (168c:002e) device match.
+Do not substitute a model or enable a mismatched driver. The uploaded
+archive has not been wholesale imported into Ninja-OS.
+
 **Direct source reuse:** the original lwIP 2.2.0 IPv4 core and required
 headers from the supplied ReactOS-0.4.16-src.zip, directory
 `drivers/network/tcpip/lwip`, are included in `third_party/lwip` without
@@ -20,8 +61,8 @@ DHCP session. Host-side tests exercise the full DHCP DISCOVER/OFFER/
 REQUEST/ACK sequence, address-conflict ARP probes, lease parameters and
 DNS configuration restoration, timeout (including clock wrap), malformed
 frames, RX budgets and driver failures. The server is simulated in memory:
-TCP connections, DNS queries, a hardware transport and Internet access
-are not yet verified. No networking is started automatically.
+TCP connections, DNS queries, physical hardware transport and Internet
+access are not yet verified. No networking is started automatically.
 
 `NETDEVICES` lists detected PCI network controller vendor/device IDs
 without configuring or sending traffic to them. On the Acer this identifies

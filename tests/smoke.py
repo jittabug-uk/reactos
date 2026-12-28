@@ -38,6 +38,11 @@ if a.mode=="normal":
         cmd+=["-device","ich9-ahci,id=sata","-drive",
               f"file={sata},format=raw,if=none,id=satadisk,snapshot=on",
               "-device","ide-hd,drive=satadisk,bus=sata.0"]
+# Use an isolated SLIRP backend for actual RTL8139 DMA/DHCP testing.
+# restrict=on prevents guest access to the outside network or host services.
+if a.mode=="normal" and a.firmware=="bios" and a.memory==1024:
+    cmd+=["-netdev","user,id=ninjanet,restrict=on",
+          "-device","rtl8139,netdev=ninjanet,id=ninjanic,mac=52:54:00:12:34:56"]
 # Only this separately generated, disposable disk is writable. Its first
 # partition is active (must be refused); the second is a real mkntfs volume.
 if do_format:
@@ -149,7 +154,7 @@ with (out/"qemu.log").open("wb") as qlog:
                     if "QMP" not in hello:raise RuntimeError("invalid QMP greeting")
                     qmp_call(io,"qmp_capabilities")
                     send_command(io,"help")
-                    wait_markers(q,["NINJA> help","COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST CANCEL ABOUT CLEAR HALT"],10)
+                    wait_markers(q,["NINJA> help","COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP CANCEL ABOUT CLEAR HALT"],10)
                     send_command(io,"mem")
                     wait_markers(q,["NINJA> mem\nFREE MAPPED 4K PAGES: ","FREE MAPPED RAM MiB: "],10)
                     send_command(io,"ticks")
@@ -171,6 +176,23 @@ with (out/"qemu.log").open("wb") as qlog:
                         wait_markers(q,["LWIP 2.2.0 (REACTOS 0.4.16 SOURCE) - ISOLATED ETHERNET TEST",
                             "[OK] ARP","[OK] ICMP","[OK] CORRUPT CHECKSUM REJECTED","[OK] UDP RECEIVE",
                             "[OK] DHCP DISCOVER FRAME","NO PHYSICAL NETWORK CONNECTION OR DISK WRITES"],20)
+                        # The normal boot must not activate a NIC. Explicit test
+                        # gets an address from QEMU's DHCP server, then stops DMA.
+                        for attempt in range(2):
+                            start=len(content())
+                            send_command(io,"netdhcp")
+                            wait_markers(q,["[OK] RTL8139 DHCP LEASE: 10.0.2.15",
+                                "SUBNET: 255.255.255.0","GATEWAY: 0.0.0.0",
+                                "[OK] RTL8139 DETACHED; DMA DISABLED",
+                                "VIRTUAL NETWORK DIAGNOSTIC ONLY; NO DISK WRITES","NINJA> "],45,start)
+                        # Link disconnected: bounded failure and safe shutdown.
+                        qmp_call(io,"set_link",{"name":"ninjanic","up":False})
+                        start=len(content())
+                        send_command(io,"netdhcp")
+                        wait_markers(q,["[FAIL] RTL8139 DHCP NO LEASE",
+                            "[OK] RTL8139 DETACHED; DMA DISABLED","NINJA> "],45,start)
+                        qmp_call(io,"set_link",{"name":"ninjanic","up":True})
+
 
                     send_command(io,"disks")
                     required=["NINJA> disks","IDE CONTROLLER","READABLE ATA DISKS: 1","ATA DISK 0"]

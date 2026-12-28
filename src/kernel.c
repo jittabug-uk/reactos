@@ -18,6 +18,7 @@
 #include "usb.h"
 #include "storage.h"
 #include "network.h"
+#include "rtl8139.h"
 #define MULTIBOOT2_MAGIC 0x36d76289U
 #define MAP_LIMIT 0x100000000ULL
 #define MAX_MBI 0x100000U
@@ -135,6 +136,39 @@ static void shell_nettest(void){
     logstr(result&NET_TEST_UDP?"[OK] UDP RECEIVE\n":"[FAIL] UDP RECEIVE\n");
     logstr(result&NET_TEST_DHCP?"[OK] DHCP DISCOVER FRAME\n":"[FAIL] DHCP DISCOVER FRAME\n");
     logstr("NO PHYSICAL NETWORK CONNECTION OR DISK WRITES\n");
+}
+/* Diagnostic only: local virtual DHCP, then always detach and disable DMA.
+   No physical hardware is touched by this command. */
+static void ipv4_print(const uint8_t *p){
+    for(unsigned i=0;i<4;i++){if(i)emit('.');logdec(p[i]);}
+}
+static void shell_netdhcp(void){
+    if(!qemu_debugcon){logstr("NETDHCP REFUSED: QEMU TCG ONLY\n");return;}
+    struct network_link link;
+    if(!rtl8139_pci_open(&link)){
+        logstr("NETDHCP REFUSED: ");logstr(rtl8139_pci_status());emit('\n');return;
+    }
+    int leased=0;
+    if(network_link_start(&link,20000)){
+        uint64_t begin=timer_ticks();
+        for(unsigned i=0;i<3000&&timer_ticks()-begin<2100;i++){
+            struct network_lease l;
+            enum network_link_state state=network_link_poll(&l);
+            if(state==NETWORK_LINK_LEASED){
+                logstr("[OK] RTL8139 DHCP LEASE: ");ipv4_print(l.address);emit('\n');
+                logstr("SUBNET: ");ipv4_print(l.mask);emit('\n');
+                logstr("GATEWAY: ");ipv4_print(l.gateway);emit('\n');
+                leased=1;break;
+            }
+            if(state!=NETWORK_LINK_WAITING)break;
+            __asm__ volatile("hlt");
+        }
+    }
+    if(!leased)logstr("[FAIL] RTL8139 DHCP NO LEASE\n");
+    network_link_stop();
+    int closed=rtl8139_pci_close();
+    logstr(closed?"[OK] RTL8139 DETACHED; DMA DISABLED\n":"[FAIL] RTL8139 DMA SHUTDOWN\n");
+    logstr("VIRTUAL NETWORK DIAGNOSTIC ONLY; NO DISK WRITES\n");
 }
 static void shell_netdevices(void){
     unsigned n=0;
@@ -1202,13 +1236,14 @@ static void command_execute(char *line){
         shell_volumes(disk);return;
     }
     if(next_word(&args)){logstr("UNEXPECTED COMMAND ARGUMENT\n");return;}
-    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST CANCEL ABOUT CLEAR HALT\n");
+    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP CANCEL ABOUT CLEAR HALT\n");
     else if(equal(cmd,"mem"))shell_memory();
     else if(equal(cmd,"ticks")){logstr("PIT TICKS: ");logdec(timer_ticks());emit('\n');}
     else if(equal(cmd,"cpu"))log_cpu();
     else if(equal(cmd,"pci"))shell_pci();
     else if(equal(cmd,"netdevices"))shell_netdevices();
     else if(equal(cmd,"nettest"))shell_nettest();
+    else if(equal(cmd,"netdhcp"))shell_netdhcp();
     else if(equal(cmd,"disks"))shell_disks();
     else if(equal(cmd,"read0"))shell_read0(0);
     else if(equal(cmd,"ide0"))shell_read0(1);

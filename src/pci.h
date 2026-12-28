@@ -14,4 +14,5 @@ const struct pci_device *pci_get(unsigned index);
 uint32_t pci_usb_read(unsigned,unsigned);
 int pci_usb_write(unsigned,unsigned,uint32_t);
 int pci_usb_enable_master(unsigned);
+int pci_rtl8139_master(unsigned index,int enable);
 #endif
