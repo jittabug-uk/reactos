@@ -1,8 +1,9 @@
-/* Independent, deliberately polled EHCI root-port transport.
+/* Independent, deliberately polled EHCI high-speed transport.
  * EHCI 1.0 sections 2, 3.5, 3.6, 4.9-4.10 and USB MSC BOT.
- * No interrupt/periodic schedule, hubs, xHCI, USB HID or storage writes.
+ * One high-speed hub tier; no split transactions, xHCI, HID or storage writes.
  * Explicit scan only. All DMA uses permanently reserved low kernel RAM. */
 #include "usb.h"
+#include "usb-hub.h"
 #include "pci.h"
 #include "memory.h"
 #include "devices.h"
@@ -23,6 +24,7 @@ static volatile uint8_t setup[4096] __attribute__((aligned(4096)));
 static uint64_t framebuffer,fb_size,capacity;
 static unsigned chosen,port,ep_in,ep_out,mp_in,mp_out,tog_in,tog_out,address;
 static uint32_t tag;
+static unsigned hub_port,child_address;
 static int quarantine,owned;
 static const char *reason="USB STORAGE NOT SCANNED";
 static volatile uint8_t *op;
@@ -130,7 +132,7 @@ static int schedule(unsigned ep,unsigned mps,unsigned last){
     return 1;
 }
 static int control(unsigned rt,unsigned req,unsigned value,unsigned index,unsigned len,unsigned *got){
-    if(len>sizeof(buf))return 0;
+    if(quarantine||len>sizeof(buf))return 0;
     setup[0]=(uint8_t)rt;setup[1]=(uint8_t)req;setup[2]=(uint8_t)value;setup[3]=(uint8_t)(value>>8);
     setup[4]=(uint8_t)index;setup[5]=(uint8_t)(index>>8);setup[6]=(uint8_t)len;setup[7]=(uint8_t)(len>>8);
     int in=(rt&128)!=0;
@@ -149,7 +151,7 @@ static int control(unsigned rt,unsigned req,unsigned value,unsigned index,unsign
 }
 static int bulk(int in,unsigned len){
     unsigned ep=in?ep_in:ep_out,mps=in?mp_in:mp_out,*tog=in?&tog_in:&tog_out;
-    if(!ep||!len||len>sizeof(buf))return 0;
+    if(quarantine||!ep||!len||len>sizeof(buf))return 0;
     make_td(0,in?1:0,len,*tog,buf,T,T);
     if(!schedule(ep,mps,0)||((td[0][2]>>16)&0x7fff)){reason="USB BULK SHORT OR FAILED";return 0;}
     *tog^=((len+mps-1)/mps)&1;
@@ -161,6 +163,7 @@ static uint32_t be32(const uint8_t *p){return (uint32_t)p[0]<<24|(uint32_t)p[1]<
 /* All allowed SCSI commands transfer device-to-host data, if any.
  * BOT CBW is an OUT USB transaction but never a medium write. */
 static int scsi(const uint8_t *cdb,unsigned cdb_len,unsigned n,uint8_t *out){
+    if(quarantine)return 0;
     if(!((cdb[0]==0x00&&!n&&cdb_len==6)||(cdb[0]==0x03&&n==18&&cdb_len==6)||
          (cdb[0]==0x12&&n==36&&cdb_len==6)||(cdb[0]==0x25&&n==8&&cdb_len==10)||
          (cdb[0]==0x28&&n==512&&cdb_len==10))||(n&&!out))return 0;
@@ -175,16 +178,31 @@ static int scsi(const uint8_t *cdb,unsigned cdb_len,unsigned n,uint8_t *out){
     }
     return 1;
 }
-static int enumerate(void){
+static int enumerate(unsigned target,int allow_hub);
+static int hub_control(void *ctx,unsigned rt,unsigned req,unsigned value,unsigned index,unsigned len,uint8_t *out,unsigned *got){
+    (void)ctx;address=1;unsigned n=0;
+    if(!control(rt,req,value,index,len,&n)||n>len)return 0;
+    if(out)for(unsigned j=0;j<n;j++)out[j]=buf[j];
+    if(got)*got=n;
+    return 1;
+}
+static int hub_delay(void *ctx,unsigned ticks){(void)ctx;return delay(ticks);}
+static int hub_probe(void *ctx,unsigned target){
+    (void)ctx;int ok=enumerate(target,0);
+    return quarantine?-1:ok;
+}
+static const struct usb_hub_ops hub_ops={hub_control,hub_delay,hub_probe,NULL};
+static int enumerate(unsigned target,int allow_hub){
     unsigned got;
     address=0;ep_in=ep_out=0;tog_in=tog_out=0;tag=0;
     if(!control(0x80,6,0x100,0,18,&got)||got!=18||buf[0]!=18||buf[1]!=1||buf[7]!=64){reason="USB DEVICE DESCRIPTOR FAILED";return 0;}
-    if(!control(0,5,1,0,0,NULL)||!delay(3)){reason="USB SET ADDRESS FAILED";return 0;}
-    address=1;
+    unsigned device_class=buf[4];
+    if(!control(0,5,target,0,0,NULL)||!delay(3)){reason="USB SET ADDRESS FAILED";return 0;}
+    address=target;
     if(!control(0x80,6,0x200,0,9,&got)||got!=9||buf[1]!=2){reason="USB CONFIG HEADER FAILED";return 0;}
     unsigned len=buf[2]|(unsigned)buf[3]<<8;
     if(len<9||len>sizeof(buf)||!control(0x80,6,0x200,0,len,&got)||got!=len){reason="USB CONFIG DESCRIPTOR FAILED";return 0;}
-    unsigned cfg=buf[5],match=0;
+    unsigned cfg=buf[5],match=0,hub_interface=0;
     if(!cfg)return 0;
     for(unsigned off=0;off<len;){
         unsigned size=buf[off],type=off+1<len?buf[off+1]:0;
@@ -192,6 +210,7 @@ static int enumerate(void){
         if(type==4){
             if(ep_in&&ep_out)break;
             ep_in=ep_out=0;
+            if(size>=9&&buf[off+3]==0&&buf[off+5]==9)hub_interface=1;
             match=size>=9&&buf[off+3]==0&&buf[off+5]==8&&buf[off+6]==6&&buf[off+7]==0x50;
         }
         if(type==5&&match&&size>=7&&(buf[off+3]&3)==2){
@@ -201,7 +220,15 @@ static int enumerate(void){
         }
         off+=size;
     }
-    if(!ep_in||!ep_out){reason="USB DEVICE NOT DIRECT BOT STORAGE (HUBS UNSUPPORTED)";return 0;}
+    if(device_class==9){
+        if(!allow_hub||!hub_interface){reason="USB NESTED OR UNSUPPORTED HUB";return 0;}
+        if(!control(0,9,cfg,0,0,NULL)||!delay(10)){reason="USB HUB CONFIGURATION FAILED";return 0;}
+        hub_port=usb_hub_find(&hub_ops);
+        if(!hub_port){capacity=0;if(!quarantine)reason="USB HUB: NO SUPPORTED HIGH SPEED BOT CHILD";return 0;}
+        child_address=hub_port+1;address=child_address;
+        return 1;
+    }
+    if(!ep_in||!ep_out){reason="USB DEVICE NOT SUPPORTED BOT STORAGE";return 0;}
     if(!control(0,9,cfg,0,0,NULL)||!delay(10)){reason="USB SET CONFIGURATION FAILED";return 0;}
     uint8_t inquiry[6]={0x12,0,0,0,36,0},out[36],ready[6]={0},sense[6]={3,0,0,0,18,0},cap[10]={0x25};
     if(!scsi(inquiry,6,36,out)||(out[0]&31)!=0){reason="USB INQUIRY FAILED OR NOT DIRECT ACCESS";return 0;}
@@ -240,7 +267,8 @@ static int init(unsigned i,volatile uint8_t *h){
         if(!delay(6))return 0;
         wr(portoff(),(rd(portoff())&PORT_RW)&~(1u<<8));
         if(!wait(portoff(),1u<<8,0,20)||!delay(3)||(rd(portoff())&5)!=5)continue;
-        if(enumerate())return 1;
+        hub_port=0;child_address=0;
+        if(enumerate(1,1))return 1;
         if(quarantine)return 0;
         /* Disable failed port before using address 1 on another port. */
         wr(portoff(),(rd(portoff())&PORT_RW)&~4u);
@@ -249,13 +277,13 @@ static int init(unsigned i,volatile uint8_t *h){
 }
 int usb_scan(void){
     if(quarantine)return 0;
-    capacity=0;reason="NO SUPPORTED DIRECT EHCI MASS STORAGE";
+    capacity=0;reason="NO SUPPORTED EHCI MASS STORAGE";
     for(unsigned i=0;i<pci_count();i++){
         volatile uint8_t *h=map(i);
         if(!h)continue;
         owned=0;
         if(init(i,h)){
-            chosen=i;reason="USB HIGH SPEED BOT STORAGE READY (READ ONLY)";vm_mmio_unmap();op=NULL;return 1;
+            chosen=i;reason=hub_port?"USB HUB HIGH SPEED BOT STORAGE READY (READ ONLY)":"USB HIGH SPEED BOT STORAGE READY (READ ONLY)";vm_mmio_unmap();op=NULL;return 1;
         }
         if(owned&&!quarantine){
             wr(0,rd(0)&~(RUN|ASYNC));
@@ -267,6 +295,13 @@ int usb_scan(void){
 int usb_read(uint64_t lba,uint8_t data[512]){
     if(quarantine||!capacity||lba>=capacity||!data)return 0;
     if(!map(chosen)){capacity=0;reason="USB CONTROLLER NOT MAPPABLE";return 0;}
+    if(hub_port){
+        if(!usb_hub_port_live(&hub_ops,hub_port)){
+            capacity=0;if(!quarantine)reason="USB HUB CHILD DISCONNECTED OR CHANGED";
+            vm_mmio_unmap();op=NULL;return 0;
+        }
+        address=child_address;
+    }
     uint8_t cdb[10]={0x28,0,(uint8_t)(lba>>24),(uint8_t)(lba>>16),(uint8_t)(lba>>8),(uint8_t)lba,0,0,1,0};
     int ok=scsi(cdb,10,512,data);
     vm_mmio_unmap();op=NULL;

@@ -1,3 +1,28 @@
+# Physical USB checkpoint — v0.23 development
+
+The Acer Aspire 5750 build #35 reported `HUBS UNSUPPORTED`. Explicit
+`USBSCAN` (or U in Storage) now attempts one tier of a configured
+high-speed USB 2.0 hub, with at most 16 downstream ports, serialized
+port power, debounce/reset, unique device addresses and checked port
+status. Only high-speed direct-access SCSI BOT storage with 512-byte
+sectors is accepted. Unsupported children are disabled before addressing
+the next port. Read operations recheck the selected hub port and stop
+on disconnect or status change; existing read-only FAT32/NTFS browsing
+is reused. This does not implement split transactions, low/full-speed
+children, nested hubs, xHCI, hotplug monitoring, USB HID or media writes.
+The existing direct-EHCI path remains intact. Shared DMA buffers are not
+modified after failed stop/quarantine. Reference: USB 2.0 specification
+chapter 11 (hub descriptors, class requests and status/change fields).
+Host-side simulated high-speed hub tests exercise descriptor bounds,
+port power, reset, speed gating, unique addresses, child selection,
+malformed status, disconnect, overcurrent, reset timeout, disable failure
+and fatal probe. These tests do not emulate EHCI hardware or establish
+Acer compatibility. Existing QEMU direct-device tests remain required;
+physical hub support needs a fresh test ISO and the Acer's USBSCAN result.
+No reformat or install is needed to test this read-only feature.
+
+---
+
 # Networking checkpoint — v0.23 development
 
 ### Native virtual NIC diagnostic

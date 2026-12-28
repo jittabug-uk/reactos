@@ -1,7 +1,7 @@
 #ifndef NINJA_USB_H
 #define NINJA_USB_H
 #include <stdint.h>
-/* Experimental EHCI high-speed root-port BOT, one read-only LUN. */
+/* Experimental EHCI high-speed BOT, direct or one hub tier, one read-only LUN. */
 void usb_set_framebuffer(uint64_t,uint64_t);
 int usb_scan(void);
 uint64_t usb_sectors(void);
