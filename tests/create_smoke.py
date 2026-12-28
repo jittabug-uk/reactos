@@ -103,7 +103,12 @@ def boot(path,stage):
                         return wait(q,log,markers,off)[off:]
                     if stage==1:
                         command("create deadbeef",["CREATE DENIED - NO WRITES"])
-                        command("mkfile 0 2 ninjalog.bin wrong",["CREATE REFUSED - NO WRITES","FILE EXISTS"])
+                        # Reserved system names are rejected before ordinary
+                        # duplicate-file lookup, even on legacy volumes.
+                        for reserved in ("ninjalog.bin","ninjaapp.bin"):
+                            refused=command("mkfile 0 2 "+reserved+" wrong",
+                                ["CREATE REFUSED - NO WRITES: RESERVED FILE NAME; NEVER CREATE OR OVERWRITE"])
+                            assert "CREATE PREVIEW ONLY" not in refused,refused
                         text=command("mkfile 0 2 hello.txt "+payload.decode(),["CREATE PREVIEW ONLY - NO WRITES","TYPE WITHIN 120 SECONDS: CREATE ","OR TYPE CANCEL."])
                         match=re.search(r"CREATE ([0-9A-F]{8})",text);assert match
                         # Wrong token consumes pending operation, next correct token denied as well.

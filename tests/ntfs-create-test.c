@@ -100,8 +100,11 @@ int main(int argc,char **argv){
         fclose(f);return 0;
     }
     assert(!ntfs_create_small(&fs,"NINJALOG.BIN",data,sizeof(data)-1,wr,flush,&id));
+    assert(fs.error&&!strcmp(fs.error,"RESERVED FILE NAME; NEVER CREATE OR OVERWRITE"));
     assert(!ntfs_create_small(&fs,"NINJAAPP.BIN",data,sizeof(data)-1,wr,flush,&id));
+    assert(fs.error&&!strcmp(fs.error,"RESERVED FILE NAME; NEVER CREATE OR OVERWRITE"));
     assert(!ntfs_create_directory(&fs,"ninjaapp.bin",wr,flush,&id));
+    assert(fs.error&&!strcmp(fs.error,"RESERVED FILE NAME; NEVER CREATE OR OVERWRITE"));
     assert(!ntfs_create_small(&fs,"CON.TXT",data,sizeof(data)-1,wr,flush,&id));
     assert(!s.writes&&!s.flushes);
     if(!ntfs_create_small(&fs,"hello.txt",data,sizeof(data)-1,NULL,NULL,&id)){
