@@ -20,7 +20,7 @@
 #define MULTIBOOT2_MAGIC 0x36d76289U
 #define MAP_LIMIT 0x100000000ULL
 #define MAX_MBI 0x100000U
-#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.16"
+#define BUILD_ID "NINJA-OS INDEPENDENT KERNEL V0.17"
 
 struct __attribute__((packed)) idt_gate {
     uint16_t offset_low,selector;
@@ -848,6 +848,9 @@ static void desktop_log(enum desktop_event ev){
         case DESKTOP_NOTES:logstr("DESKTOP NOTES OPEN\n");break;
         case DESKTOP_APPEARANCE:logstr("DESKTOP APPEARANCE OPEN\n");break;
         case DESKTOP_MOVED:logstr("DESKTOP WINDOW MOVED\n");break;
+        case DESKTOP_MINIMIZED:logstr("DESKTOP WINDOW MINIMIZED\n");break;
+        case DESKTOP_MAXIMIZED:logstr("DESKTOP WINDOW MAXIMIZED\n");break;
+        case DESKTOP_RESTORED:logstr("DESKTOP WINDOW RESTORED\n");break;
         case DESKTOP_CLOSED:logstr("DESKTOP WINDOW CLOSED\n");break;
         case DESKTOP_WALLPAPER:logstr("DESKTOP WALLPAPER CHANGED\n");break;
         case DESKTOP_STORAGE_OPEN:logstr("DESKTOP STORAGE OPEN\n");break;
@@ -1195,7 +1198,7 @@ __attribute__((noreturn)) void kernel_main(uint32_t magic,uint32_t info){
         for(unsigned i=0;i<100000000&&timer_ticks()-start<100;i++)__asm__ volatile("pause");
         finish_splash();
     }
-    logstr("NINJA-OS BOOT MILESTONE 16 REACHED\n");
+    logstr("NINJA-OS BOOT MILESTONE 17 REACHED\n");
     if(cmd&&contains_word(cmd+8,read32(cmd+4)-8,"desktop"))desktop_session();
     shell_loop();
 }

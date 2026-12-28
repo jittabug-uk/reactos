@@ -83,6 +83,29 @@ int main(void){
     for(unsigned i=0;msg[i];i++)assert(desktop_key(&d,msg[i])==DESKTOP_REDRAW);
     assert(!strcmp(d.notes,msg));desktop_key(&d,'\b');assert(!strcmp(d.notes,"Hello Ninj"));
     desktop_key(&d,'a');
+    /* Minimized windows stay open and keep their content. Taskbar clicks
+       restore them, including maximized geometry. */
+    struct desktop_window *notes=&d.windows[1];
+    int nx=notes->x,ny=notes->y,nw=notes->w,nh=notes->h;
+    assert(desktop_key(&d,DESKTOP_KEY_F9)==DESKTOP_MINIMIZED);
+    assert(notes->open&&notes->minimized&&d.active==0);
+    assert(point(&d,205,748,1)==DESKTOP_RESTORED);point(&d,205,748,0);
+    assert(d.active==1&&!notes->minimized&&!strcmp(d.notes,msg));
+    assert(point(&d,nx+nw-53,ny+16,1)==DESKTOP_MAXIMIZED);point(&d,0,0,0);
+    assert(notes->maximized&&notes->x==4&&notes->y==4&&notes->w==d.w-8&&notes->h==d.h-44);
+    assert(desktop_key(&d,DESKTOP_KEY_RIGHT)==DESKTOP_NONE);
+    capture(&d,"build/desktop-maximized.ppm");
+    assert(point(&d,205,748,1)==DESKTOP_MINIMIZED);point(&d,205,748,0);
+    assert(notes->maximized&&notes->minimized);
+    assert(point(&d,205,748,1)==DESKTOP_RESTORED);point(&d,205,748,0);
+    assert(notes->maximized&&!notes->minimized);
+    assert(desktop_key(&d,DESKTOP_KEY_F10)==DESKTOP_RESTORED);
+    assert(!notes->maximized&&notes->x==nx&&notes->y==ny&&notes->w==nw&&notes->h==nh);
+    assert(!strcmp(d.notes,msg));
+    assert(point(&d,nx+nw-83,ny+16,1)==DESKTOP_MINIMIZED);point(&d,0,0,0);
+    assert(desktop_key(&d,DESKTOP_KEY_F2)==DESKTOP_NOTES&&!notes->minimized);
+    assert(desktop_key(&d,9)==DESKTOP_SYSTEM&&d.active==0);
+    assert(desktop_key(&d,9)==DESKTOP_NOTES&&d.active==1);
     assert(desktop_key(&d,DESKTOP_KEY_F3)==DESKTOP_APPEARANCE);
     assert(desktop_key(&d,'2')==DESKTOP_WALLPAPER&&d.wallpaper==1);
     assert(desktop_key(&d,'1')==DESKTOP_WALLPAPER&&d.wallpaper==0);
@@ -119,6 +142,10 @@ int main(void){
     assert(desktop_key(&d,'r')==DESKTOP_STORAGE_SCAN);
     assert(desktop_key(&d,'b')==DESKTOP_STORAGE_BACK);
     capture(&d,"build/desktop-storage.ppm");
+    assert(desktop_key(&d,DESKTOP_KEY_F10)==DESKTOP_MAXIMIZED);
+    for(unsigned i=0;i<7;i++)desktop_key(&d,DESKTOP_KEY_DOWN);
+    assert(desktop_key(&d,DESKTOP_KEY_F10)==DESKTOP_RESTORED);
+    assert(storage.selected>=storage.offset&&storage.selected<storage.offset+(unsigned)(d.windows[4].h-136)/24);
     assert(desktop_key(&d,27)==DESKTOP_QUIT);
     /* Check exact clipping for narrow screen and 24-bit reverse channel order. */
     assert(desktop_init(&d,640,400,1000,2,"AuthenticAMD"));
@@ -136,5 +163,5 @@ int main(void){
     for(unsigned i=0;i<4096;i++)assert(fb[size+i]==0xa5);
     assert(fb[0]==(p[0]>>16&255)&&fb[1]==(p[0]>>8&255)&&fb[2]==(p[0]&255));
     assert(munmap(fb,size+4096)==0);
-    puts("PASS: RTC decoding, package validation, Start menu, task switching, app install/launch/remove, native desktop, windows, dragging, pointer speed, bounded saved-under cursor, pixel-exact redraw and framebuffer clipping");
+    puts("PASS: RTC decoding, package validation, Start menu, task switching, app install/launch/remove, native desktop, minimize/maximize/restore, retained notes and window state, dragging, pointer speed, bounded saved-under cursor, pixel-exact redraw and framebuffer clipping");
 }

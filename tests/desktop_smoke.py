@@ -53,7 +53,7 @@ with tempfile.TemporaryDirectory(prefix="ninja-desktop-") as td:
     td=pathlib.Path(td);sock=td/"qmp.sock"
     cmd=["qemu-system-x86_64","-machine","pc,accel=tcg","-cpu","SandyBridge,+hypervisor",
          "-m","4096","-rtc","base=2026-12-27T12:00:00,clock=vm","-smp","1","-display","none","-monitor","none","-serial","none",
-         "-no-reboot","-no-shutdown","-boot","order=d","-cdrom",str(build/"Ninja-OS-v0.16.iso"),
+         "-no-reboot","-no-shutdown","-boot","order=d","-cdrom",str(build/"Ninja-OS-v0.17.iso"),
          "-debugcon",f"file:{log}","-global","isa-debugcon.iobase=0xe9",
          "-qmp",f"unix:{sock},server=on,wait=off"]
     # Disposable real filesystems: SATA NTFS and directly connected USB EHCI
@@ -95,7 +95,7 @@ with tempfile.TemporaryDirectory(prefix="ninja-desktop-") as td:
     with (out/"qemu-output.txt").open("wb") as err:
         q=subprocess.Popen(cmd,stdout=err,stderr=subprocess.STDOUT)
         try:
-            wait(q,["NINJA-OS BOOT MILESTONE 16 REACHED","NINJA-OS SHELL READY"])
+            wait(q,["NINJA-OS BOOT MILESTONE 17 REACHED","NINJA-OS SHELL READY"])
             with socket.socket(socket.AF_UNIX) as s:
                 s.settimeout(15);s.connect(str(sock))
                 with s.makefile("rwb") as io:
@@ -108,11 +108,21 @@ with tempfile.TemporaryDirectory(prefix="ninja-desktop-") as td:
                     base=snap(io,"01-wallpaper")
                     w,h=base[:2]
                     assert w>=640 and h>=400
-                    # Pixel color at top-left matches the native desktop chrome.
-                    assert base[3][:3]==bytes((0x13,0x18,0x20)),base[3][:3]
+                    # The top-left pixel is the independent classic wallpaper.
+                    assert base[3][:3]==bytes((0x0f,0x0a,0x0b)),base[3][:3]
                     command(["f1"],["DESKTOP SYSTEM OPEN"])
                     system=snap(io,"02-system")
                     assert base[2]!=system[2]
+                    command(["f9"],["DESKTOP WINDOW MINIMIZED"])
+                    minimized=snap(io,"02a-minimized")
+                    assert minimized[2]!=system[2]
+                    command(["f1"],["DESKTOP SYSTEM OPEN"])
+                    assert snap(io,"02b-restored")[2]==system[2]
+                    command(["f10"],["DESKTOP WINDOW MAXIMIZED"])
+                    maximized=snap(io,"02c-maximized")
+                    assert maximized[2]!=system[2]
+                    command(["f10"],["DESKTOP WINDOW RESTORED"])
+                    assert snap(io,"02d-restored-size")[2]==system[2]
                     command(["right"],["DESKTOP WINDOW MOVED"])
                     assert snap(io,"03-keyboard-move")[2]!=system[2]
                     command(["f5"],["DESKTOP WINDOW CLOSED"])
@@ -140,6 +150,15 @@ with tempfile.TemporaryDirectory(prefix="ninja-desktop-") as td:
                     empty=snap(io,"04-notes-empty")
                     for k in "ninja":key(io,k)
                     assert snap(io,"05-notes-typed")[2]!=empty[2]
+                    # The live taskbar minimizes/restores the same Notes instance.
+                    move(io,205-42,h-18-158)
+                    offset=len(log.read_text(errors="replace"));button(io,True);button(io,False)
+                    wait(q,["DESKTOP WINDOW MINIMIZED"],offset,40)
+                    hidden=snap(io,"05a-notes-hidden")
+                    offset=len(log.read_text(errors="replace"));button(io,True);button(io,False)
+                    wait(q,["DESKTOP WINDOW RESTORED"],offset,40)
+                    assert snap(io,"05b-notes-restored")[2]!=hidden[2]
+                    move(io,42-205,158-(h-18))
                     # Notes window position is still its initialization location.
                     nx=max(94,min(162,w-min(526,w-126)-8))
                     ny=max(42,min(103,h-min(342,h-100)-44))
@@ -184,7 +203,7 @@ with tempfile.TemporaryDirectory(prefix="ninja-desktop-") as td:
                     command(["esc"],["NINJA-OS DESKTOP CLOSED; DIAGNOSTIC SHELL","NINJA> "])
                     if firmware=="bios":
                         command([*"usbread0","ret"],["[OK] USB DISK 0 LBA 0 READ: 512 BYTES"])
-                    command([*"about","ret"],["NINJA-OS INDEPENDENT KERNEL V0.16"])
+                    command([*"about","ret"],["NINJA-OS INDEPENDENT KERNEL V0.17"])
                     command([*"halt","ret"],["HALTING SAFELY"])
         finally:
             q.terminate()
@@ -193,4 +212,4 @@ with tempfile.TemporaryDirectory(prefix="ninja-desktop-") as td:
     for path,expected in storage_checks:
         assert hashlib.sha256(path.read_bytes()).hexdigest()==expected,"Storage browser changed source image"
     if storage_checks:print("PASS: real SATA NTFS and EHCI USB FAT32 desktop file preview; source disks unchanged")
-    print(f"PASS: {firmware} native clock, Start menu, app package install/launch/remove, actual framebuffer captures, keyboard, PS/2 mouse, windows, dragging, notes, wallpaper and shell return")
+    print(f"PASS: {firmware} native clock, Start menu, app package install/launch/remove, actual framebuffer captures, minimize/maximize/restore, keyboard, PS/2 mouse, windows, dragging, notes, wallpaper and shell return")

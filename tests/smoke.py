@@ -94,7 +94,7 @@ if a.firmware=="uefi":
     if not fw:raise SystemExit("OVMF firmware files not found")
     vars=out/"OVMF_VARS.fd";shutil.copyfile(fw[1],vars)
     cmd+=["-drive",f"if=pflash,format=raw,readonly=on,file={fw[0]}","-drive",f"if=pflash,format=raw,file={vars}"]
-common=["NINJA-OS INDEPENDENT KERNEL V0.16","[OK] X86-64 LONG MODE","[OK] EXCEPTION HANDLERS INSTALLED","[OK] BOOT TAGS VALIDATED",
+common=["NINJA-OS INDEPENDENT KERNEL V0.17","[OK] X86-64 LONG MODE","[OK] EXCEPTION HANDLERS INSTALLED","[OK] BOOT TAGS VALIDATED",
         "[OK] EARLY REPORT BUFFER READY",
         "FIRMWARE: UEFI" if a.firmware=="uefi" else "FIRMWARE: LEGACY OR UNSPECIFIED"]
 if a.cpu=="SandyBridge": common+=["CPU VENDOR: GenuineIntel"]
@@ -140,7 +140,7 @@ with (out/"qemu.log").open("wb") as qlog:
                        "[OK] PS/2 KEYBOARD INITIALIZED","[OK] TIMER INTERRUPTS RECEIVED",
                        "[OK] PCI HARDWARE ENUMERATED:","VERIFIED NTFS FORMAT RECIPES: 2",
                        "[OK] HIGH MEMORY ABOVE 4 GiB SELF TEST" if a.memory>=4096 else "NO USABLE RAM ABOVE 4 GiB",
-                       "NINJA-OS SPLASH READY","NINJA-OS SPLASH COMPLETE","NINJA-OS BOOT MILESTONE 16 REACHED","NINJA-OS SHELL READY","NINJA> "],150)
+                       "NINJA-OS SPLASH READY","NINJA-OS SPLASH COMPLETE","NINJA-OS BOOT MILESTONE 17 REACHED","NINJA-OS SHELL READY","NINJA> "],150)
             with socket.socket(socket.AF_UNIX) as s:
                 s.settimeout(10);s.connect(str(sock))
                 with s.makefile("rwb") as io:

@@ -1,3 +1,33 @@
+## v0.17 — independent classic desktop shell
+
+The desktop now has a full-area Ninja-OS wallpaper, colorful desktop icons,
+a parchment/graphite taskbar, a crimson Start launcher, and light window
+surfaces. Each native application has working minimize, maximize/restore
+and close buttons. Click an open task button to minimize or restore its
+window; minimizing preserves application state. F9 minimizes the focused
+window and F10 toggles maximize/restore. Tab cycles through open applications.
+The Start menu also provides a working Console command (F4). The existing
+clock, pointer-speed settings, Notes, App Manager and storage browser remain.
+
+Architecture reference: reviewed the user's ReactOS 0.4.16 source,
+particularly base/shell/explorer/desktop.cpp, traywnd.cpp, taskswnd.cpp,
+startmnu.cpp and trayclock.cpp and base/applications/rapps/appview.cpp
+and gui.cpp. These demonstrate separate desktop, task-switching, menu,
+clock and application-list responsibilities. ReactOS Explorer depends on
+Win32 and COM interfaces (for example IShellDesktopTray, window messages,
+ShellExecute and ShowWindowAsync). No ReactOS implementation or resources
+were imported. Ninja-OS implements these shell behaviors in its own
+framebuffer renderer, input loop and app catalog. This is not a Win32
+compatibility layer or a ReactOS kernel. Existing disk and USB transports,
+write guards and installer logic remain unchanged. Native package support
+is still RAM-only; USB and filesystem limitations from v0.16 still apply.
+
+Host tests cover focus, stacking, titlebar controls, taskbar state, note
+preservation, storage scrolling after restore, framebuffer clipping and
+pixel-exact cursor updates. QEMU BIOS and UEFI tests exercise native
+minimize/maximize/restore and preserve the storage, installer and other
+regression checks from v0.16.
+
 ## v0.16 — Storage browser and experimental USB 2.0 storage
 
 Open Storage (F8 or the desktop launcher). The read-only browser enumerates
