@@ -18,6 +18,15 @@ LiberNT source archives. No GPL driver implementation was copied;
 the unchanged BSD lwIP import retains its original notices. Unit tests
 exercise DMA ring wrap, incomplete and invalid packets, transmit
 padding and descriptor cycling, reset/TX timeout and stop failure.
+Build #34 failed virtual DHCP because QEMU's RTL8139 C+ command write
+handler latches C+ mode even for zero; the transmit status handler then
+routes legacy TSD writes to the tally-counter path. The driver now relies
+on reset to clear C+ mode and rejects active C+ engines without writing the
+register. This is verified against QEMU v10.2.1 (the CI version) and the
+user-supplied v11.2.0 source, both hw/net/rtl8139.c. A register-fixture
+regression models that latch. The isolated QEMU smoke test also captures
+synthetic Ethernet traffic as virtual-ethernet.pcap, retained on failure;
+the actual QEMU DHCP acceptance tests remain mandatory.
 The BIOS 1 GiB QEMU smoke test explicitly supplies an RTL8139 with
 a restricted SLIRP backend, obtains an actual DHCP lease twice,
 checks that no gateway is advertised, and verifies bounded failure

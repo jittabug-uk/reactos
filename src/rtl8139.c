@@ -94,8 +94,11 @@ int rtl8139_start(struct rtl8139 *d,const struct rtl_io *io,
     if(rd(d,CMD,1)==UINT8_MAX)return 0;
     wr(d,IMR,2,0);wr(d,CMD,1,RESET);
     if(!wait_reg(d,CMD,1,RESET|RX_ENABLE|TX_ENABLE,0))goto failed;
-    /* Keep C+ descriptor mode off, use a single legacy RX ring. */
-    wr(d,CPLUS,2,0);
+    /* Reset has already cleared C+ mode. Do not write its command register:
+       QEMU 10.2.1 and 11.2.0 latch C+ transmit mode on ANY write, including
+       zero, so legacy TSD writes would no longer send Ethernet frames.
+       Refuse unexpected active C+ engines rather than reconfigure them. */
+    if(rd(d,CPLUS,2)&3u)goto failed;
     for(unsigned i=0;i<RTL_RX_STORAGE;i++)rx[i]=0;
     for(unsigned i=0;i<RTL_TX_STORAGE;i++)tx[i]=0;
     *link=(struct network_link){.context=d,.send=send_frame,.recv=recv_frame};

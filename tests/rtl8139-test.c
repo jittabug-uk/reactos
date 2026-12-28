@@ -7,7 +7,7 @@ struct fixture {
     uint32_t r[256],clock;
     uint8_t rx[RTL_RX_STORAGE], tx[RTL_TX_STORAGE];
     unsigned sends;
-    int reset_stuck,tx_stuck,stop_stuck;
+    int reset_stuck,tx_stuck,stop_stuck,cplus_latched,cplus_stuck;
 };
 static uint32_t read_reg(void *ctx,unsigned reg,unsigned width){
     struct fixture *f=ctx;(void)width;return f->r[reg];
@@ -18,17 +18,21 @@ static void write_reg(void *ctx,unsigned reg,unsigned width,uint32_t value){
         if(value==0x10){
             if(f->reset_stuck){f->r[reg]=value;return;}
             f->r[reg]=1;
+            f->cplus_latched=0;f->r[0xe0]=f->cplus_stuck?1:0;
             for(unsigned i=0;i<4;i++)f->r[0x10+4*i]=0x2000;
             return;
         }
         if(value==0&&f->stop_stuck)return;
         f->r[reg]=value|1;return;
     }
+    /* QEMU latches C+ mode even for a zero write. Legacy transmit then
+       cannot complete; the correct initialization must never write here. */
+    if(reg==0xe0){f->cplus_latched=1;f->r[reg]=value;return;}
     if(reg==0x3e){f->r[reg]&=~value;return;}
     if(reg>=0x10&&reg<0x20&&(reg&3)==0){
         assert(reg==0x10+4*(f->sends&3));
         f->sends++;
-        f->r[reg]=f->tx_stuck?value:value|0xa000;
+        f->r[reg]=(f->tx_stuck||f->cplus_latched)?value:value|0xa000;
         return;
     }
     if(reg==0x38&&(((value+16)&8191)==f->r[0x3a]))f->r[0x37]|=1;
@@ -50,7 +54,7 @@ int main(void){
     struct rtl8139 d;struct network_link l;
     f.r[0]=0x52;f.r[1]=0x54;f.r[2]=0;f.r[3]=0x12;f.r[4]=0x34;f.r[5]=0x56;
     assert(start(&f,&d,&l));assert(d.running&&f.r[0x30]==0x10000&&f.r[0x3c]==0&&f.r[0xe0]==0);
-    assert(l.mac[0]==0x52&&l.mac[5]==0x56);
+    assert(l.mac[0]==0x52&&l.mac[5]==0x56&&!f.cplus_latched);
     uint8_t frame[1514],out[1514];memset(frame,0x5a,sizeof(frame));
     assert(l.send(l.context,frame,13)<0&&l.send(l.context,frame,1515)<0);
     for(unsigned i=0;i<9;i++)assert(l.send(l.context,frame,42)==0);
@@ -81,7 +85,8 @@ int main(void){
     assert(l.send(l.context,frame,60)<0&&d.fault);
     assert(rtl8139_stop(&d));f.tx_stuck=0;
     f.sends=0;f.reset_stuck=1;assert(!start(&f,&d,&l));assert(!d.running);
-    f.reset_stuck=0;assert(start(&f,&d,&l));
+    f.reset_stuck=0;f.cplus_stuck=1;assert(!start(&f,&d,&l));assert(!d.running);
+    f.cplus_stuck=0;assert(start(&f,&d,&l));
     f.stop_stuck=1;assert(!rtl8139_stop(&d)&&d.fault&&!d.running);
-    puts("PASS: RTL8139 bounded reset/TX, padding, four descriptor slots, RX CRC stripping, ring wrap, partial/error frames, stop failure");
+    puts("PASS: RTL8139 bounded reset/TX, padding, four descriptor slots, RX CRC stripping, ring wrap, partial/error frames, C+ mode latch, stop failure");
 }

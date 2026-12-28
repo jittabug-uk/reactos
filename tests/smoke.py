@@ -42,7 +42,8 @@ if a.mode=="normal":
 # restrict=on prevents guest access to the outside network or host services.
 if a.mode=="normal" and a.firmware=="bios" and a.memory==1024:
     cmd+=["-netdev","user,id=ninjanet,restrict=on",
-          "-device","rtl8139,netdev=ninjanet,id=ninjanic,mac=52:54:00:12:34:56"]
+          "-device","rtl8139,netdev=ninjanet,id=ninjanic,mac=52:54:00:12:34:56",
+          "-object",f"filter-dump,id=ninjacapture,netdev=ninjanet,file={out/'virtual-ethernet.pcap'},maxlen=1518"]
 # Only this separately generated, disposable disk is writable. Its first
 # partition is active (must be refused); the second is a real mkntfs volume.
 if do_format:
@@ -116,6 +117,11 @@ def wait_markers(q,required,seconds,start=0):
         missing=[x for x in required if x not in s[start:]]
         if a.mode=="normal" and "NINJA-OS CRASH REPORT" in s:raise RuntimeError("unexpected crash")
         if not missing:return s
+        # An explicit terminal DHCP failure cannot turn into a successful
+        # lease in the same diagnostic invocation. Fail immediately while
+        # preserving the same positive acceptance markers and PCAP artifact.
+        if "[OK] RTL8139 DHCP LEASE: 10.0.2.15" in required and "[FAIL] RTL8139 DHCP NO LEASE" in s[start:]:
+            raise RuntimeError("RTL8139 DHCP failed; see virtual-ethernet.pcap and boot log")
         if q.poll() is not None:break
         time.sleep(.2)
     raise RuntimeError("missing markers: "+repr([x for x in required if x not in content()[start:]]))
