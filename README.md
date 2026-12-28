@@ -1,3 +1,20 @@
+## v0.23-dev — integrated development checkpoint 4
+
+The graphical App Manager (F7) now has Disk Store (P). Select the SATA
+disk and primary partition (1–4). Load (L) explicitly replaces the session
+catalog; no disk writes occur. Save Preview (S) displays the selected disk
+and partition and requires Y or the Confirm Save button within 120 seconds.
+N, Escape, unrelated keys or clicks outside confirmation cancel it. The
+same identity, NTFS, payload, previous-generation and write verification
+checks as the console apply. No formatting, automatic loading, or general
+NTFS writes were added. Only the preallocated NINJAAPP.BIN on a prepared
+inactive MBR NTFS data volume is writable through this feature; previously
+formatted physical volumes lacking that file remain unsupported.
+
+Host tests cover both input paths and modal routing at 640×400 and larger.
+The existing two-boot QEMU test now exercises graphical save/cancellation,
+graphical reload, and console save while comparing all other disk bytes.
+
 ## v0.23-dev — integrated development checkpoint 3
 
 Native package catalogs can be explicitly saved and loaded through the

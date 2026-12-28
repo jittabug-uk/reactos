@@ -204,8 +204,37 @@ static enum desktop_event remove_app(struct desktop *d){
     if(d->app_selected<0||!app_remove(d->apps,(unsigned)d->app_selected))return DESKTOP_APP_REFUSED;
     d->app_selected=-1;d->app_view=0;return DESKTOP_APP_REMOVED;
 }
+static enum desktop_event open_app_store(struct desktop *d){
+    d->app_view=0;d->app_store_page=1;return DESKTOP_APP_STORE_OPEN;
+}
+static void draw_app_store(const struct desktop *d,int x,int y){
+    label(d,x+18,y+47,"APPLICATION DISK STORAGE (NTFS)",1,INK);
+    label(d,x+18,y+101,"DISK",1,MUTED);
+    number(d,x+54,y+101,d->app_store_disk,1,INK);
+    label(d,x+114,y+101,"PARTITION",1,MUTED);
+    number(d,x+180,y+101,d->app_store_part,1,INK);
+    label(d,x+18,y+116,d->app_store_model,1,INK);
+    if(d->app_store_confirm){
+        label(d,x+18,y+140,"REPLACE SAVED CATALOG ON THIS PARTITION?",1,INK);
+        label(d,x+18,y+155,"ONLY NINJAAPP.BIN; PREVIOUS VALID SLOT RETAINED.",1,MUTED);
+        button(d,x+18,y+178,144,26,"Y - CONFIRM SAVE");
+        button(d,x+170,y+178,110,26,"N - CANCEL");
+        label(d,x+18,y+217,"CONFIRM WITHIN 120 SECONDS. DO NOT POWER OFF.",1,MUTED);
+    }else{
+        button(d,x+18,y+64,74,24,"B - BACK");
+        button(d,x+100,y+64,126,24,"D - NEXT DISK");
+        button(d,x+234,y+64,130,24,"P - NEXT PART");
+        button(d,x+18,y+146,158,26,"L - LOAD SESSION");
+        button(d,x+184,y+146,158,26,"S - SAVE PREVIEW");
+        label(d,x+18,y+184,"LOAD REPLACES ALL SESSION APPS; READ ONLY.",1,MUTED);
+        label(d,x+18,y+199,"SAVE NEEDS A PREPARED INACTIVE NTFS PARTITION.",1,MUTED);
+        label(d,x+18,y+214,"NO FORMAT OR FILE CREATION FROM THIS WINDOW.",1,MUTED);
+    }
+    label(d,x+18,y+245,d->app_store_message,1,INK);
+}
 static void draw_apps(const struct desktop *d,int x,int y,int w,int h){
-    label(d,x+18,y+47,"SESSION PACKAGES - CONSOLE APPSAVE/APPLOAD",1,MUTED);
+    if(d->app_store_page){draw_app_store(d,x,y);return;}
+    label(d,x+18,y+47,"SESSION PACKAGES",1,MUTED);
     const struct ninja_app *app=0;
     if(d->apps&&d->app_selected>=0&&d->app_selected<APP_LIMIT)app=&d->apps->entries[d->app_selected];
     if(d->app_view&&app&&app->kind){
@@ -221,6 +250,7 @@ static void draw_apps(const struct desktop *d,int x,int y,int w,int h){
         }
     }else{
         button(d,x+18,y+64,138,25,"I - INSTALL DEMO");
+        button(d,x+164,y+64,138,25,"P - DISK STORE");
         button(d,x+w-145,y+64,127,25,"R - REMOVE");
         for(int i=0;i<APP_LIMIT;i++){
             int row=y+98+i*30;
@@ -286,7 +316,7 @@ static enum desktop_event import_package(struct desktop *d){
         return DESKTOP_IMPORT_REFUSED;
     }
     preview_message(s,"PACKAGE IMPORTED INTO RAM - NO DISK WRITES");
-    d->app_selected=slot;d->app_view=0;open_window(d,3);
+    d->app_selected=slot;d->app_view=0;d->app_store_page=0;open_window(d,3);
     return DESKTOP_APP_IMPORTED;
 }
 static void draw_storage(const struct desktop *d,int x,int y,int w,int h){
@@ -499,6 +529,9 @@ const uint32_t *desktop_render(const struct desktop *d){
     return canvas;
 }
 enum desktop_event desktop_key(struct desktop *d,int key){
+    /* Modal preview: never pass unrelated input through to the workspace. */
+    if(d->app_store_confirm)
+        return key=='y'||key=='Y'?DESKTOP_APP_STORE_CONFIRM:DESKTOP_APP_STORE_CANCEL;
     if(key==DESKTOP_KEY_F11)return show_desktop(d);
     if(key==DESKTOP_KEY_F6){d->menu=!d->menu;return DESKTOP_START;}
     if(d->menu){
@@ -547,10 +580,19 @@ enum desktop_event desktop_key(struct desktop *d,int key){
     if(d->active==2&&key>='1'&&key<='3'){d->wallpaper=key-'1';return DESKTOP_WALLPAPER;}
     if(d->active==2&&key>='4'&&key<='6'){d->pointer_speed=key-'3';return DESKTOP_SPEED;}
     if(d->active==3){
+        if(d->app_store_page){
+            if(key=='b'||key=='B'){d->app_store_page=0;return DESKTOP_REDRAW;}
+            if(key=='d'||key=='D')return DESKTOP_APP_STORE_DISK;
+            if(key=='p'||key=='P')return DESKTOP_APP_STORE_PART;
+            if(key=='l'||key=='L')return DESKTOP_APP_STORE_LOAD;
+            if(key=='s'||key=='S')return DESKTOP_APP_STORE_SAVE;
+            return DESKTOP_NONE;
+        }
         if(d->app_view){
             if(key=='b'||key=='B'){d->app_view=0;return DESKTOP_REDRAW;}
             if(key==' '&&app_increment(d->apps,(unsigned)d->app_selected))return DESKTOP_APP_INCREMENT;
         }else{
+            if(key=='p'||key=='P')return open_app_store(d);
             if(key=='i'||key=='I')return install_demo(d);
             if(key=='r'||key=='R')return remove_app(d);
             if(key>='1'&&key<='4')return launch_app(d,key-'1');
@@ -572,6 +614,14 @@ enum desktop_event desktop_mouse(struct desktop *d,int dx,int dy,unsigned button
     int pressed=(buttons&1)&&!(d->buttons&1);
     d->buttons=(int)buttons;
     if(!(buttons&1))d->drag=-1;
+    if(d->app_store_confirm){
+        const struct desktop_window *v=&d->windows[3];
+        if(pressed){
+            if(hit(d->mx,d->my,v->x+18,v->y+178,144,26))return DESKTOP_APP_STORE_CONFIRM;
+            return DESKTOP_APP_STORE_CANCEL;
+        }
+        return moved?DESKTOP_CURSOR:DESKTOP_NONE;
+    }
     if(d->drag>=0){
         struct desktop_window *v=&d->windows[d->drag];
         int x=v->x,y=v->y;
@@ -632,12 +682,21 @@ enum desktop_event desktop_mouse(struct desktop *d,int dx,int dy,unsigned button
                 }
             }
             if(id==3){
+                if(d->app_store_page){
+                    if(hit(d->mx,d->my,v->x+18,v->y+64,74,24)){d->app_store_page=0;return DESKTOP_REDRAW;}
+                    if(hit(d->mx,d->my,v->x+100,v->y+64,126,24))return DESKTOP_APP_STORE_DISK;
+                    if(hit(d->mx,d->my,v->x+234,v->y+64,130,24))return DESKTOP_APP_STORE_PART;
+                    if(hit(d->mx,d->my,v->x+18,v->y+146,158,26))return DESKTOP_APP_STORE_LOAD;
+                    if(hit(d->mx,d->my,v->x+184,v->y+146,158,26))return DESKTOP_APP_STORE_SAVE;
+                    return DESKTOP_REDRAW;
+                }
                 if(d->app_view){
                     if(hit(d->mx,d->my,v->x+18,v->y+65,80,24)){d->app_view=0;return DESKTOP_REDRAW;}
                     if(hit(d->mx,d->my,v->x+18,v->y+v->h-38,144,26)&&app_increment(d->apps,(unsigned)d->app_selected))
                         return DESKTOP_APP_INCREMENT;
                 }else{
                     if(hit(d->mx,d->my,v->x+18,v->y+64,138,25))return install_demo(d);
+                    if(hit(d->mx,d->my,v->x+164,v->y+64,138,25))return open_app_store(d);
                     if(hit(d->mx,d->my,v->x+v->w-145,v->y+64,127,25))return remove_app(d);
                     for(int k=0;k<APP_LIMIT;k++)if(hit(d->mx,d->my,v->x+18,v->y+98+k*30,v->w-36,26))return launch_app(d,k);
                 }

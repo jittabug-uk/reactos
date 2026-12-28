@@ -823,30 +823,29 @@ static int app_target(unsigned disk,unsigned part,struct report_file_context *c,
     }
     return 1;
 }
-static void app_storage(int save,char *args){
+static int app_store_action(int save,unsigned disk,unsigned part,const struct ahci_disk *expected){
     pending_app.active=0;
-    unsigned disk,part;
-    if(!number(next_word(&args),&disk)||!number(next_word(&args),&part)||!part||next_word(&args)){
-        logstr("USAGE: APPLOAD|APPSAVE DISK PART\n");return;
-    }
     struct report_file_context c;
     struct app_catalog loaded;
     uint64_t id;struct log_info info;
-    if(!app_target(disk,part,&c,&id,&info,&loaded))return;
+    if(!app_target(disk,part,&c,&id,&info,&loaded))return 0;
+    if(expected&&!same_disk(c.disk,expected)){
+        logstr("APP STORE DISK CHANGED; NO WRITES\n");return 0;
+    }
     if(!save){
         catalog=loaded;
         logstr("[OK] APP CATALOG LOADED; GENERATION: ");logdec(info.sequence);emit('\n');
-        logstr("SESSION CATALOG REPLACED; READ ONLY - NO DISK WRITES\n");return;
+        logstr("SESSION CATALOG REPLACED; READ ONLY - NO DISK WRITES\n");return 1;
     }
     if(partitions.kind!=PART_MBR||part>4||ntfs_ctx.first<2048||
        !c.disk->lba48||!c.disk->flush_ext||
        !ahci_read(c.disk,0,pending_app.mbr)||pending_app.mbr[446+(part-1)*16]!=0||
        pending_app.mbr[450+(part-1)*16]!=7||
        !ahci_read(c.disk,ntfs_ctx.first,pending_app.vbr)){
-        logstr("APP SAVE REQUIRES INACTIVE MBR NTFS DATA PARTITION AND LBA48 FLUSH; NO WRITES\n");return;
+        logstr("APP SAVE REQUIRES INACTIVE MBR NTFS DATA PARTITION AND LBA48 FLUSH; NO WRITES\n");return 0;
     }
     unsigned len=app_catalog_encode(&catalog,pending_app.payload);
-    if(!len||info.sequence==UINT64_MAX){logstr("APP SAVE REFUSED; NO WRITES\n");return;}
+    if(!len||info.sequence==UINT64_MAX){logstr("APP SAVE REFUSED; NO WRITES\n");return 0;}
     uint32_t token=(uint32_t)timer_ticks()^0x4e415050u^(uint32_t)c.first;
     for(unsigned i=0;i<len;i++)token=(token^pending_app.payload[i])*16777619u;
     for(unsigned i=0;i<info.length;i++)pending_app.old[i]=saved_text[i];
@@ -858,12 +857,21 @@ static void app_storage(int save,char *args){
     logstr(" PART ");logdec(part);logstr(" NINJAAPP.BIN\nREPLACE SAVED CATALOG; PREVIOUS SLOT RETAINED.\n");
     logstr("TYPE WITHIN 120 SECONDS: APPCONFIRM ");short_hex(token,8);emit('\n');
     logstr("OR TYPE CANCEL.\n");
+    return 1;
 }
-static void app_confirm(char *args){
-    uint32_t token;int active=pending_app.active;pending_app.active=0;
+static void app_storage(int save,char *args){
+    pending_app.active=0;
+    unsigned disk,part;
+    if(!number(next_word(&args),&disk)||!number(next_word(&args),&part)||!part||next_word(&args)){
+        logstr("USAGE: APPLOAD|APPSAVE DISK PART\n");return;
+    }
+    (void)app_store_action(save,disk,part,NULL);
+}
+static int app_commit(uint32_t token){
+    int active=pending_app.active;pending_app.active=0;
     if(!active||timer_ticks()>pending_app.deadline||
-       !hex_token(next_word(&args),&token)||next_word(&args)||token!=pending_app.token){
-        logstr("APP SAVE DENIED - NO WRITES; RUN APPSAVE AGAIN\n");return;
+       token!=pending_app.token){
+        logstr("APP SAVE DENIED - NO WRITES; RUN APPSAVE AGAIN\n");return 0;
     }
     struct report_file_context c;struct app_catalog loaded;struct log_info info;
     uint64_t id;uint8_t sector[512],payload[APP_CATALOG_MAX];
@@ -877,14 +885,23 @@ static void app_confirm(char *args){
        info.sequence!=pending_app.previous.sequence||info.slot!=pending_app.previous.slot||
        info.length!=pending_app.previous.length||info.checksum!=pending_app.previous.checksum||
        !bytes_equal(saved_text,pending_app.old,info.length)){
-        logstr("APP SAVE DENIED - TARGET OR CATALOG CHANGED; NO WRITES\n");return;
+        logstr("APP SAVE DENIED - TARGET OR CATALOG CHANGED; NO WRITES\n");return 0;
     }
     const struct log_ops ops={report_file_read,report_file_write,report_file_flush};
     if(!appstore_save(&ops,&c,pending_app.payload,len,&info)){
-        logstr("APP SAVE INCOMPLETE; PREVIOUS VALID SLOT RETAINED IF I/O PERMITS\n");return;
+        logstr("APP SAVE INCOMPLETE; PREVIOUS VALID SLOT RETAINED IF I/O PERMITS\n");return -1;
     }
     logstr("[OK] APP CATALOG SAVED AND VERIFIED; GENERATION: ");logdec(info.sequence);emit('\n');
     logstr("ONLY APP STORE FILE DATA WRITTEN\n");
+    return 1;
+}
+static void app_confirm(char *args){
+    uint32_t token;
+    if(!hex_token(next_word(&args),&token)||next_word(&args)){
+        pending_app.active=0;
+        logstr("APP SAVE DENIED - NO WRITES; RUN APPSAVE AGAIN\n");return;
+    }
+    (void)app_commit(token);
 }
 static void app_add(char *args){
     unsigned disk,part,got;uint64_t id,size;
@@ -934,8 +951,79 @@ static void storage_event(enum desktop_event ev){
     }
 }
 
+/* The desktop uses the same guarded storage path as the shell. */
+static struct ahci_disk desktop_app_disk;
+static int desktop_app_disk_valid;
+static void app_store_message(const char *s){
+    unsigned i=0;
+    while(i+1<sizeof(workspace.app_store_message)&&s[i]){
+        workspace.app_store_message[i]=s[i];i++;
+    }
+    workspace.app_store_message[i]=0;
+    logstr("DESKTOP APP STORE: ");logstr(workspace.app_store_message);emit('\n');
+}
+static void desktop_store_select(int next){
+    workspace.app_store_count=ahci_probe();
+    if(!workspace.app_store_count||workspace.app_store_disk>=workspace.app_store_count)
+        workspace.app_store_disk=0;
+    else if(next)workspace.app_store_disk=(workspace.app_store_disk+1)%workspace.app_store_count;
+    const struct ahci_disk *d=ahci_get(workspace.app_store_disk);
+    desktop_app_disk_valid=d!=NULL;
+    if(d){
+        desktop_app_disk=*d;
+        for(unsigned i=0;i<sizeof(d->model);i++)workspace.app_store_model[i]=d->model[i];
+        app_store_message("SELECT DATA PARTITION; LOAD OR PREVIEW SAVE.");
+    }else{
+        const char none[]="NO SUPPORTED SATA DISK";
+        for(unsigned i=0;i<sizeof(none);i++)workspace.app_store_model[i]=none[i];
+        app_store_message("NO DISK AVAILABLE; NO WRITES.");
+    }
+}
+static void desktop_app_store_event(enum desktop_event ev){
+    switch(ev){
+    case DESKTOP_APP_STORE_OPEN:
+        pending_app.active=0;workspace.app_store_confirm=0;
+        workspace.app_store_disk=0;workspace.app_store_part=1;desktop_store_select(0);break;
+    case DESKTOP_APP_STORE_DISK:
+        pending_app.active=0;desktop_store_select(1);break;
+    case DESKTOP_APP_STORE_PART:
+        pending_app.active=0;workspace.app_store_part=workspace.app_store_part%4+1;
+        app_store_message("SELECT DATA PARTITION; LOAD OR PREVIEW SAVE.");break;
+    case DESKTOP_APP_STORE_LOAD:
+    case DESKTOP_APP_STORE_SAVE:
+        if(!desktop_app_disk_valid){
+            pending_app.active=0;app_store_message("NO DISK AVAILABLE; NO WRITES.");break;
+        }
+        if(!app_store_action(ev==DESKTOP_APP_STORE_SAVE,workspace.app_store_disk,
+                             workspace.app_store_part,&desktop_app_disk)){
+            app_store_message("STORE REFUSED; CHECK PREPARED NTFS VOLUME. NO WRITES.");break;
+        }
+        if(ev==DESKTOP_APP_STORE_SAVE){
+            workspace.app_store_confirm=1;workspace.drag=-1;
+            app_store_message("SAVE PREVIEW READY; CONFIRM OR CANCEL.");
+        }else{
+            workspace.app_selected=-1;workspace.app_view=0;
+            app_store_message("CATALOG LOADED; NO DISK WRITES.");
+        }
+        break;
+    case DESKTOP_APP_STORE_CONFIRM:
+        if(workspace.app_store_confirm){
+            workspace.app_store_confirm=0;
+            int result=app_commit(pending_app.token);
+            app_store_message(result>0?"CATALOG SAVED AND VERIFIED.":
+                              result<0?"SAVE INCOMPLETE; CHECK VOLUME BEFORE REUSE.":
+                              "SAVE DENIED; NO WRITES. PREVIEW AGAIN.");
+        }
+        break;
+    case DESKTOP_APP_STORE_CANCEL:
+        workspace.app_store_confirm=0;pending_app.active=0;
+        app_store_message("CANCELLED; NO WRITES.");break;
+    default:break;
+    }
+}
 static void desktop_log(enum desktop_event ev){
     storage_event(ev);
+    desktop_app_store_event(ev);
     switch(ev){
         case DESKTOP_SHOW_DESKTOP:logstr("DESKTOP ALL WINDOWS HIDDEN\n");break;
         case DESKTOP_RESTORE_DESKTOP:logstr("DESKTOP WINDOWS RESTORED\n");break;
@@ -976,6 +1064,7 @@ static void desktop_session(void){
     }
     workspace.pci_count=pci_count()<DESKTOP_PCI_LIMIT?pci_count():DESKTOP_PCI_LIMIT;
     for(unsigned i=0;i<workspace.pci_count;i++)workspace.pci[i]=*pci_get(i);
+    pending_app.active=0;desktop_app_disk_valid=0;
     workspace.apps=&catalog;workspace.storage=&storage_view;
     storage_init(&storage_view);storage_initialized=0;
     struct rtc_time now={0};
@@ -1022,6 +1111,7 @@ static void desktop_session(void){
         if(!quit)__asm__ volatile("hlt");
     }
     mouse_stop();
+    pending_app.active=0;workspace.app_store_confirm=0;
     desktop_active=0;console_clear();
     logstr("NINJA-OS DESKTOP CLOSED; DIAGNOSTIC SHELL\n");
 }

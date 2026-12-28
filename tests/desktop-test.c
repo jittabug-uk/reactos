@@ -154,6 +154,30 @@ int main(void){
     capture(&d,"build/desktop-app.ppm");
     assert(desktop_key(&d,'b')==DESKTOP_REDRAW);
     assert(desktop_key(&d,'r')==DESKTOP_APP_REMOVED&&!catalog.entries[0].kind);
+    assert(desktop_key(&d,'p')==DESKTOP_APP_STORE_OPEN&&d.app_store_page);
+    d.app_store_part=2;d.app_store_count=1;
+    strcpy(d.app_store_model,"QEMU TEST DISK");
+    strcpy(d.app_store_message,"SELECT DATA PARTITION; LOAD OR PREVIEW SAVE.");
+    assert(desktop_key(&d,'d')==DESKTOP_APP_STORE_DISK);
+    assert(desktop_key(&d,'p')==DESKTOP_APP_STORE_PART);
+    assert(desktop_key(&d,'l')==DESKTOP_APP_STORE_LOAD);
+    struct desktop_window *store=&d.windows[3];
+    assert(point(&d,store->x+200,store->y+158,1)==DESKTOP_APP_STORE_SAVE);
+    point(&d,d.mx,d.my,0);
+    capture(&d,"build/desktop-app-store.ppm");
+    d.app_store_confirm=1;
+    capture(&d,"build/desktop-app-save-confirm.ppm");
+    assert(desktop_key(&d,DESKTOP_KEY_F4)==DESKTOP_APP_STORE_CANCEL);
+    assert(desktop_key(&d,'n')==DESKTOP_APP_STORE_CANCEL);
+    assert(desktop_key(&d,'y')==DESKTOP_APP_STORE_CONFIRM);
+    assert(point(&d,store->x+35,store->y+190,1)==DESKTOP_APP_STORE_CONFIRM);
+    point(&d,d.mx,d.my,0);
+    assert(point(&d,store->x+190,store->y+190,1)==DESKTOP_APP_STORE_CANCEL);
+    point(&d,d.mx,d.my,0);
+    assert(point(&d,20,748,1)==DESKTOP_APP_STORE_CANCEL&&!d.menu);
+    point(&d,d.mx,d.my,0);
+    d.app_store_confirm=0;
+    assert(desktop_key(&d,'b')==DESKTOP_REDRAW&&!d.app_store_page);
     assert(point(&d,120,748,1)==DESKTOP_SYSTEM);point(&d,120,748,0);
     assert(desktop_key(&d,DESKTOP_KEY_F6)==DESKTOP_START&&d.menu);
     assert(desktop_key(&d,27)==DESKTOP_START&&!d.menu);
@@ -217,6 +241,10 @@ int main(void){
     desktop_key(&d,DESKTOP_KEY_F3);
     for(unsigned i=0;i<100;i++)desktop_key(&d,DESKTOP_KEY_RIGHT);
     assert(d.windows[2].x+d.windows[2].w<=d.w);
+    assert(desktop_key(&d,DESKTOP_KEY_F7)==DESKTOP_APPS_OPEN);
+    assert(desktop_key(&d,'p')==DESKTOP_APP_STORE_OPEN);
+    d.app_store_confirm=1;
+    capture(&d,"build/desktop-app-save-confirm-640.ppm");
     const uint32_t *p=desktop_render(&d);assert(p);
     unsigned pitch=640*3+13,size=pitch*400;
     uint8_t *fb=mmap(NULL,size+4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_32BIT,-1,0);
@@ -228,5 +256,5 @@ int main(void){
     for(unsigned i=0;i<4096;i++)assert(fb[size+i]==0xa5);
     assert(fb[0]==(p[0]>>16&255)&&fb[1]==(p[0]>>8&255)&&fb[2]==(p[0]&255));
     assert(munmap(fb,size+4096)==0);
-    puts("PASS: RTC decoding, package validation, Start menu, task switching, app install/launch/remove, native desktop, minimize/maximize/restore, retained notes and window state, show desktop, PCI inventory, scrollable file previews, guarded GUI package import, dragging, pointer speed, bounded saved-under cursor, pixel-exact redraw and framebuffer clipping");
+    puts("PASS: RTC decoding, package validation, Start menu, task switching, app install/launch/remove, native desktop, minimize/maximize/restore, retained notes and window state, show desktop, PCI inventory, scrollable file previews, guarded GUI package import and modal catalog save/load controls, dragging, pointer speed, bounded saved-under cursor, pixel-exact redraw and framebuffer clipping");
 }

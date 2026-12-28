@@ -32,6 +32,7 @@ def send(io,word):
         call(io,"send-key",{"keys":[{"type":"qcode","data":{" ":"spc",".":"dot"}.get(key,key)}],"hold-time":50})
         time.sleep(.11)
 def boot(path,stage):
+    before=hashlib.sha256(path.read_bytes()).digest()
     log=out/f"app-boot-{stage}.txt"
     qlog=out/f"qemu-{stage}.txt"
     sock=path.parent/f"q{stage}.sock"
@@ -63,21 +64,59 @@ def boot(path,stage):
                             if all(marker in tail for marker in markers) and tail.endswith("NINJA> "):return tail
                             time.sleep(.1)
                         raise RuntimeError(f"missing {markers}: {tail}")
-                    command("appload 0 2",[f"APP CATALOG LOADED; GENERATION: {stage-1}"])
-                    if stage==2:
-                        command("apps",["1 Sample Card"])
-                    else:
+                    def gui(key,*markers):
+                        offset=len(log.read_text(errors="replace"))
+                        call(io,"send-key",{"keys":[{"type":"qcode","data":key}],"hold-time":70})
+                        time.sleep(.16)
+                        end=time.monotonic()+60
+                        while time.monotonic()<end and q.poll() is None:
+                            tail=log.read_text(errors="replace")[offset:]
+                            if "NINJA-OS CRASH REPORT" in tail:raise RuntimeError("unexpected crash")
+                            if all(marker in tail for marker in markers):return tail
+                            time.sleep(.1)
+                        raise RuntimeError(f"missing GUI {markers}: {tail}")
+                    def open_store():
+                        # The shell command does not return until the desktop closes.
+                        send(io,"desktop")
+                        wait(q,log,["NINJA-OS GRAPHICAL DESKTOP READY"])
+                        gui("f7","DESKTOP APP MANAGER OPEN")
+                        gui("p","DESKTOP APP STORE: SELECT DATA PARTITION")
+                        gui("p","DESKTOP APP STORE: SELECT DATA PARTITION")
+                    def close_store():
+                        gui("esc","NINJA-OS DESKTOP CLOSED; DIAGNOSTIC SHELL","NINJA> ")
+                    if stage==1:
+                        command("appload 0 2",["APP CATALOG LOADED; GENERATION: 0"])
                         command("appadd 0 2 sample.nap",["APP PACKAGE REGISTERED IN RAM: Sample Card"])
-                    if stage==2:
+                    else:
+                        open_store()
+                        gui("l","APP CATALOG LOADED; GENERATION: 1","DESKTOP APP STORE: CATALOG LOADED; NO DISK WRITES.")
+                        close_store()
+                        command("apps",["1 Sample Card"])
                         command("appadd 0 2 second.nap",["APP PACKAGE REGISTERED IN RAM: Second Card"])
                     command("appconfirm deadbeef",["APP SAVE DENIED - NO WRITES"])
                     command("appsave 0 2",["APP SAVE PREVIEW ONLY - NO WRITES"])
                     command("cancel",["CANCELLED - NO WRITES"])
                     command("appconfirm deadbeef",["APP SAVE DENIED - NO WRITES"])
-                    preview=command("appsave 0 2",["APP SAVE PREVIEW ONLY - NO WRITES","APPCONFIRM"])
-                    token=re.search(r"APPCONFIRM ([0-9A-F]{8})",preview)
-                    assert token,preview
-                    command("appconfirm "+token[1].lower(),[f"APP CATALOG SAVED AND VERIFIED; GENERATION: {stage}","ONLY APP STORE FILE DATA WRITTEN"])
+                    if stage==1:
+                        open_store()
+                        # Cycle back to the non-NTFS first partition and refuse.
+                        for _ in range(3):gui("p","DESKTOP APP STORE: SELECT DATA PARTITION")
+                        gui("s","DESKTOP APP STORE: STORE REFUSED")
+                        gui("p","DESKTOP APP STORE: SELECT DATA PARTITION")
+                        gui("s","APP SAVE PREVIEW ONLY - NO WRITES","DESKTOP APP STORE: SAVE PREVIEW READY")
+                        gui("n","DESKTOP APP STORE: CANCELLED; NO WRITES.")
+                        gui("s","APP SAVE PREVIEW ONLY - NO WRITES","DESKTOP APP STORE: SAVE PREVIEW READY")
+                        gui("f4","DESKTOP APP STORE: CANCELLED; NO WRITES.")
+                        assert hashlib.sha256(path.read_bytes()).digest()==before,"preview/cancel changed disk"
+                        gui("s","APP SAVE PREVIEW ONLY - NO WRITES","DESKTOP APP STORE: SAVE PREVIEW READY")
+                        call(io,"screendump",{"filename":str(out/"app-save-confirm.ppm")})
+                        gui("y","APP CATALOG SAVED AND VERIFIED; GENERATION: 1","DESKTOP APP STORE: CATALOG SAVED AND VERIFIED.")
+                        close_store()
+                    else:
+                        preview=command("appsave 0 2",["APP SAVE PREVIEW ONLY - NO WRITES","APPCONFIRM"])
+                        token=re.search(r"APPCONFIRM ([0-9A-F]{8})",preview)
+                        assert token,preview
+                        command("appconfirm "+token[1].lower(),[f"APP CATALOG SAVED AND VERIFIED; GENERATION: {stage}","ONLY APP STORE FILE DATA WRITTEN"])
                     send(io,"halt")
                     wait(q,log,["HALTING SAFELY."])
         finally:
@@ -132,4 +171,4 @@ with tempfile.TemporaryDirectory(prefix="ninja-app-") as td:
         subprocess.run(["ntfsfix","-n",str(volume)],check=True)
         print(f"PASS: boot {stage} catalog generation {stage}; all other disk bytes unchanged")
     (out/"NINJAAPP-after.bin").write_bytes(raw)
-    print("PASS: native package survived full reboot; distinct crash report untouched")
+    print("PASS: graphical save, cancelled/refused writes, graphical reload and shell save across full reboot; distinct crash report untouched")
