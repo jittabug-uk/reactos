@@ -240,11 +240,12 @@ int ntfs_preview(struct ntfs_fs *f,uint64_t id,uint8_t out[NTFS_PREVIEW_LIMIT],u
 /* Reserved report file, not a general write interface. No attribute, directory,
  * bitmap, timestamp or other NTFS metadata is changed by the report writer. */
 #define REPORT_NAME "NINJALOG.BIN"
+#define CATALOG_NAME "NINJAAPP.BIN"
 #define REPORT_BYTES 65536u
-struct report_search {uint64_t id;unsigned found;};
+struct report_search {uint64_t id;unsigned found;const char *name;};
 static void find_report(void *opaque,uint64_t id,int dir,const char *name){
     struct report_search *s=opaque;
-    const char *wanted=REPORT_NAME;
+    const char *wanted=s->name;
     while(*name&&*name==*wanted){name++;wanted++;}
     if(!*name&&!*wanted&&!dir){s->id=id;s->found++;}
 }
@@ -255,10 +256,10 @@ static int intersects(const struct ntfs_stream *s,uint64_t first,uint64_t n){
     }
     return 0;
 }
-int ntfs_report_location(struct ntfs_fs *f,uint64_t *first_sector,uint64_t *record_id){
-    struct report_search search={0,0};unsigned count;
+static int reserved_location(struct ntfs_fs *f,const char *name,uint64_t *first_sector,uint64_t *record_id){
+    struct report_search search={0,0,name};unsigned count;
     if(!ntfs_list(f,5,find_report,&search,&count))return 0;
-    if(search.found!=1||search.id<16)return bad(f,"RESERVED NINJALOG.BIN NOT FOUND OR AMBIGUOUS");
+    if(search.found!=1||search.id<16)return bad(f,"RESERVED FILE NOT FOUND OR AMBIGUOUS");
     static uint8_t r[NTFS_RECORD_LIMIT];static struct ntfs_stream s;
     if(!record(f,search.id,r)||u16(r+18)!=1||(u16(r+22)&2)||attr(r,0xc0,0))
         return bad(f,"REPORT FILE MUST BE A SINGLE-LINK ORDINARY FILE");
@@ -267,7 +268,7 @@ int ntfs_report_location(struct ntfs_fs *f,uint64_t *first_sector,uint64_t *reco
        (u64(s.resident)&RECORD_ID_MASK)!=5||s.resident[64]!=12)
         return bad(f,"REPORT FILE NAME OR PARENT INVALID");
     uint64_t parent=u64(s.resident);
-    for(unsigned i=0;i<12;i++)if(u16(s.resident+66+2*i)!=(uint8_t)REPORT_NAME[i])
+    for(unsigned i=0;i<12;i++)if(u16(s.resident+66+2*i)!=(uint8_t)name[i])
         return bad(f,"REPORT FILE NAME INVALID");
     if(!get_stream(f,r,0x10,0,&s)||!s.resident||s.size<36||
        (u32(s.resident+32)&0x00004e01u))return bad(f,"REPORT FILE FLAGS UNSUPPORTED");
@@ -296,6 +297,26 @@ int ntfs_report_location(struct ntfs_fs *f,uint64_t *first_sector,uint64_t *reco
         }
     }
     *first_sector=first*8;*record_id=search.id;return 1;
+}
+
+int ntfs_report_location(struct ntfs_fs *f,uint64_t *first,uint64_t *id){
+    return reserved_location(f,REPORT_NAME,first,id);
+}
+int ntfs_app_location(struct ntfs_fs *f,uint64_t *first,uint64_t *id){
+    uint64_t log_first,log_id;
+    static uint8_t r[NTFS_RECORD_LIMIT];static struct ntfs_stream s;
+    if(!record(f,3,r)||!get_stream(f,r,0x60,0,&s)||!s.resident||s.size!=16)
+        return bad(f,"NINJA-OS VOLUME LABEL REQUIRED");
+    for(unsigned i=0;i<8;i++)if(u16(s.resident+i*2)!=(uint8_t)"NINJA-OS"[i])
+        return bad(f,"NINJA-OS VOLUME LABEL REQUIRED");
+    if(!get_stream(f,r,0x70,0,&s)||!s.resident||s.size!=12||
+       s.resident[8]!=3||s.resident[9]!=1||u16(s.resident+10))
+        return bad(f,"NTFS VOLUME FLAGS UNSUPPORTED");
+    if(!reserved_location(f,REPORT_NAME,&log_first,&log_id)||
+       !reserved_location(f,CATALOG_NAME,first,id))return 0;
+    if(*id==log_id||(*first<log_first+128&&log_first<*first+128))
+        return bad(f,"CATALOG OVERLAPS REPORT FILE");
+    return 1;
 }
 
 /* Bounded creation on a prepared, clean Ninja-OS NTFS profile.

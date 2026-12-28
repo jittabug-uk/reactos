@@ -20,4 +20,7 @@ int logstore_read(const struct log_ops *ops,void *ctx,struct log_info *info,uint
 /* Invalidate alternate header, flush payload, then publish new header last.
  * The previously intact slot is never modified during this transaction. */
 int logstore_save(const struct log_ops *ops,void *ctx,const uint8_t *text,unsigned length,uint32_t dropped,struct log_info *info);
+/* Identical transaction protocol, distinct on-disk magic. */
+int appstore_read(const struct log_ops *,void *,struct log_info *,uint8_t text[LOG_TEXT_MAX]);
+int appstore_save(const struct log_ops *,void *,const uint8_t *,unsigned,struct log_info *);
 #endif

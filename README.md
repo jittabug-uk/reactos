@@ -1,3 +1,24 @@
+## v0.23-dev — integrated development checkpoint 3
+
+Native package catalogs can be explicitly saved and loaded through the
+console on a prepared Ninja-OS NTFS data partition. APPSAVE DISK PART
+previews the exact target; APPCONFIRM requires the displayed single-use
+token within 120 seconds. APPLOAD DISK PART replaces the in-memory catalog
+with the latest valid saved generation, including app slots and counter
+state. Only the reserved NINJAAPP.BIN file is written; NINJALOG.BIN, NTFS
+metadata and boot sectors are not modified. A two-slot CRC protocol retains
+the previous valid slot during writes. No automatic writes or EXE support.
+
+The virtual-disk builder provisions the independent catalog file. Older
+physical volumes and the existing format templates do not include it;
+APPSAVE refuses missing, ambiguous or invalid stores rather than formatting
+or overwriting files. This is a development feature for disposable backed-up
+test volumes, not general-purpose NTFS metadata writing. The app catalog
+is still explicitly saved/loaded via console, not automatically on boot.
+A dedicated QEMU test checks reboot persistence, cancellation, independent
+NTFS tools and all sectors outside the catalog file. No ReactOS
+implementation imported in this checkpoint.
+
 ## v0.23-dev — integrated development checkpoint 2
 
 Storage now supports keyboard and mouse scrolling through all bytes in its

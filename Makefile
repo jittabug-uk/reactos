@@ -33,6 +33,10 @@ $(BUILD)/ntfs-image-test: tests/ntfs-image-test.c src/ntfs.c src/ntfs.h src/volu
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/ntfs-image-test.c src/ntfs.c src/volume.c -o $@
 $(BUILD)/NINJALOG.BIN: tests/log_seed.py | $(BUILD)
 	python3 tests/log_seed.py $@
+$(BUILD)/NINJAAPP.BIN: tests/log_seed.py | $(BUILD)
+	python3 tests/log_seed.py $@
+$(BUILD)/appstore-test: tests/appstore-test.c src/apps.c src/apps.h src/logstore.c src/logstore.h | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/appstore-test.c src/apps.c src/logstore.c -o $@
 $(BUILD)/ntfs-create-test: tests/ntfs-create-test.c src/ntfs.c src/ntfs.h src/volume.c src/volume.h | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/ntfs-create-test.c src/ntfs.c src/volume.c -o $@
 $(BUILD)/logstore-test: tests/logstore-test.c src/logstore.c src/logstore.h | $(BUILD)
@@ -45,7 +49,7 @@ $(BUILD)/desktop-test: tests/desktop-test.c src/desktop.c src/desktop.h src/apps
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/desktop-test.c src/desktop.c src/apps.c src/rtc.c src/console.c $(BUILD)/logo.o -o $@
 $(BUILD)/fatread-test: tests/fatread-test.c src/fatread.c src/fatread.h src/volume.c src/volume.h | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/fatread-test.c src/fatread.c src/volume.c -o $@
-test: $(BUILD)/fatread-test $(BUILD)/desktop-test $(BUILD)/install-test $(BUILD)/console-test $(BUILD)/logstore-test $(BUILD)/NINJALOG.BIN $(BUILD)/ntfs-test $(BUILD)/kernel.elf $(BUILD)/report-test $(BUILD)/memory-test $(BUILD)/partition-test $(BUILD)/fat32-test $(BUILD)/recipe-test
+test: $(BUILD)/appstore-test $(BUILD)/NINJAAPP.BIN $(BUILD)/fatread-test $(BUILD)/desktop-test $(BUILD)/install-test $(BUILD)/console-test $(BUILD)/logstore-test $(BUILD)/NINJALOG.BIN $(BUILD)/ntfs-test $(BUILD)/kernel.elf $(BUILD)/report-test $(BUILD)/memory-test $(BUILD)/partition-test $(BUILD)/fat32-test $(BUILD)/recipe-test
 	$(BUILD)/desktop-test
 	$(BUILD)/fatread-test
 	$(BUILD)/install-test
@@ -58,12 +62,13 @@ test: $(BUILD)/fatread-test $(BUILD)/desktop-test $(BUILD)/install-test $(BUILD)
 	$(BUILD)/recipe-test
 	$(BUILD)/ntfs-test
 	$(BUILD)/logstore-test $(BUILD)/NINJALOG.BIN
+	$(BUILD)/appstore-test $(BUILD)/NINJAAPP.BIN $(BUILD)/NINJALOG.BIN
 	python3 tests/validate-elf.py $(BUILD)/kernel.elf
 	python3 tests/validate-isa.py $(BUILD)/kernel.elf
 $(BUILD)/ntfs-recipes.stamp: tests/ntfs_recipe.py tests/log_seed.py $(BUILD)/ntfs-image-test | $(BUILD)
 	python3 tests/ntfs_recipe.py $(BUILD)
 	touch $@
-$(BUILD)/boot.nbr: $(BUILD)/kernel.elf $(BUILD)/NINJALOG.BIN $(BUILD)/install-test tests/make-disk.py tests/boot_recipe.py
+$(BUILD)/boot.nbr: $(BUILD)/NINJAAPP.BIN $(BUILD)/kernel.elf $(BUILD)/NINJALOG.BIN $(BUILD)/install-test tests/make-disk.py tests/boot_recipe.py
 	python3 tests/make-disk.py $(BUILD)
 	python3 tests/boot_recipe.py $(BUILD)/Ninja-OS-v0.23-dev-virtual-disk.raw $@
 	$(BUILD)/install-test $@

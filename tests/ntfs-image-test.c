@@ -27,8 +27,8 @@ int main(int argc,char **argv){
     printf("PASS: real NTFS image MFT and root directory (%u entries)\n",n);
     if(argc==3){
         uint64_t first,id;
-        if(!ntfs_report_location(&fs,&first,&id)){fprintf(stderr,"FAIL: %s\n",fs.error);fclose(in);return 1;}
-        printf("REPORT FILE SECTOR %llu RECORD %llu\n",(unsigned long long)first,(unsigned long long)id);
+        if(!(strcmp(argv[2],"apps")==0?ntfs_app_location(&fs,&first,&id):ntfs_report_location(&fs,&first,&id))){fprintf(stderr,"FAIL: %s\n",fs.error);fclose(in);return 1;}
+        printf("%s FILE SECTOR %llu RECORD %llu\n",strcmp(argv[2],"apps")==0?"APP":"REPORT",(unsigned long long)first,(unsigned long long)id);
     }
     fclose(in);return 0;
 }

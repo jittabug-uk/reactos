@@ -205,7 +205,7 @@ static enum desktop_event remove_app(struct desktop *d){
     d->app_selected=-1;d->app_view=0;return DESKTOP_APP_REMOVED;
 }
 static void draw_apps(const struct desktop *d,int x,int y,int w,int h){
-    label(d,x+18,y+47,"SESSION PACKAGES - RAM ONLY",1,MUTED);
+    label(d,x+18,y+47,"SESSION PACKAGES - CONSOLE APPSAVE/APPLOAD",1,MUTED);
     const struct ninja_app *app=0;
     if(d->apps&&d->app_selected>=0&&d->app_selected<APP_LIMIT)app=&d->apps->entries[d->app_selected];
     if(d->app_view&&app&&app->kind){

@@ -59,6 +59,7 @@ with tempfile.TemporaryDirectory(prefix="ninja-disk-") as temp:
     with ntfs.open("xb") as f:f.truncate(data_count*512)
     run("mkntfs","-F","-Q","-L","NINJA-OS","-c","4096","-s","512","-p",data_first,"-H","255","-S","63",ntfs)
     run("ntfscp","-f",ntfs,build/"NINJALOG.BIN","/NINJALOG.BIN")
+    run("ntfscp","-f",ntfs,build/"NINJAAPP.BIN","/NINJAAPP.BIN")
     sentinel=temp/"KEEP.TXT";sentinel.write_bytes(b"NTFS data preserved across Ninja-OS disk boot\n")
     run("ntfscp","-f",ntfs,sentinel,"/KEEP.TXT")
     with disk.open("r+b") as f:

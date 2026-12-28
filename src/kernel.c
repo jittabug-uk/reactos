@@ -793,6 +793,99 @@ static void create_confirm(char *args){
 }
 /* Read-only import of complete, bounded data-only app packages. */
 static struct app_catalog catalog;
+/* Explicit save/load for a separate prepared, preallocated NTFS file.
+ * Capture identity and previous contents in the preview; no generic writes. */
+static struct {
+    int active;
+    unsigned disk,part,len;
+    uint32_t token;
+    uint64_t deadline,first,sectors,location,id;
+    struct ahci_disk identity;
+    struct log_info previous;
+    uint8_t mbr[512],vbr[512],payload[APP_CATALOG_MAX],old[APP_CATALOG_MAX];
+} pending_app;
+static int app_target(unsigned disk,unsigned part,struct report_file_context *c,
+                      uint64_t *id,struct log_info *info,struct app_catalog *loaded){
+    uint64_t loc;
+    if(!ntfs_select(disk,part))return 0;
+    if(!ntfs_app_location(&ntfs,&loc,id)||loc>=ntfs_ctx.sectors||
+       LOG_FILE_BYTES/512>ntfs_ctx.sectors-loc){
+        logstr("APP STORE REFUSED: ");logstr(ntfs.error?ntfs.error:"BOUNDS");emit('\n');return 0;
+    }
+    *c=(struct report_file_context){ntfs_ctx.disk,ntfs_ctx.first+loc};
+    const struct log_ops ops={report_file_read,NULL,NULL};
+    if(!appstore_read(&ops,c,info,saved_text)){
+        logstr("APP STORE HAS NO VALID SLOT; NO WRITES\n");return 0;
+    }
+    if(!info->sequence){*loaded=(struct app_catalog){0};return 1;}
+    if(!app_catalog_decode(loaded,saved_text,info->length)){
+        logstr("APP CATALOG INVALID; NO WRITES\n");return 0;
+    }
+    return 1;
+}
+static void app_storage(int save,char *args){
+    pending_app.active=0;
+    unsigned disk,part;
+    if(!number(next_word(&args),&disk)||!number(next_word(&args),&part)||!part||next_word(&args)){
+        logstr("USAGE: APPLOAD|APPSAVE DISK PART\n");return;
+    }
+    struct report_file_context c;
+    struct app_catalog loaded;
+    uint64_t id;struct log_info info;
+    if(!app_target(disk,part,&c,&id,&info,&loaded))return;
+    if(!save){
+        catalog=loaded;
+        logstr("[OK] APP CATALOG LOADED; GENERATION: ");logdec(info.sequence);emit('\n');
+        logstr("SESSION CATALOG REPLACED; READ ONLY - NO DISK WRITES\n");return;
+    }
+    if(partitions.kind!=PART_MBR||part>4||ntfs_ctx.first<2048||
+       !c.disk->lba48||!c.disk->flush_ext||
+       !ahci_read(c.disk,0,pending_app.mbr)||pending_app.mbr[446+(part-1)*16]!=0||
+       pending_app.mbr[450+(part-1)*16]!=7||
+       !ahci_read(c.disk,ntfs_ctx.first,pending_app.vbr)){
+        logstr("APP SAVE REQUIRES INACTIVE MBR NTFS DATA PARTITION AND LBA48 FLUSH; NO WRITES\n");return;
+    }
+    unsigned len=app_catalog_encode(&catalog,pending_app.payload);
+    if(!len||info.sequence==UINT64_MAX){logstr("APP SAVE REFUSED; NO WRITES\n");return;}
+    uint32_t token=(uint32_t)timer_ticks()^0x4e415050u^(uint32_t)c.first;
+    for(unsigned i=0;i<len;i++)token=(token^pending_app.payload[i])*16777619u;
+    for(unsigned i=0;i<info.length;i++)pending_app.old[i]=saved_text[i];
+    pending_app.disk=disk;pending_app.part=part;pending_app.identity=*c.disk;
+    pending_app.len=len;pending_app.first=ntfs_ctx.first;pending_app.sectors=ntfs_ctx.sectors;
+    pending_app.location=c.first;pending_app.id=id;pending_app.previous=info;
+    pending_app.token=token;pending_app.deadline=timer_ticks()+12000;pending_app.active=1;
+    logstr("APP SAVE PREVIEW ONLY - NO WRITES\nDISK ");logdec(disk);emit(' ');logstr(c.disk->model);
+    logstr(" PART ");logdec(part);logstr(" NINJAAPP.BIN\nREPLACE SAVED CATALOG; PREVIOUS SLOT RETAINED.\n");
+    logstr("TYPE WITHIN 120 SECONDS: APPCONFIRM ");short_hex(token,8);emit('\n');
+    logstr("OR TYPE CANCEL.\n");
+}
+static void app_confirm(char *args){
+    uint32_t token;int active=pending_app.active;pending_app.active=0;
+    if(!active||timer_ticks()>pending_app.deadline||
+       !hex_token(next_word(&args),&token)||next_word(&args)||token!=pending_app.token){
+        logstr("APP SAVE DENIED - NO WRITES; RUN APPSAVE AGAIN\n");return;
+    }
+    struct report_file_context c;struct app_catalog loaded;struct log_info info;
+    uint64_t id;uint8_t sector[512],payload[APP_CATALOG_MAX];
+    unsigned len=app_catalog_encode(&catalog,payload);
+    if(len!=pending_app.len||!bytes_equal(payload,pending_app.payload,len)||
+       !app_target(pending_app.disk,pending_app.part,&c,&id,&info,&loaded)||
+       !same_disk(c.disk,&pending_app.identity)||ntfs_ctx.first!=pending_app.first||
+       ntfs_ctx.sectors!=pending_app.sectors||c.first!=pending_app.location||id!=pending_app.id||
+       !ahci_read(c.disk,0,sector)||!bytes_equal(sector,pending_app.mbr,512)||
+       !ahci_read(c.disk,ntfs_ctx.first,sector)||!bytes_equal(sector,pending_app.vbr,512)||
+       info.sequence!=pending_app.previous.sequence||info.slot!=pending_app.previous.slot||
+       info.length!=pending_app.previous.length||info.checksum!=pending_app.previous.checksum||
+       !bytes_equal(saved_text,pending_app.old,info.length)){
+        logstr("APP SAVE DENIED - TARGET OR CATALOG CHANGED; NO WRITES\n");return;
+    }
+    const struct log_ops ops={report_file_read,report_file_write,report_file_flush};
+    if(!appstore_save(&ops,&c,pending_app.payload,len,&info)){
+        logstr("APP SAVE INCOMPLETE; PREVIOUS VALID SLOT RETAINED IF I/O PERMITS\n");return;
+    }
+    logstr("[OK] APP CATALOG SAVED AND VERIFIED; GENERATION: ");logdec(info.sequence);emit('\n');
+    logstr("ONLY APP STORE FILE DATA WRITTEN\n");
+}
 static void app_add(char *args){
     unsigned disk,part,got;uint64_t id,size;
     uint8_t data[NTFS_PREVIEW_LIMIT];
@@ -810,7 +903,7 @@ static void app_add(char *args){
     logstr("[OK] APP PACKAGE REGISTERED IN RAM: ");logstr(catalog.entries[slot].title);emit('\n');
 }
 static void app_list(void){
-    logstr("SESSION APPS (RAM ONLY)\n");
+    logstr("SESSION APPS (RAM ONLY)\nUSE APPSAVE OR APPLOAD FOR A PREPARED STORE\n");
     for(unsigned i=0;i<APP_LIMIT;i++)if(catalog.entries[i].kind){
         logdec(i+1);emit(' ');logstr(catalog.entries[i].title);emit('\n');
     }
@@ -938,6 +1031,8 @@ static void command_execute(char *line){
     for(unsigned i=0;cmd[i];i++)if(cmd[i]>='A'&&cmd[i]<='Z')cmd[i]+=32;
     /* Preserve MKFILE payload case; other commands remain case-insensitive. */
     if(!equal(cmd,"mkfile"))for(unsigned i=0;args[i];i++)if(args[i]>='A'&&args[i]<='Z')args[i]+=32;
+    if(equal(cmd,"appconfirm")){pending_install.active=0;pending.active=0;pending_create.active=0;app_confirm(args);return;}
+    pending_app.active=0;
     if(equal(cmd,"deploy")){pending.active=0;pending_create.active=0;install_confirm(args);return;}
     pending_install.active=0;
     if(equal(cmd,"erase")){pending_create.active=0;format_confirm(args);return;}
@@ -950,6 +1045,7 @@ static void command_execute(char *line){
     if(equal(cmd,"cancel")){logstr("FORMAT CANCELLED - NO WRITES\n");return;}
     if(equal(cmd,"loginfo")||equal(cmd,"savelog")||equal(cmd,"showlog")){shell_report_file(cmd,args);return;}
     if(equal(cmd,"ntfs")||equal(cmd,"dir")||equal(cmd,"cat")){shell_ntfs(cmd,args);return;}
+    if(equal(cmd,"appsave")||equal(cmd,"appload")){app_storage(equal(cmd,"appsave"),args);return;}
     if(equal(cmd,"appadd")){app_add(args);return;}
     if(equal(cmd,"volumes")){
         char *arg=next_word(&args);unsigned disk=0;
@@ -957,7 +1053,7 @@ static void command_execute(char *line){
         shell_volumes(disk);return;
     }
     if(next_word(&args)){logstr("UNEXPECTED COMMAND ARGUMENT\n");return;}
-    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS USBSCAN USBREAD0 CANCEL ABOUT CLEAR HALT\n");
+    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 CANCEL ABOUT CLEAR HALT\n");
     else if(equal(cmd,"mem"))shell_memory();
     else if(equal(cmd,"ticks")){logstr("PIT TICKS: ");logdec(timer_ticks());emit('\n');}
     else if(equal(cmd,"cpu"))log_cpu();
@@ -966,7 +1062,7 @@ static void command_execute(char *line){
     else if(equal(cmd,"read0"))shell_read0(0);
     else if(equal(cmd,"ide0"))shell_read0(1);
     else if(equal(cmd,"parts"))shell_parts();
-    else if(equal(cmd,"about"))logstr(BUILD_ID "\nDISK WRITES ONLY ON CONFIRMED FORMAT/CREATE/DEPLOY OR EXPLICIT SAVELOG\n");
+    else if(equal(cmd,"about"))logstr(BUILD_ID "\nDISK WRITES ONLY ON CONFIRMED FORMAT/CREATE/DEPLOY/APPCONFIRM OR EXPLICIT SAVELOG\n");
     else if(equal(cmd,"desktop"))desktop_session();
     else if(equal(cmd,"apps"))app_list();
     else if(equal(cmd,"usbscan")){
@@ -989,7 +1085,7 @@ static __attribute__((noreturn)) void shell_loop(void){
     for(;;){
         int c=keyboard_read();
         if(c<0){__asm__ volatile("hlt");continue;}
-        if(c=='\n'){echo('\n');line[n]=0;if(overflow){pending_install.active=0;pending.active=0;pending_create.active=0;logstr("COMMAND TOO LONG - NO WRITES\n");}else command_execute(line);n=0;overflow=0;logstr("NINJA> ");}
+        if(c=='\n'){echo('\n');line[n]=0;if(overflow){pending_app.active=0;pending_install.active=0;pending.active=0;pending_create.active=0;logstr("COMMAND TOO LONG - NO WRITES\n");}else command_execute(line);n=0;overflow=0;logstr("NINJA> ");}
         else if(c=='\b'){if(n){n--;echo('\b');}}
         else if(c>=32&&c<127){if(n<sizeof(line)-1){line[n++]=(char)c;echo((char)c);}else overflow=1;}
     }

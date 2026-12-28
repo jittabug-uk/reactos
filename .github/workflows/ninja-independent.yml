@@ -39,6 +39,7 @@ jobs:
             build/ntfs-small.ntr
             build/ntfs-acer.ntr
             build/NINJALOG.BIN
+            build/NINJAAPP.BIN
             build/boot.nbr
           retention-days: 30
       - uses: actions/upload-artifact@v4
@@ -209,5 +210,28 @@ jobs:
         if: always()
         with:
           name: Ninja-OS-v0.23-dev-desktop-${{ matrix.firmware }}
+          path: diagnostics/
+          retention-days: 30
+  app-catalog-persistence:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Ninja-OS-independent-v0.23-dev
+          path: build
+      - name: Install persistence test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc make qemu-system-x86 ntfs-3g
+          make build/ntfs-image-test
+      - name: Save catalog, restart QEMU, reload and verify untouched sectors
+        run: python3 tests/appstore_smoke.py build diagnostics
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Ninja-OS-v0.23-dev-app-catalog-persistence
           path: diagnostics/
           retention-days: 30
