@@ -1073,6 +1073,10 @@ static void desktop_log(enum desktop_event ev){
         case DESKTOP_APP_REFUSED:logstr("DESKTOP APP ACTION REFUSED\n");break;
         case DESKTOP_APP_INCREMENT:logstr("DESKTOP APP COUNTER INCREMENTED\n");break;
         case DESKTOP_SPEED:logstr("DESKTOP POINTER SPEED CHANGED\n");break;
+        case DESKTOP_SCALE_CHANGED:
+            logstr("DESKTOP UI SCALE ");logdec(workspace.ui_scale);logstr("% CANVAS ");
+            logdec((unsigned)workspace.w);emit('X');logdec((unsigned)workspace.h);emit('\n');break;
+        case DESKTOP_SCALE_REFUSED:logstr("DESKTOP UI SCALE UNAVAILABLE AT THIS FRAMEBUFFER SIZE\n");break;
         default:break;
     }
 }

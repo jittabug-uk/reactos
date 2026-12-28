@@ -131,14 +131,43 @@ static void move_window(struct desktop *d,int id,int x,int y){
     v->x=clamp(x,8,d->w-v->w-8);
     v->y=clamp(y,8,d->h-v->h-44);
 }
-int desktop_init(struct desktop *d,unsigned w,unsigned h,unsigned mem,unsigned pci,const char *vendor){
-    if(!d||w<640||h<400)return 0;
-    unsigned fb_w=w,fb_h=h;
-    if(w>DESKTOP_W){h=(uint64_t)h*DESKTOP_W/w;w=DESKTOP_W;}
-    if(h>DESKTOP_H){w=(uint64_t)w*DESKTOP_H/h;h=DESKTOP_H;}
-    if(w<640||h<400)return 0;
-    *d=(struct desktop){0};d->w=(int)w;d->h=(int)h;d->mx=d->w/2;d->my=d->h/2;
-    d->fb_w=fb_w;d->fb_h=fb_h;d->free_mib=mem;d->pci_devices=pci;d->active=-1;d->drag=-1;d->pointer_speed=2;d->app_selected=-1;
+/* UI zoom is relative to the normal logical canvas. Never reprogram
+ * the display hardware, and never shrink below the supported layout. */
+static int scaled_size(unsigned fw,unsigned fh,unsigned scale,int *width,int *height){
+    if(fw<640||fh<400||(scale!=100&&scale!=125&&scale!=150))return 0;
+    if(fw>DESKTOP_W){fh=(uint64_t)fh*DESKTOP_W/fw;fw=DESKTOP_W;}
+    if(fh>DESKTOP_H){fw=(uint64_t)fw*DESKTOP_H/fh;fh=DESKTOP_H;}
+    fw=fw*100/scale;fh=fh*100/scale;
+    if(fw<640||fh<400)return 0;
+    *width=(int)fw;*height=(int)fh;return 1;
+}
+static void normal_geometry(struct desktop *d,int id,int *x,int *y,int *w,int *h){
+    *w=min(526,d->w-126);*h=min(id==1?342:284,d->h-100);
+    *x=clamp(*x,8,d->w-*w-8);
+    *y=clamp(*y,8,d->h-*h-44);
+}
+static enum desktop_event change_scale(struct desktop *d,unsigned scale){
+    int w,h;
+    if(!scaled_size(d->fb_w,d->fb_h,scale,&w,&h))return DESKTOP_SCALE_REFUSED;
+    if(scale==d->ui_scale)return DESKTOP_REDRAW;
+    d->mx=clamp(d->mx*w/d->w,0,w-1);
+    d->my=clamp(d->my*h/d->h,0,h-1);
+    d->w=w;d->h=h;d->ui_scale=scale;d->drag=-1;cursor.valid=0;
+    for(int id=0;id<DESKTOP_APPS;id++){
+        struct desktop_window *v=&d->windows[id];
+        if(v->maximized){
+            normal_geometry(d,id,&v->rx,&v->ry,&v->rw,&v->rh);
+            v->x=4;v->y=4;v->w=w-8;v->h=h-44;
+        }else normal_geometry(d,id,&v->x,&v->y,&v->w,&v->h);
+    }
+    device_scroll(d,0);storage_scroll(d,0);
+    return DESKTOP_SCALE_CHANGED;
+}
+int desktop_init(struct desktop *d,unsigned fw,unsigned fh,unsigned mem,unsigned pci,const char *vendor){
+    int w,h;
+    if(!d||!scaled_size(fw,fh,100,&w,&h))return 0;
+    *d=(struct desktop){0};d->w=w;d->h=h;d->mx=w/2;d->my=h/2;
+    d->fb_w=fw;d->fb_h=fh;d->ui_scale=100;d->free_mib=mem;d->pci_devices=pci;d->active=-1;d->drag=-1;d->pointer_speed=2;d->app_selected=-1;
     cursor.valid=0;
     for(unsigned i=0;i<12&&vendor&&vendor[i];i++)d->vendor[i]=vendor[i];
     for(int i=0;i<DESKTOP_APPS;i++){
@@ -414,6 +443,9 @@ static void draw_window(const struct desktop *d,int id){
             label(d,x+20,y+164,"PCI DEVICES",1,MUTED);number(d,x+155,y+161,d->pci_devices,2,INK);
             label(d,x+20,y+193,"FRAMEBUFFER",1,MUTED);number(d,x+155,y+190,d->fb_w,2,INK);
             label(d,x+225,y+190,"X",2,MUTED);number(d,x+250,y+190,d->fb_h,2,INK);
+            label(d,x+20,y+217,"UI CANVAS",1,MUTED);number(d,x+155,y+217,(unsigned)d->w,1,INK);
+            label(d,x+193,y+217,"X",1,MUTED);number(d,x+207,y+217,(unsigned)d->h,1,INK);
+            number(d,x+252,y+217,d->ui_scale,1,INK);label(d,x+276,y+217,"%",1,INK);
             label(d,x+20,y+h-25,"FIRMWARE DISPLAY MODE / READ ONLY",1,MUTED);
         }
     }else if(id==1){
@@ -446,7 +478,17 @@ static void draw_window(const struct desktop *d,int id){
             rect(d,l+2,y+192,cell-4,23,FIELD);
             label(d,l+8,y+200,i==0?"4 - 1X":i==1?"5 - 2X":"6 - 3X",1,INK);
         }
-        label(d,x+18,y+h-25,"1-3 BACKDROP / 4-6 POINTER SPEED",1,MUTED);
+        label(d,x+18,y+224,"DESKTOP SCALE (FIRMWARE MODE UNCHANGED)",1,MUTED);
+        for(int i=0;i<3;i++){
+            unsigned scale=100+(unsigned)i*25;
+            int sw,sh,l=x+18+i*(cell+13);
+            int available=scaled_size(d->fb_w,d->fb_h,scale,&sw,&sh);
+            rect(d,l,y+235,cell,25,d->ui_scale==scale?a:EDGE);
+            rect(d,l+2,y+237,cell-4,21,available?FIELD:FACE);
+            label(d,l+8,y+244,available?(i==0?"7 - 100%":i==1?"8 - 125%":"9 - 150%"):
+                  (i==1?"8 - N/A":"9 - N/A"),1,available?INK:MUTED);
+        }
+        label(d,x+18,y+h-14,"SESSION ONLY / 1-3 THEME / 4-6 POINTER / 7-9 SCALE",1,MUTED);
     }else if(id==3)draw_apps(d,x,y,w,h);else draw_storage(d,x,y,w,h);
 }
 static void cursor_draw(const struct desktop *d){
@@ -579,6 +621,7 @@ enum desktop_event desktop_key(struct desktop *d,int key){
     }
     if(d->active==2&&key>='1'&&key<='3'){d->wallpaper=key-'1';return DESKTOP_WALLPAPER;}
     if(d->active==2&&key>='4'&&key<='6'){d->pointer_speed=key-'3';return DESKTOP_SPEED;}
+    if(d->active==2&&key>='7'&&key<='9')return change_scale(d,100+(unsigned)(key-'7')*25);
     if(d->active==3){
         if(d->app_store_page){
             if(key=='b'||key=='B'){d->app_store_page=0;return DESKTOP_REDRAW;}
@@ -665,6 +708,8 @@ enum desktop_event desktop_mouse(struct desktop *d,int dx,int dy,unsigned button
                 for(int k=0;k<3;k++)if(hit(d->mx,d->my,v->x+18+k*(cell+13),v->y+190,cell,27)){
                     d->pointer_speed=k+1;return DESKTOP_SPEED;
                 }
+                for(int k=0;k<3;k++)if(hit(d->mx,d->my,v->x+18+k*(cell+13),v->y+235,cell,25))
+                    return change_scale(d,100+(unsigned)k*25);
             }
             if(id==4&&d->storage){
                 if(hit(d->mx,d->my,v->x+18,v->y+64,70,23))return DESKTOP_STORAGE_BACK;

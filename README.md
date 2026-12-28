@@ -1,3 +1,17 @@
+## v0.23-dev — integrated development checkpoint 6
+
+Appearance now supports 100%, 125% and 150% desktop UI scaling relative
+to the normal logical canvas (keys 7–9 or the on-screen controls).
+Scaling reflows existing windows, keeps notes, apps, selection and
+minimized/maximized state, and preserves the pointer's relative position.
+Scales that would leave fewer than 640×400 logical pixels are unavailable.
+System Overview shows the current logical canvas and scale alongside the
+unchanged firmware framebuffer dimensions. No display mode switching,
+GPU acceleration, driver installation or persistent settings are implied.
+Host tests cover supported/refused scales, reflow and cursor invalidation;
+BIOS/UEFI desktop smoke tests check rendered framebuffer screenshots
+before/after scaling. No disk I/O or networking changes.
+
 ## v0.23-dev — integrated development checkpoint 5
 
 New, explicitly confirmed NTFS quick formats at both supported geometries

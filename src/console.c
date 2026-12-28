@@ -31,6 +31,7 @@ static uint8_t glyph(char c, unsigned r) {
       case '>': return (uint8_t)(16u >> (r<=3?r:6-r));
       case '<': return (uint8_t)(2u << (r<=3?r:6-r));
       case ',': return r==5?4:r==6?8:0;
+      case '%': { static const uint8_t rows[7]={25,26,2,4,8,11,19}; return rows[r]; }
       default: return r==0?14:r==1?17:r==2?2:r==3||r==4||r==6?4:0;
     }
 }

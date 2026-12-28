@@ -38,6 +38,8 @@ static void test_rect(uint8_t *fb,unsigned pitch,unsigned w,unsigned h,unsigned 
     }
 }
 int main(void){
+    static const uint8_t percent[7]={25,26,2,4,8,11,19};
+    for(unsigned r=0;r<7;r++) assert(console_glyph_row('%',r)==percent[r]);
     const unsigned w=1024,h=768,pitch=w*4+32;
     uint8_t *fb=mmap(NULL,pitch*h+4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_32BIT,-1,0);
     assert(fb!=MAP_FAILED);

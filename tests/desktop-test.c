@@ -233,12 +233,44 @@ int main(void){
     assert(desktop_key(&d,'i')==DESKTOP_IMPORT_REFUSED);
     assert(!strcmp(catalog.entries[0].title,"Sample Card"));
     assert(desktop_key(&d,27)==DESKTOP_QUIT);
+    /* Live UI scale changes reflow windows without resetting native state. */
+    assert(desktop_init(&d,1024,768,3930,18,"GenuineIntel"));
+    d.apps=&catalog;d.pointer_speed=1;
+    assert(desktop_key(&d,DESKTOP_KEY_F2)==DESKTOP_NOTES);
+    assert(desktop_key(&d,'n')==DESKTOP_REDRAW);
+    assert(desktop_key(&d,DESKTOP_KEY_F10)==DESKTOP_MAXIMIZED);
+    assert(desktop_key(&d,DESKTOP_KEY_F9)==DESKTOP_MINIMIZED);
+    assert(desktop_key(&d,DESKTOP_KEY_F3)==DESKTOP_APPEARANCE);
+    desktop_render(&d);mx=d.mx;my=d.my;
+    assert(desktop_key(&d,'8')==DESKTOP_SCALE_CHANGED);
+    assert(d.ui_scale==125&&d.w==819&&d.h==614&&d.fb_w==1024&&d.fb_h==768);
+    assert(d.mx==mx*819/1024&&d.my==my*614/768&&!desktop_cursor_update(&d,dirty));
+    assert(d.windows[1].maximized&&d.windows[1].minimized&&d.windows[1].w==811&&d.windows[1].h==570);
+    assert(!strcmp(d.notes,"n")&&d.apps==&catalog);
+    capture(&d,"build/desktop-scale-125.ppm");
+    assert(desktop_key(&d,DESKTOP_KEY_F2)==DESKTOP_NOTES);
+    assert(desktop_key(&d,DESKTOP_KEY_F10)==DESKTOP_RESTORED);
+    assert(d.windows[1].x+d.windows[1].w<=d.w-8&&d.windows[1].y+d.windows[1].h<=d.h-44);
+    assert(desktop_key(&d,DESKTOP_KEY_F3)==DESKTOP_APPEARANCE);
+    app=&d.windows[2];cell=(app->w-64)/3;
+    assert(point(&d,app->x+18+2*(cell+13)+8,app->y+245,1)==DESKTOP_SCALE_CHANGED);
+    assert(d.ui_scale==150&&d.w==682&&d.h==512);
+    point(&d,d.mx,d.my,0);capture(&d,"build/desktop-scale-150.ppm");
+    assert(desktop_key(&d,'7')==DESKTOP_SCALE_CHANGED&&d.w==1024&&d.h==768);
+    assert(d.ui_scale==100&&!strcmp(d.notes,"n")&&d.windows[1].open);
+    assert(desktop_init(&d,1366,768,3930,18,"GenuineIntel"));
+    assert(desktop_key(&d,DESKTOP_KEY_F3)==DESKTOP_APPEARANCE);
+    assert(desktop_key(&d,'8')==DESKTOP_SCALE_CHANGED&&d.w==819&&d.h==460);
+    assert(desktop_key(&d,'9')==DESKTOP_SCALE_REFUSED&&d.ui_scale==125&&d.w==819&&d.h==460);
+    assert(desktop_key(&d,'7')==DESKTOP_SCALE_CHANGED&&d.w==1024&&d.h==575);
     /* Check exact clipping for narrow screen and 24-bit reverse channel order. */
     assert(desktop_init(&d,640,400,1000,2,"AuthenticAMD"));
     assert(d.fb_w==640&&d.fb_h==400);
     d.pointer_speed=1;
     assert(point(&d,639-16,382,1)==DESKTOP_SHOW_DESKTOP);point(&d,623,382,0);
     desktop_key(&d,DESKTOP_KEY_F3);
+    assert(desktop_key(&d,'8')==DESKTOP_SCALE_REFUSED&&d.ui_scale==100&&d.w==640&&d.h==400);
+    assert(desktop_key(&d,'9')==DESKTOP_SCALE_REFUSED&&d.ui_scale==100);
     for(unsigned i=0;i<100;i++)desktop_key(&d,DESKTOP_KEY_RIGHT);
     assert(d.windows[2].x+d.windows[2].w<=d.w);
     assert(desktop_key(&d,DESKTOP_KEY_F7)==DESKTOP_APPS_OPEN);
@@ -256,5 +288,5 @@ int main(void){
     for(unsigned i=0;i<4096;i++)assert(fb[size+i]==0xa5);
     assert(fb[0]==(p[0]>>16&255)&&fb[1]==(p[0]>>8&255)&&fb[2]==(p[0]&255));
     assert(munmap(fb,size+4096)==0);
-    puts("PASS: RTC decoding, package validation, Start menu, task switching, app install/launch/remove, native desktop, minimize/maximize/restore, retained notes and window state, show desktop, PCI inventory, scrollable file previews, guarded GUI package import and modal catalog save/load controls, dragging, pointer speed, bounded saved-under cursor, pixel-exact redraw and framebuffer clipping");
+    puts("PASS: RTC decoding, package validation, Start menu, task switching, app install/launch/remove, native desktop, minimize/maximize/restore, retained notes and window state, show desktop, PCI inventory, scrollable file previews, guarded GUI package import and modal catalog save/load controls, dragging, pointer speed, real UI scaling and refusal, bounded saved-under cursor, pixel-exact redraw and framebuffer clipping");
 }

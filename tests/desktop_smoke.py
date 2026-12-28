@@ -235,6 +235,19 @@ with tempfile.TemporaryDirectory(prefix="ninja-desktop-") as td:
                         command(["spc"],["DESKTOP APP COUNTER INCREMENTED"])
                         snap(io,"14a-usb-app")
                         command(["f5"],["DESKTOP WINDOW CLOSED"])
+                    # Scale within the actual firmware framebuffer, not by changing its mode.
+                    command(["f3"],["DESKTOP APPEARANCE OPEN"])
+                    unscaled=snap(io,"15-scale-normal")
+                    for scale,shortcut in ((125,"8"),(150,"9")):
+                        sw,sh=w*100//scale,h*100//scale
+                        if sw>=640 and sh>=400:
+                            command([shortcut],[f"DESKTOP UI SCALE {scale}% CANVAS {sw}X{sh}"])
+                            scaled=snap(io,f"15-scale-{scale}")
+                            assert scaled[:2]==unscaled[:2] and scaled[2]!=unscaled[2]
+                            command(["7"],[f"DESKTOP UI SCALE 100% CANVAS {w}X{h}"])
+                        else:
+                            command([shortcut],["DESKTOP UI SCALE UNAVAILABLE AT THIS FRAMEBUFFER SIZE"])
+                    command(["f5"],["DESKTOP WINDOW CLOSED"])
                     command(["esc"],["NINJA-OS DESKTOP CLOSED; DIAGNOSTIC SHELL","NINJA> "])
                     if firmware=="bios":
                         command([*"usbread0","ret"],["[OK] USB DISK 0 LBA 0 READ: 512 BYTES"])
