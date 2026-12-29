@@ -481,10 +481,15 @@ static void shell_wifiscan(void){
     }
     logstr("CANDIDATE PASSIVE SURVEY CHANNELS (NOT AUTHORIZED):\n");
     for(unsigned i=0;i<plan.count;i++){
-        logstr("CHANNEL ");logdec(plan.channel[i]);logstr(" / ");logdec(plan.mhz[i]);logstr(" MHZ\n");
+        logstr("CHANNEL ");logdec(plan.channel[i]);logstr(" / ");logdec(plan.mhz[i]);logstr(" MHZ");
+        struct ar9287_channel c;
+        if(ar9287_channel_plan(&wifi_cached_rom,plan.channel[i],&c)){
+            logstr(" SYNTH ");loghex(c.synth);
+        }
+        emit('\n');
     }
     field("REGULATORY DOMAIN: ",plan.regulatory[0]);
-    logstr("RX CONTROL MODEL TESTED; PHY, PLATFORM, REGULATORY AND DMA BACKEND NOT VERIFIED; NO RF OR DMA\n");
+    logstr("PHY AND RX CONTROL MODELS TESTED; LIVE INIT, PLATFORM, REGULATORY AND DMA BACKEND NOT VERIFIED; NO RF OR DMA\n");
 }
 
 static void shell_netdevices(void){

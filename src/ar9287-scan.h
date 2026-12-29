@@ -74,6 +74,50 @@ struct ar9287_survey {
     enum ar9287_radio_state radio;
 };
 int ar9287_survey_plan(const struct ar9287_rom *,struct ar9287_survey *);
+/* AR9287 revision 2, 2.4GHz HT20 only. Channel plan does not authorize
+ * radio activity. Values are masked words for SYNTH, TIMING3, HALFGI. */
+struct ar9287_channel {
+    unsigned channel,mhz,rx_mask;
+    uint32_t synth,timing3,halfgi;
+};
+int ar9287_channel_plan(const struct ar9287_rom *,unsigned,struct ar9287_channel *);
+/* One-shot receiver PHY tuning/calibration stage. This is not a cold
+ * initialization, TX power/PA calibration, NF loading/history or live scan.
+ * prepared() certifies reset, PLL, INI, validated board/chain settings and
+ * channel-specific spur configuration with PCU blocked, PHY awake.
+ * safe() must freshly certify exact SREV 0x001812ff, exclusive ownership,
+ * D0, interrupts isolated, BME off, no outstanding DMA, platform RF-on,
+ * regulatory permission for the channel and no autonomous TX.
+ * delay_us must be bounded, measured microsecond delay, not a CPU loop.
+ * isolate() is independent PCI BME-off verification, usable on guard loss;
+ * it must never touch MMIO. No physical backend is registered. */
+struct ar9287_phy_io {
+    void *ctx;
+    int (*safe)(void *,unsigned);
+    int (*prepared)(void *,const struct ar9287_channel *);
+    int (*read)(void *,unsigned,uint32_t *);
+    int (*write)(void *,unsigned,uint32_t);
+    int (*delay_us)(void *,unsigned);
+    int (*isolate)(void *);
+};
+enum ar9287_phy_phase {
+    AR_PHY_PREFLIGHT=1,AR_PHY_RF_BUS,AR_PHY_TUNE,AR_PHY_RELEASE,
+    AR_PHY_SLOPE,AR_PHY_AGC,AR_PHY_NF,AR_PHY_IQ,AR_PHY_DONE
+};
+struct ar9287_phy_trace {
+    unsigned phase,reg,rf_released,isolated,quarantine;
+    uint32_t observed;
+};
+struct ar9287_phy_result {
+    struct ar9287_channel channel;
+    int16_t noise[2];
+    uint16_t iq[2];
+    unsigned agc_done,nf_done,iq_done;
+};
+/* Output remains unchanged on failure. Success is a model-tested
+ * calibration snapshot, NOT permission to start DMA or enable RF/TX. */
+int ar9287_phy_run(const struct ar9287_rom *,unsigned,const struct ar9287_phy_io *,
+                   struct ar9287_phy_result *,struct ar9287_phy_trace *);
 /* RX-only execution contract. No physical backend is registered yet.
  * guard must freshly certify exclusive AR9287 ownership, D0, interrupt
  * isolation, expected PCI BME, calibrated 20 MHz channel, platform RF-on

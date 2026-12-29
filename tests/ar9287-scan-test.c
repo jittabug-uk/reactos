@@ -257,4 +257,130 @@ static void executor(void){
     }
     puts("PASS: AR9287 RX control register model; 16 success/refusal fixtures, no live RF");
 }
-int main(void){beacons();rings();board();radio();survey();executor();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}
+static void channels(void){
+    struct ar9287_rom r;struct ar9287_channel c;
+    seed(&r,0);
+    assert(ar9287_channel_plan(&r,1,&c)&&c.mhz==2412&&c.synth==0x30a0cccc&&
+           c.timing3==0xa9d26000&&c.halfgi==0x4c6b3);
+    assert(ar9287_channel_plan(&r,6,&c)&&c.mhz==2437&&c.synth==0x30a27777&&
+           c.timing3==0xa8146000&&c.halfgi==0x4ba23);
+    assert(ar9287_channel_plan(&r,11,&c)&&c.mhz==2462&&c.synth==0x30a42222&&
+           c.timing3==0xa65e6000&&c.halfgi==0x4ade3);
+    struct ar9287_channel saved=c;
+    assert(!ar9287_channel_plan(&r,12,&c)&&!memcmp(&saved,&c,sizeof(c)));
+    assert(!ar9287_channel_plan(&r,14,&c)&&!ar9287_channel_plan(&r,0,&c));
+    byte(&r,197,172);
+    assert(ar9287_channel_plan(&r,13,&c)&&c.mhz==2472&&c.synth==0x30a4cccc&&
+           c.timing3==0xa5b26000&&c.halfgi==0x4a903);
+    for(unsigned ch=1;ch<=13;ch++)assert(ar9287_channel_plan(&r,ch,&c)&&c.mhz==2412+5*(ch-1));
+    seed(&r,1);assert(ar9287_channel_plan(&r,6,&c)&&c.synth==0x30a27777);
+    r.revision=3;assert(!ar9287_channel_plan(&r,6,&c));r.revision=2;
+    r.valid=0;assert(!ar9287_channel_plan(&r,6,&c));
+    puts("PASS: AR9287 revision 2 channel centres, fractional synth, normal/short-GI coefficients");
+}
+enum phy_fault { PHY_OK, PHY_RF_OFF, PHY_WRONG_SREV, PHY_UNPREPARED, PHY_BME,
+    PHY_TX_ACTIVE, PHY_BAD_MODE, PHY_WRONG_CHAIN, PHY_STALE, PHY_REQ_FAIL,
+    PHY_GRANT_TIMEOUT, PHY_SYNTH_FAIL, PHY_RELEASE_TIMEOUT, PHY_AGC_TIMEOUT,
+    PHY_NF_TIMEOUT, PHY_NF_BAD, PHY_IQ_TIMEOUT, PHY_IQ_BAD, PHY_LOST, PHY_ISOLATE_FAIL, PHY_AGC_IGNORED, PHY_NF_IGNORED, PHY_IQ_IGNORED };
+struct phy_model {
+    uint32_t reg[0xb000/4],srev;
+    unsigned fault,master,writes,delays,isolations,agc,nf,iq,settled,loss;
+};
+static int p_safe(void *ctx,unsigned ch){
+    struct phy_model *m=ctx;
+    return ch==6&&m->srev==0x001812ff&&!m->master&&!m->loss&&m->fault!=PHY_RF_OFF;
+}
+static int p_prepared(void *ctx,const struct ar9287_channel *c){
+    struct phy_model *m=ctx;
+    return m->fault!=PHY_UNPREPARED&&c->channel==6&&c->rx_mask==3&&c->synth==0x30a27777;
+}
+static int p_read(void *ctx,unsigned reg,uint32_t *v){
+    struct phy_model *m=ctx;assert(!(reg&3)&&reg<sizeof(m->reg));
+    *v=m->reg[reg/4];return 1;
+}
+static int p_write(void *ctx,unsigned reg,uint32_t v){
+    struct phy_model *m=ctx;assert(p_safe(ctx,6));m->writes++;
+    assert(!(reg&3)&&reg<sizeof(m->reg));
+    /* Explicit register allowlist: no legacy ADC_CTL, MAC/TX or PCI DMA. */
+    assert(reg==0x997c||reg==0xa1f4||reg==0xa1f8||reg==0xa1fc||reg==0x9874||
+           reg==0x9814||reg==0x99d0||reg==0x9860||reg==0x9920||reg==0xa920||reg==0x99f0);
+    if(reg==0x997c){
+        assert(v<=1);
+        if(v&&m->fault==PHY_REQ_FAIL)return 1;
+        if(!v&&m->fault!=PHY_RELEASE_TIMEOUT)m->reg[0x9c20/4]=0;
+    }
+    if(reg==0xa1f4||reg==0xa1f8||reg==0xa1fc||reg==0x9874)
+        assert(m->reg[0x997c/4]==1&&m->reg[0x9c20/4]==1);
+    if(reg==0x9874){
+        assert(v==0xf0a27777&&m->reg[0xa1f4/4]==0x00fffeff&&
+               m->reg[0xa1f8/4]==0x00f5f9ff&&m->reg[0xa1fc/4]==0xb79f6427);
+        if(m->fault==PHY_SYNTH_FAIL)v^=1;
+    }
+    if(reg==0x9814||reg==0x99d0)assert(m->settled&&!m->reg[0x997c/4]&&!m->reg[0x9c20/4]);
+    if(reg==0x9860&&(v&1)){assert(v&0x10000);m->agc++;if(m->fault==PHY_AGC_IGNORED)v&=~1u;}
+    if(reg==0x9860&&(v&2)){assert(m->agc&&!(v&0x10000));m->nf++;if(m->fault==PHY_NF_IGNORED)v&=~2u;}
+    if(reg==0x9920&&(v&0x10000)){assert(m->nf&&m->reg[0x99f0/4]==0&&(v&0xf000)==0xa000);m->iq++;if(m->fault==PHY_IQ_IGNORED)v&=~0x10000u;}
+    if(reg==0x9920&&(v&0x800))assert(m->iq&&!(v&0x10000));
+    m->reg[reg/4]=v;return 1;
+}
+static int p_delay(void *ctx,unsigned us){
+    struct phy_model *m=ctx;m->delays++;
+    assert(us==10||us==200);
+    if(m->reg[0x997c/4]&&m->fault!=PHY_GRANT_TIMEOUT)m->reg[0x9c20/4]=1;
+    if(us==200){assert(m->reg[0x9874/4]==0xf0a27777);m->settled=1;}
+    if(m->fault==PHY_LOST&&m->settled)m->loss=1;
+    if(m->fault!=PHY_AGC_TIMEOUT)m->reg[0x9860/4]&=~1u;
+    if(m->fault!=PHY_NF_TIMEOUT)m->reg[0x9860/4]&=~2u;
+    if(m->fault!=PHY_IQ_TIMEOUT)m->reg[0x9920/4]&=~0x10000u;
+    return 1;
+}
+static int p_isolate(void *ctx){
+    struct phy_model *m=ctx;m->isolations++;
+    return !m->master&&m->fault!=PHY_ISOLATE_FAIL;
+}
+static void phy_executor(void){
+    for(unsigned fault=PHY_OK;fault<=PHY_IQ_IGNORED;fault++){
+        struct phy_model m={.srev=0x001812ff,.fault=fault};
+        struct ar9287_rom r;seed(&r,0);
+        m.reg[0x981c/4]=1;m.reg[0xa200/4]=4;m.reg[0x9804/4]=0xbc0;
+        m.reg[0x99a4/4]=m.reg[0xa39c/4]=3;
+        m.reg[0x8048/4]=0x0200003e;m.reg[0x9874/4]=0xc0000000;
+        m.reg[0x9914/4]=1000;m.reg[0x9814/4]=0x1234;m.reg[0x99d0/4]=0x80000000;
+        m.reg[0x9860/4]=0x100000;m.reg[0x9864/4]=402u<<20;m.reg[0xa864/4]=397u<<20;
+        m.reg[0x9c10/4]=m.reg[0x9c14/4]=65536;m.reg[0x9c18/4]=5120;
+        m.reg[0xac10/4]=65536;m.reg[0xac14/4]=32768;m.reg[0xac18/4]=0u-1920;
+        if(fault==PHY_WRONG_SREV)m.srev=UINT32_MAX;
+        if(fault==PHY_BME)m.master=1;
+        if(fault==PHY_TX_ACTIVE)m.reg[0xa00/4]=1;
+        if(fault==PHY_BAD_MODE)m.reg[0x9804/4]|=4;
+        if(fault==PHY_WRONG_CHAIN)m.reg[0xa39c/4]=1;
+        if(fault==PHY_STALE)m.reg[0x9860/4]|=1;
+        if(fault==PHY_NF_BAD)m.reg[0x9864/4]=0;
+        if(fault==PHY_IQ_BAD)m.reg[0x9c14/4]=0;
+        struct ar9287_phy_io io={&m,p_safe,p_prepared,p_read,p_write,p_delay,p_isolate};
+        struct ar9287_phy_result result={.noise={17,18}},before=result;
+        struct ar9287_phy_trace t;
+        int ok=ar9287_phy_run(&r,6,&io,&result,&t);
+        if(fault==PHY_OK){
+            assert(ok&&t.phase==AR_PHY_DONE&&t.rf_released&&t.isolated&&!t.quarantine);
+            assert(result.agc_done&&result.nf_done&&result.iq_done&&result.noise[0]==-110&&result.noise[1]==-115);
+            assert(result.iq[0]==0x6c0&&result.iq[1]==0xaf&&m.reg[0x9920/4]==0xaec0&&m.reg[0xa920/4]==0xaf);
+            assert(m.reg[0x9814/4]==0xa8147234&&m.reg[0x99d0/4]==0x8004ba23);
+            assert(m.agc==1&&m.nf==1&&m.iq==1&&m.isolations==1&&!m.master);
+        }else{
+            assert(!ok&&t.quarantine&&!memcmp(&result,&before,sizeof(result)));
+            if(fault<=PHY_STALE)assert(!m.writes&&!m.isolations&&t.phase==AR_PHY_PREFLIGHT);
+            else assert(m.isolations);
+            if(fault==PHY_REQ_FAIL||fault==PHY_GRANT_TIMEOUT)assert(t.phase==AR_PHY_RF_BUS&&t.rf_released);
+            if(fault==PHY_SYNTH_FAIL)assert(t.phase==AR_PHY_TUNE&&t.reg==0x9874&&t.rf_released);
+            if(fault==PHY_RELEASE_TIMEOUT)assert(t.phase==AR_PHY_RELEASE&&!t.rf_released);
+            if(fault==PHY_AGC_TIMEOUT||fault==PHY_AGC_IGNORED)assert(t.phase==AR_PHY_AGC&&t.reg==0x9860);
+            if(fault==PHY_NF_TIMEOUT||fault==PHY_NF_BAD||fault==PHY_NF_IGNORED)assert(t.phase==AR_PHY_NF);
+            if(fault==PHY_IQ_TIMEOUT||fault==PHY_IQ_BAD||fault==PHY_IQ_IGNORED)assert(t.phase==AR_PHY_IQ);
+            if(fault==PHY_LOST)assert(t.phase==AR_PHY_TUNE&&!t.rf_released&&m.loss&&m.reg[0x997c/4]==1);
+            if(fault==PHY_ISOLATE_FAIL)assert(!t.isolated&&t.rf_released);
+        }
+    }
+    puts("PASS: AR9287 PHY register model, 23 calibration success/refusal fixtures; no RF, TX or DMA");
+}
+int main(void){beacons();rings();board();radio();survey();executor();channels();phy_executor();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}

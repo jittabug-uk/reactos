@@ -1772,3 +1772,58 @@ desktop address entry and cancellation, and real HTTP headers/body
 over lwIP in the RAM peer. The BIOS/UEFI QEMU desktop test exercises
 physical-keyboard scan-code punctuation, offline navigation and HTTPS
 refusal. Physical Acer browser networking has not yet been verified.
+
+### Build 71 — AR9287 revision 2 channel and PHY calibration model
+
+Target the physical Acer's AR9287 1.2 (SREV 0x001812ff). The candidate
+channel planner computes the 2.4 GHz HT20 fractional synthesizer word
+and OFDM normal/short-GI timing coefficients only for channels 1–13
+within the validated EEPROM calibration range. Channel 14, additional
+revisions, HT40 and other bands are deliberately not covered. WIFISCAN
+can show the candidate synthesizer value without touching hardware.
+For example, channel 6 (2437 MHz) uses SYNTH low 30 bits 0x30a27777,
+TIMING3 masked value 0xa8146000 and HALFGI masked value 0x0004ba23.
+The top SYNTH bits and unrelated timing bits are preserved.
+
+The new receiver PHY executor is **model only**, layered after a future
+verified cold reset/PLL/INI/board/spur configuration and before the
+existing RX DMA executor. It requires fresh exclusive ownership, exact
+revision, D0, BME off, interrupt and DMA isolation, platform radio and
+regulatory authorization, no autonomous TX, and a prepared active
+baseband with RX blocked and ACK/CTS disabled. Preflight verifies mode,
+chain mask, queue pointers/pending frames, timers, RF-bus and idle
+calibration state. It requests the RF bus, waits for grant, programs
+normal CCK FIR and synthesizer, waits measured settling time, releases
+and checks the grant, writes OFDM slopes, and starts bounded AGC,
+initial noise-floor and single-sample IQ calibration. AR9287 revision
+2 does not toggle legacy ADC power-down (verified against Linux).
+Measured NF outside the conservative -127..-97 dBm reference range
+is refused; invalid IQ denominators are refused. IQ corrections are
+masked and applied only after valid measurements. Self-clearing starts
+must be observed before completion; an ignored or unobservable fast
+trigger is not accepted as success. RF-bus release on failure is
+attempted only while ownership remains valid; primary diagnostics
+survive, BME isolation is independently checked and the session
+quarantined. No PHY failure publishes partial calibrated results.
+
+References (register meanings and algorithms, not copied Linux code):
+* OpenBSD ar9280.c, blob 60f8eb9ad02a235af218632d6234a0990f22a287
+  (ISC notices already retained; ar9287 uses ar9280_set_synth).
+* OpenBSD ar5008.c, blob eeadd6eb20daf5f3d94eb51e6025e05e7524ff0b,
+  athn.c, blob ea15ca9618cb1108d916da8f7f4ae848152b9d79.
+* Linux v6.12 ath9k ar9002_phy.c, blob
+  23ac6b7c2cbd025360abb49cbafd9f6c0d055b91,
+  ar9002_calib.c, blob c8b3f3aaa45bc6bbb9faf4d0445e3a6b60de15eb,
+  and ar9002_phy.h, blob 2b58245f774a64cb13396a5a661195cc9bc0af61.
+
+The model covers exact channel words across the 13-channel range,
+native/swapped ROM and refusal outside calibration coverage, and 23
+success/failure cases for RF grant/request/release, synth readback,
+idle/ownership guards, ignored/stalled AGC/NF/IQ triggers, invalid
+measurements and isolation. The previous 16 RX control regression cases,
+Ethernet and browser tests are unchanged. These are not physical RF
+test results. No live PCI/MMIO backend is wired; no RF, TX or DMA is
+enabled by WIFISCAN. Remaining: guarded cold PHY initialization and
+spur/PLL proof, NF loading/history and hardware calibration validation,
+platform RF and regulatory policy, isolated hardware RX integration,
+real scanning, association, WPA2 and wireless networking.

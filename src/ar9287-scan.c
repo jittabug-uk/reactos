@@ -411,3 +411,185 @@ fail:
     t->isolated=o->set_master(o->ctx,0)==1;
     return 0;
 }
+
+/* AR9287 1.2 receiver-only frequency and calibration facts:
+ * OpenBSD ar9280.c (ar9280_set_synth), ar5008.c, athn.c;
+ * Linux ath9k v6.12 ar9002_phy.c and ar9002_calib.c checked for the
+ * AR9287-specific ADC power-down exception. Independent bounded executor.
+ * Copyright/ISC notices for OpenBSD material retained at file start. */
+static int delta_word(uint32_t coeff,unsigned *exponent,unsigned *mantissa){
+    if(!coeff)return 0;
+    unsigned high=0;for(uint32_t v=coeff;v>1;v>>=1)high++;
+    if(high<15||high>30)return 0;
+    unsigned shift=high-14;
+    unsigned mant=(coeff+(1u<<(shift-1)))>>shift;
+    int exp=22-(int)high;
+    if(mant>0x7fff||exp< -8||exp>7)return 0;
+    *exponent=(unsigned)exp&15;*mantissa=mant;return 1;
+}
+int ar9287_channel_plan(const struct ar9287_rom *rom,unsigned ch,struct ar9287_channel *out){
+    if(!rom||!out||rom->revision!=2||ch<1||ch>13)return 0;
+    struct ar9287_survey s;
+    if(!ar9287_survey_plan(rom,&s))return 0;
+    unsigned mhz=0;
+    for(unsigned i=0;i<s.count;i++)if(s.channel[i]==ch)mhz=s.mhz[i];
+    if(!mhz)return 0;
+    uint32_t coeff=(100u<<24)/mhz;
+    unsigned e,m,se,sm;
+    if(!delta_word(coeff,&e,&m)||!delta_word(9*coeff/10,&se,&sm))return 0;
+    *out=(struct ar9287_channel){ch,mhz,rom->rx_mask,0x30000000u|((mhz<<16)/15),
+        (m<<17)|(e<<13),(sm<<4)|se};
+    return 1;
+}
+enum {
+    P_ACTIVE=0x981c,P_MODE=0xa200,P_TURBO=0x9804,P_2040=0x8318,
+    P_RXMASK=0x99a4,P_CALMASK=0xa39c,P_RFREQ=0x997c,P_RFGRANT=0x9c20,
+    P_SYNTH=0x9874,P_DELAY=0x9914,P_TIMING3=0x9814,P_HALFGI=0x99d0,
+    P_AGC=0x9860,P_CALMODE=0x99f0,P_IQ=0x9920,
+    P_CAL=1,P_NF=2,P_NF_ENABLE=0x8000,P_FILTER_CAL=0x10000,P_NF_NO_UPDATE=0x20000,
+    P_IQ_ENABLE=0x800,P_IQ_LOG=0xf000,P_IQ_START=0x10000
+};
+struct phy_exec {
+    const struct ar9287_phy_io *io;
+    struct ar9287_phy_trace *t;
+    unsigned ch;
+};
+static int phy_safe(struct phy_exec *x){return x->io->safe(x->io->ctx,x->ch)==1;}
+static int phy_read(struct phy_exec *x,unsigned reg,uint32_t *v){
+    x->t->reg=reg;x->t->observed=UINT32_MAX;
+    if(!phy_safe(x)||x->io->read(x->io->ctx,reg,v)!=1)return 0;
+    x->t->observed=*v;return *v!=UINT32_MAX;
+}
+static int phy_check(struct phy_exec *x,unsigned reg,uint32_t mask,uint32_t expected){
+    uint32_t v;return phy_read(x,reg,&v)&&(v&mask)==expected;
+}
+static int phy_write(struct phy_exec *x,unsigned reg,uint32_t v){
+    x->t->reg=reg;x->t->observed=UINT32_MAX;
+    return phy_safe(x)&&x->io->write(x->io->ctx,reg,v)==1;
+}
+static int phy_set(struct phy_exec *x,unsigned reg,uint32_t mask,uint32_t value){
+    uint32_t v;
+    return phy_read(x,reg,&v)&&phy_write(x,reg,(v&~mask)|value)&&phy_check(x,reg,mask,value);
+}
+static int phy_delay(struct phy_exec *x,unsigned us){
+    return phy_safe(x)&&x->io->delay_us(x->io->ctx,us)==1&&phy_safe(x);
+}
+static int phy_idle(struct phy_exec *x){
+    if(!phy_check(x,RX_CR,RX_ENABLE,0)||!phy_check(x,RX_IER,1,0)||
+       !phy_check(x,RX_DIAG,RX_BLOCK|RX_NOACK|RX_UNSAFE_DIAG,RX_BLOCK|RX_NOACK)||
+       !phy_check(x,RX_Q_TXE,0x3ff,0)||!phy_check(x,RX_STA,0x30000,0)||
+       !phy_check(x,RX_TIMER,UINT32_MAX,0))return 0;
+    for(unsigned i=0;i<10;i++)
+        if(!phy_check(x,0x800+4*i,UINT32_MAX,0)||!phy_check(x,0xa00+4*i,3,0))return 0;
+    return 1;
+}
+static int phy_poll(struct phy_exec *x,unsigned reg,uint32_t mask,uint32_t expected){
+    for(unsigned i=0;i<10000;i++){
+        uint32_t v;
+        if(!phy_read(x,reg,&v))return 0;
+        if((v&mask)==expected)return 1;
+        if(i+1<10000&&!phy_delay(x,10))return 0;
+    }
+    return 0;
+}
+/* Require evidence a calibration actually began before trusting a
+ * self-clearing completion bit. An unobservable/ignored trigger fails
+ * closed in this model-only executor; do not mistake stale results for
+ * calibration. Future hardware backend must validate fast completions. */
+static int phy_trigger(struct phy_exec *x,unsigned reg,uint32_t bit){
+    uint32_t v;
+    return phy_read(x,reg,&v)&&!(v&bit)&&phy_write(x,reg,v|bit)&&
+           phy_check(x,reg,bit,bit)&&phy_poll(x,reg,bit,0);
+}
+static int iq_coeff(uint32_t pi,uint32_t pq,uint32_t corr,uint16_t *word){
+    if(!pi||!pq||pi==UINT32_MAX||pq==UINT32_MAX||corr==UINT32_MAX)return 0;
+    uint32_t id=(pi/2+pq/2)/128,qd=pq/64;
+    if(!id||!qd)return 0;
+    /* Unsigned absolute value also handles INT32_MIN without signed UB. */
+    unsigned neg=corr>>31;uint32_t magnitude=neg?0u-corr:corr;
+    unsigned i=(magnitude/id)&63u;if(!neg)i=(0u-i)&63u;
+    int64_t q=(int64_t)(pi/qd)-64;
+    if(q>15)q=15;
+    if(q< -16)q=-16;
+    *word=(uint16_t)((i<<5)|((unsigned)q&31u));return 1;
+}
+int ar9287_phy_run(const struct ar9287_rom *rom,unsigned ch,const struct ar9287_phy_io *o,
+                   struct ar9287_phy_result *out,struct ar9287_phy_trace *t){
+    if(!t)return 0;
+    *t=(struct ar9287_phy_trace){.phase=AR_PHY_PREFLIGHT,.quarantine=1};
+    struct ar9287_phy_result result={0};
+    if(!out||!o||!o->safe||!o->prepared||!o->read||!o->write||
+       !o->delay_us||!o->isolate||!ar9287_channel_plan(rom,ch,&result.channel))return 0;
+    struct phy_exec x={o,t,ch};
+    unsigned mask=result.channel.rx_mask;
+    /* No radio writes until live authorization and safe prepared PHY. */
+    if(!phy_safe(&x)||o->prepared(o->ctx,&result.channel)!=1||
+       !phy_idle(&x)||!phy_check(&x,P_ACTIVE,1,1)||
+       !phy_check(&x,P_MODE,0x18f,4)||!phy_check(&x,P_TURBO,0x3ff,0x3c0)||
+       !phy_check(&x,P_2040,1,0)||!phy_check(&x,P_RXMASK,7,mask)||
+       !phy_check(&x,P_CALMASK,7,mask)||!phy_check(&x,P_RFREQ,1,0)||
+       !phy_check(&x,P_RFGRANT,1,0)||!phy_check(&x,P_AGC,P_CAL|P_NF|P_FILTER_CAL,0)||
+       !phy_check(&x,P_IQ,P_IQ_START,0))return 0;
+    t->phase=AR_PHY_RF_BUS;
+    int requested=1;
+    if(!phy_write(&x,P_RFREQ,1)||!phy_check(&x,P_RFREQ,1,1)||
+       !phy_poll(&x,P_RFGRANT,1,1))goto fail;
+    t->phase=AR_PHY_TUNE;
+    /* AR9287 >=1.1 non-Japan CCK FIR constants; channel 14 is excluded. */
+    if(!phy_set(&x,0xa1f4,UINT32_MAX,0x00fffeff)||
+       !phy_set(&x,0xa1f8,UINT32_MAX,0x00f5f9ff)||
+       !phy_set(&x,0xa1fc,UINT32_MAX,0xb79f6427)||
+       !phy_set(&x,P_SYNTH,0x3fffffff,result.channel.synth))goto fail;
+    uint32_t delay;
+    if(!phy_read(&x,P_DELAY,&delay)||!phy_delay(&x,100+(delay&0x3fff)/10))goto fail;
+    t->phase=AR_PHY_RELEASE;
+    if(!phy_write(&x,P_RFREQ,0)||!phy_check(&x,P_RFREQ,1,0)||
+       !phy_poll(&x,P_RFGRANT,1,0))goto fail;
+    requested=0;t->rf_released=1;
+    t->phase=AR_PHY_SLOPE;
+    if(!phy_set(&x,P_TIMING3,0xffffe000,result.channel.timing3)||
+       !phy_set(&x,P_HALFGI,0x0007ffff,result.channel.halfgi)||!phy_idle(&x))goto fail;
+    t->phase=AR_PHY_AGC;
+    /* AR9287 1.2 does NOT use legacy ADC_CTL OFF_PWDADC toggles. */
+    if(!phy_set(&x,P_AGC,P_FILTER_CAL,P_FILTER_CAL)||
+       !phy_trigger(&x,P_AGC,P_CAL)||!phy_set(&x,P_AGC,P_FILTER_CAL,0))goto fail;
+    result.agc_done=1;
+    t->phase=AR_PHY_NF;
+    /* Initial noise-floor measurement, not periodic NF update/load. */
+    if(!phy_set(&x,P_AGC,P_NF_ENABLE|P_NF_NO_UPDATE,0)||
+       !phy_trigger(&x,P_AGC,P_NF))goto fail;
+    for(unsigned c=0;c<2;c++)if(mask&(1u<<c)){
+        uint32_t v;if(!phy_read(&x,0x9864+0x1000*c,&v))goto fail;
+        unsigned raw=(v>>20)&0x1ff;
+        int nf=(int)(raw^0x100)-0x100;
+        /* Conservative accepted reference range; noise outside it is not
+         * certified, rather than substituted with a fake measurement. */
+        if(nf< -127||nf> -97)goto fail;
+        result.noise[c]=(int16_t)nf;
+    }
+    result.nf_done=1;
+    t->phase=AR_PHY_IQ;
+    if(!phy_set(&x,P_IQ,P_IQ_ENABLE|P_IQ_LOG,10u<<12)||
+       !phy_set(&x,P_CALMODE,UINT32_MAX,0)||!phy_trigger(&x,P_IQ,P_IQ_START))goto fail;
+    for(unsigned c=0;c<2;c++)if(mask&(1u<<c)){
+        uint32_t pi,pq,corr;
+        if(!phy_read(&x,0x9c10+0x1000*c,&pi)||!phy_read(&x,0x9c14+0x1000*c,&pq)||
+           !phy_read(&x,0x9c18+0x1000*c,&corr)||!iq_coeff(pi,pq,corr,&result.iq[c])||
+           !phy_set(&x,P_IQ+0x1000*c,0x7ff,result.iq[c]))goto fail;
+    }
+    if(!phy_set(&x,P_IQ,P_IQ_ENABLE,P_IQ_ENABLE)||!phy_idle(&x)||
+       !phy_check(&x,P_AGC,P_CAL|P_NF|P_FILTER_CAL,0)||
+       !phy_check(&x,P_IQ,P_IQ_START|P_IQ_ENABLE,P_IQ_ENABLE)||
+       !phy_safe(&x)||o->isolate(o->ctx)!=1||!phy_safe(&x))goto fail;
+    result.iq_done=1;t->phase=AR_PHY_DONE;t->isolated=1;
+    t->quarantine=0;t->reg=0;t->observed=0;*out=result;return 1;
+fail:
+    /* Never write after losing ownership. Release request only when safe;
+     * preserve primary stage/readback and quarantine this entire session. */
+    if(requested&&phy_safe(&x)){
+        struct ar9287_phy_trace cleanup={0};struct phy_exec y={o,&cleanup,ch};
+        if(phy_write(&y,P_RFREQ,0)&&phy_check(&y,P_RFREQ,1,0)&&
+           phy_poll(&y,P_RFGRANT,1,0))t->rf_released=1;
+    }
+    t->isolated=o->isolate(o->ctx)==1;return 0;
+}
