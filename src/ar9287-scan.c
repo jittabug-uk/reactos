@@ -291,3 +291,123 @@ int ar9287_survey_plan(const struct ar9287_rom *rom,struct ar9287_survey *out){
     /* Cached sample is historical: never authorizes RX or TX. */
     *out=plan;return plan.count!=0;
 }
+
+/* AR9002 receive-control register meanings checked against OpenBSD
+ * athnreg.h, athn.c and ar5008.c (licenses in third_party/openbsd).
+ * Deliberately separate execution from the not-yet-verified PHY setup. */
+enum {
+    RX_CR=0x0008,RX_DP=0x000c,RX_CFG=0x0014,RX_IER=0x0024,
+    RX_CONFIG=0x0034,RX_Q_TXE=0x0840,RX_STA=0x8004,
+    RX_FILTER=0x803c,RX_DIAG=0x8048,RX_PHYERR=0x810c,RX_TIMER=0x8240,
+    RX_ENABLE=4,RX_DISABLE=0x20,RX_NOACK=0x1e,RX_BLOCK=0x02000020,
+    RX_UNSAFE_DIAG=0x007000c1
+};
+struct rx_exec {
+    const struct ar9287_rx_io *io;
+    struct ar9287_rx_trace *t;
+    unsigned channel;
+    int master;
+};
+static int rx_guard(struct rx_exec *x){
+    return x->io->guard(x->io->ctx,x->channel,x->master)==1;
+}
+static int rx_read(struct rx_exec *x,unsigned reg,uint32_t *v){
+    x->t->reg=reg;x->t->observed=UINT32_MAX;
+    if(!rx_guard(x)||x->io->read(x->io->ctx,reg,v)!=1)return 0;
+    x->t->observed=*v;return *v!=UINT32_MAX;
+}
+static int rx_expect(struct rx_exec *x,unsigned reg,uint32_t mask,uint32_t expected){
+    uint32_t v;return rx_read(x,reg,&v)&&(v&mask)==expected;
+}
+static int rx_write(struct rx_exec *x,unsigned reg,uint32_t v){
+    x->t->reg=reg;x->t->observed=UINT32_MAX;
+    return rx_guard(x)&&x->io->write(x->io->ctx,reg,v)==1;
+}
+static int rx_set(struct rx_exec *x,unsigned reg,uint32_t mask,uint32_t v){
+    uint32_t before;
+    return rx_read(x,reg,&before)&&rx_write(x,reg,(before&~mask)|v)&&rx_expect(x,reg,mask,v);
+}
+static int rx_tx_idle(struct rx_exec *x){
+    if(!rx_expect(x,RX_Q_TXE,0x3ff,0)||
+       !rx_expect(x,RX_STA,0x30000,0)||!rx_expect(x,RX_TIMER,UINT32_MAX,0))return 0;
+    for(unsigned i=0;i<10;i++)
+        if(!rx_expect(x,0x800+4*i,UINT32_MAX,0)||!rx_expect(x,0xa00+4*i,3,0))return 0;
+    return 1;
+}
+static int rx_wait(struct rx_exec *x){
+    return rx_guard(x)&&x->io->wait(x->io->ctx)==1&&rx_guard(x);
+}
+static int rx_drain(const struct ar9287_rx_io *o){
+    for(unsigned i=0;i<100;i++){
+        if(o->drained(o->ctx)==1)return 1;
+        if(o->wait(o->ctx)!=1)break;
+    }
+    return 0;
+}
+int ar9287_rx_run(const struct ar9287_rx_io *o,const struct ar9287_rx_burst *b,
+                  const struct ar9287_rx_desc *d,const uint8_t *const *buf,
+                  unsigned ch,unsigned dwell,struct ar9287_scan_result *out,
+                  struct ar9287_rx_trace *t){
+    if(!t)return 0;
+    *t=(struct ar9287_rx_trace){.phase=AR_RX_PREFLIGHT,.quarantine=1};
+    if(!o||!o->guard||!o->read||!o->write||!o->set_master||!o->drained||
+       !o->arena||!o->wait||!plan_valid(b)||!d||!buf||!out||
+       ch<1||ch>13||!dwell||dwell>500)return 0;
+    struct rx_exec x={o,t,ch,0};
+    /* No register or DMA changes before exclusive mapping and ownership. */
+    if(!rx_guard(&x)||o->drained(o->ctx)!=1||o->arena(o->ctx,b,d,buf)!=1)return 0;
+    for(unsigned i=0;i<b->count;i++){
+        if(!buf[i]||d[i].link!=(i+1<b->count?b->desc_phys+64*(i+1):0)||
+           d[i].data!=b->buf_phys[i]||d[i].ctl0||d[i].ctl1!=AR9287_RX_BYTES)return 0;
+        for(unsigned j=0;j<9;j++)if(d[i].status[j])return 0;
+        for(unsigned j=0;j<3;j++)if(d[i].pad[j])return 0;
+    }
+    if(!rx_expect(&x,RX_CR,RX_ENABLE,0)||!rx_expect(&x,RX_CFG,0x1f,0)||
+       !rx_expect(&x,RX_IER,1,0)||!rx_tx_idle(&x)||
+       !rx_expect(&x,RX_DIAG,RX_UNSAFE_DIAG,0))return 0;
+    t->phase=AR_RX_STAGE;
+    if(!rx_set(&x,RX_DIAG,RX_NOACK|RX_BLOCK,RX_NOACK|RX_BLOCK)||
+       !rx_set(&x,RX_CONFIG,0x1f,5)||
+       !rx_set(&x,RX_PHYERR,UINT32_MAX,0)||
+       !rx_set(&x,RX_FILTER,UINT32_MAX,0x14))goto fail;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    if(!rx_write(&x,RX_DP,b->desc_phys)||!rx_expect(&x,RX_DP,UINT32_MAX,b->desc_phys)||
+       !rx_tx_idle(&x)||!rx_guard(&x))goto fail;
+    t->phase=AR_RX_START;
+    if(o->set_master(o->ctx,1)!=1)goto fail;
+    x.master=1;
+    if(!rx_guard(&x)||!rx_write(&x,RX_CR,RX_ENABLE)||
+       !rx_expect(&x,RX_CR,RX_ENABLE,RX_ENABLE)||
+       !rx_set(&x,RX_DIAG,RX_NOACK|RX_BLOCK,RX_NOACK))goto fail;
+    t->phase=AR_RX_DWELL;
+    for(unsigned i=0;i<dwell;i++){
+        if(!rx_wait(&x)||!rx_tx_idle(&x)||
+           !rx_expect(&x,RX_DIAG,RX_NOACK|RX_BLOCK|RX_UNSAFE_DIAG,RX_NOACK)||
+           !rx_expect(&x,RX_IER,1,0))goto fail;
+    }
+    t->phase=AR_RX_STOP;
+    if(!rx_set(&x,RX_DIAG,RX_NOACK|RX_BLOCK,RX_NOACK|RX_BLOCK)||
+       !rx_write(&x,RX_CR,RX_DISABLE))goto fail;
+    for(unsigned i=0;i<100;i++){
+        uint32_t cr;
+        if(!rx_read(&x,RX_CR,&cr))goto fail;
+        if(!(cr&RX_ENABLE)){t->stopped=1;break;}
+        if(!rx_wait(&x))goto fail;
+    }
+    if(!t->stopped)goto fail;
+    t->phase=AR_RX_ISOLATE;
+    if(o->set_master(o->ctx,0)!=1)goto fail;
+    x.master=0;t->isolated=1;
+    if(!rx_drain(o)||!rx_guard(&x)||o->arena(o->ctx,b,d,buf)!=1)goto fail;
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    t->phase=AR_RX_COLLECT;
+    struct ar9287_scan_result result={0};
+    if(!ar9287_rx_collect(b,d,buf,ch,&result))goto fail;
+    *out=result;t->phase=AR_RX_DONE;t->reg=0;t->observed=0;t->quarantine=0;
+    return 1;
+fail:
+    /* Preserve primary diagnostics. Never write MMIO after guard loss.
+     * Isolation alone does not prove the stopped engine or arena reusable. */
+    t->isolated=o->set_master(o->ctx,0)==1;
+    return 0;
+}

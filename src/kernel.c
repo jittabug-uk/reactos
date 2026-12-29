@@ -484,7 +484,7 @@ static void shell_wifiscan(void){
         logstr("CHANNEL ");logdec(plan.channel[i]);logstr(" / ");logdec(plan.mhz[i]);logstr(" MHZ\n");
     }
     field("REGULATORY DOMAIN: ",plan.regulatory[0]);
-    logstr("RF STATE, REGULATORY POLICY AND RX EXECUTOR NOT VERIFIED; NO RF OR DMA\n");
+    logstr("RX CONTROL MODEL TESTED; PHY, PLATFORM, REGULATORY AND DMA BACKEND NOT VERIFIED; NO RF OR DMA\n");
 }
 
 static void shell_netdevices(void){

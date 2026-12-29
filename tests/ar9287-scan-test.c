@@ -157,4 +157,104 @@ static void survey(void){
     r.valid=0;assert(!ar9287_survey_plan(&r,&p)&&!p.count&&!p.board_valid);
     puts("PASS: AR9287 calibration-bounded offline survey; no regulatory authorization");
 }
-int main(void){beacons();rings();board();radio();survey();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}
+/* Register model deliberately never calls PCI/MMIO. Exact AR9002
+ * register values and ordering are asserted independently of executor. */
+enum fault { OK, NO_RF, NO_ARENA, SWAP, TX_ACTIVE, TIMER, STALE,
+    DROP_ACK, BAD_POINTER, MASTER_FAIL, GUARD_LOSS, STOP_STUCK,
+    DRAIN_STUCK, CORRUPT, ISOLATE_FAIL, TX_DURING };
+struct model {
+    uint32_t regs[0x8300/4];
+    struct ar9287_rx_desc *d;
+    uint8_t *buffer;
+    unsigned fault,master,starts,stops,writes,waits,posted,received,off,invalid;
+};
+static int mguard(void *p,unsigned ch,int bme){
+    struct model *m=p;
+    return ch==6&&m->master==(unsigned)bme&&m->fault!=NO_RF&&
+        !(m->fault==GUARD_LOSS&&m->received);
+}
+static int mread(void *p,unsigned r,uint32_t *v){
+    struct model *m=p;
+    assert(!(r&3)&&r<sizeof(m->regs));*v=m->regs[r/4];return 1;
+}
+static int mwrite(void *p,unsigned r,uint32_t v){
+    struct model *m=p;m->writes++;
+    assert(!(r&3)&&r<sizeof(m->regs));
+    if(r==0x0008){
+        if(v==4){assert(m->master&&m->posted&&m->regs[0x8048/4]==0x0200003e);
+            m->starts++;m->regs[r/4]=4;}
+        else {assert(v==0x20&&m->master&&m->regs[0x8048/4]==0x0200003e);
+            m->stops++;if(m->fault!=STOP_STUCK)m->regs[r/4]=0;}
+        return 1;
+    }
+    assert(r==0x8048||r==0x0034||r==0x810c||r==0x803c||r==0x000c);
+    if(r==0x000c){assert(!m->master&&v==0x200000);m->posted++;
+        if(m->fault==BAD_POINTER)v+=64;}
+    if(r==0x8048&&m->fault==DROP_ACK)v&=~2u;
+    m->regs[r/4]=v;return 1;
+}
+static int mmaster(void *p,int on){
+    struct model *m=p;
+    if(on){
+        assert(!m->master&&m->posted&&m->regs[0x8048/4]==0x0200003e&&
+            m->regs[0x000c/4]==0x200000&&m->regs[0x803c/4]==0x14&&
+            m->regs[0x0034/4]==5&&m->regs[0x810c/4]==0);
+        m->master=1;return m->fault!=MASTER_FAIL;
+    }
+    m->off++;
+    if(m->fault==ISOLATE_FAIL)return 0;
+    m->master=0;return 1;
+}
+static int mdrained(void *p){
+    struct model *m=p;return !m->master&&!(m->fault==DRAIN_STUCK&&m->starts);
+}
+static int marena(void *p,const struct ar9287_rx_burst *b,
+    const struct ar9287_rx_desc *d,const uint8_t *const *buf){
+    struct model *m=p;
+    return !m->master&&m->fault!=NO_ARENA&&b->desc_phys==0x200000&&
+        b->count==1&&b->buf_phys[0]==0x210000&&d==m->d&&buf[0]==m->buffer;
+}
+static int mwait(void *p){
+    struct model *m=p;m->waits++;
+    if(m->master&&m->starts&&!m->received&&m->regs[0x8048/4]==0x1e){
+        m->d->status[1]=frame(m->buffer,10,7);
+        m->d->status[4]=50u<<24;m->d->status[8]=3;m->received++;
+        if(m->fault==CORRUPT)m->d->data+=4096;
+        if(m->fault==TX_DURING)m->regs[0x0840/4]=1;
+    }
+    return 1;
+}
+static void executor(void){
+    for(unsigned f=OK;f<=TX_DURING;f++){
+        struct model m={.fault=f};struct ar9287_rx_burst b;
+        struct ar9287_rx_desc d;uint8_t data[AR9287_RX_BYTES];
+        const uint8_t *buf[]={data};uint64_t phys[]={0x210000};
+        m.d=&d;m.buffer=data;
+        assert(ar9287_rx_prepare(&b,&d,0x200000,phys,1));
+        if(f==SWAP)m.regs[0x0014/4]=4;
+        if(f==TX_ACTIVE)m.regs[0xa00/4]=1;
+        if(f==TIMER)m.regs[0x8240/4]=4;
+        if(f==STALE)d.status[8]=1;
+        struct ar9287_rx_io io={&m,mguard,mread,mwrite,mmaster,mdrained,marena,mwait};
+        struct ar9287_scan_result r={.count=2};struct ar9287_scan_result old=r;
+        struct ar9287_rx_trace t;
+        int ok=ar9287_rx_run(&io,&b,&d,buf,6,3,&r,&t);
+        if(f==OK){
+            assert(ok&&t.phase==AR_RX_DONE&&t.stopped&&t.isolated&&!t.quarantine);
+            assert(r.count==1&&r.accepted==1&&r.aps[0].ssid_len==10&&r.aps[0].rssi==50);
+            assert(!m.master&&m.starts==1&&m.stops==1&&m.off==1&&m.waits==3);
+        }else{
+            assert(!ok&&t.quarantine&&!memcmp(&r,&old,sizeof(r)));
+            if(f<=STALE)assert(!m.writes&&!m.master&&!m.off);
+            else if(f==ISOLATE_FAIL)assert(m.master&&!t.isolated&&t.stopped);
+            else assert(!m.master&&t.isolated&&m.off);
+            if(f==DROP_ACK||f==BAD_POINTER)assert(!m.starts&&t.phase==AR_RX_STAGE);
+            if(f==GUARD_LOSS||f==TX_DURING)assert(t.phase==AR_RX_DWELL&&!m.stops);
+            if(f==STOP_STUCK)assert(t.phase==AR_RX_STOP&&!t.stopped&&m.waits==103);
+            if(f==DRAIN_STUCK)assert(t.phase==AR_RX_ISOLATE&&t.stopped&&m.waits==103);
+            if(f==CORRUPT)assert(t.phase==AR_RX_COLLECT&&t.stopped);
+        }
+    }
+    puts("PASS: AR9287 RX control register model; 16 success/refusal fixtures, no live RF");
+}
+int main(void){beacons();rings();board();radio();survey();executor();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}

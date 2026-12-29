@@ -9,7 +9,7 @@
 #define AR9287_SSID_MAX 32u
 /* AR9002 hardware descriptor, padded to 64 bytes to avoid 4K crossings.
  * Prepare while DMA disabled, consume only after verified DMA stop.
- * No recycling or hardware register access in this module. */
+ * No recycling; physical execution requires an isolated backend. */
 struct ar9287_rx_desc {
     uint32_t link,data,ctl0,ctl1,status[9],pad[3];
 };
@@ -74,5 +74,43 @@ struct ar9287_survey {
     enum ar9287_radio_state radio;
 };
 int ar9287_survey_plan(const struct ar9287_rom *,struct ar9287_survey *);
+/* RX-only execution contract. No physical backend is registered yet.
+ * guard must freshly certify exclusive AR9287 ownership, D0, interrupt
+ * isolation, expected PCI BME, calibrated 20 MHz channel, platform RF-on
+ * and regulatory authorization. It also certifies no autonomous TX
+ * (including firmware, beacon, timers and PHY test modes).
+ * arena must prove exclusive pinned CPU/DMA mappings, coherent memory and
+ * isolation from other devices. set_master must verify PCI readback;
+ * disabling must remain available even when guard fails. drained must
+ * independently prove DMA quiescence; wait is a bounded delay (1 ms).
+ * All callbacks return 1 on success. Caller retains/quarantines the
+ * entire arena after failure, even when PCI isolation succeeds. */
+struct ar9287_rx_io {
+    void *ctx;
+    int (*guard)(void *,unsigned,int);
+    int (*read)(void *,unsigned,uint32_t *);
+    int (*write)(void *,unsigned,uint32_t);
+    int (*set_master)(void *,int);
+    int (*drained)(void *);
+    int (*arena)(void *,const struct ar9287_rx_burst *,
+                 const struct ar9287_rx_desc *,const uint8_t *const *);
+    int (*wait)(void *);
+};
+enum ar9287_rx_phase {
+    AR_RX_PREFLIGHT=1,AR_RX_STAGE,AR_RX_START,AR_RX_DWELL,
+    AR_RX_STOP,AR_RX_ISOLATE,AR_RX_COLLECT,AR_RX_DONE
+};
+struct ar9287_rx_trace {
+    unsigned phase,reg;
+    uint32_t observed;
+    unsigned isolated,stopped,quarantine;
+};
+/* One finite burst, 1..500 ms. Only publish results after verified stop,
+ * PCI bus mastering disabled, drain and descriptor validation.
+ * No reuse, TX, association, frequency programming or hardware backend. */
+int ar9287_rx_run(const struct ar9287_rx_io *,const struct ar9287_rx_burst *,
+                  const struct ar9287_rx_desc *,const uint8_t *const *,
+                  unsigned channel,unsigned dwell_ms,struct ar9287_scan_result *,
+                  struct ar9287_rx_trace *);
 #endif
 

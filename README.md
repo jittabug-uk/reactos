@@ -1690,3 +1690,37 @@ nonblocking BIO semantics and stale handle, actual HTTP GET response,
 strict length/framing/redirect/compression/truncation handling, lease
 and timeout behavior; all prior DMA safety tests and reconnect gate
 truth table, passive survey planning and offline command refusal.
+
+### Build 69 — AR9287 receive-control executor (model only)
+
+Added a finite receive-only register sequencer using the AR9002 offsets
+and bit meanings in OpenBSD athnreg.h, athn.c and ar5008.c (see OpenBSD
+notices). No physical backend is registered, and WIFISCAN remains an
+offline plan. No PCI/MMIO or RF writes are added to the running kernel.
+The future backend must freshly verify the exact device, exclusive
+ownership, D0, interrupt isolation, calibrated 20 MHz PHY, regulatory
+permission and platform radio state, including lack of autonomous TX;
+it must also prove exclusive pinned coherent DMA mappings and provide
+independent PCI bus-master readback and DMA-drain checks.
+
+The sequencer refuses active RX/TX, queued frames, TX descriptor
+pointers, timers, byte-swapping, interrupts or dangerous diagnostic
+modes. It blocks PCU receive, disables automatic ACK/CTS and crypto,
+stages a beacon/broadcast filter, 128-byte DMA burst and validated
+descriptor pointer, then allows DMA only through the guarded backend.
+The dwell is bounded, with continuous guard and TX-state checks.
+RX is blocked and the engine stopped before disabling bus mastering,
+draining DMA and publishing validated beacon results. Failure retains
+the original phase/register readback and quarantines the arena; PCI
+isolation alone is not proof of engine shutdown. No TX or association.
+
+The host-side register model exercises 16 success/refusal cases:
+valid beacon completion, RF/arena denial, endian mismatch, pending TX,
+timer, stale completion, ACK bit or RXDP readback failure, partial
+bus-master enable failure, RF/ownership loss, stuck RX stop, stuck
+drain, corrupt descriptor, isolation failure and unexpected live TX.
+These are synthetic tests, not evidence of actual RF reception.
+Physical channel/PHY initialization, calibration, regulatory policy,
+radio switch integration, a verified MMIO/DMA backend, association
+and WPA authentication remain outstanding. BCM57785 Ethernet code is
+unchanged. No repeated PCI enumeration or EEPROM diagnostics required.
