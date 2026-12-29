@@ -23,7 +23,7 @@ struct bcm_dma {
     struct bcm_tx_bd tx[BCM_TX_COUNT] __attribute__((aligned(4096)));
     struct bcm_rx_bd rx[BCM_RX_COUNT] __attribute__((aligned(4096)));
     struct bcm_rx_bd ret[BCM_RX_COUNT] __attribute__((aligned(4096)));
-    uint32_t status[8] __attribute__((aligned(64)));
+    uint32_t status[32] __attribute__((aligned(128)));
     uint8_t tx_buf[BCM_TX_COUNT][BCM_BUF_BYTES] __attribute__((aligned(4096)));
     uint8_t rx_buf[BCM_RX_BUFFERS][BCM_BUF_BYTES] __attribute__((aligned(4096)));
 };

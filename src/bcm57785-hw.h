@@ -1,0 +1,36 @@
+#ifndef NINJA_BCM57785_HW_H
+#define NINJA_BCM57785_HW_H
+#include "bcm57785-rings.h"
+
+/* Register backend only. No PCI binding, reset, bus-master enable or DMA
+ * engine start. All callbacks require sole ownership and serialization.
+ * SRAM addresses are NIC offsets, NOT BAR offsets. */
+enum bcm_space { BCM_MMIO, BCM_SRAM };
+struct bcm_hw_io {
+    void *ctx;
+    int (*read)(void *,enum bcm_space,unsigned,uint32_t *);
+    int (*write)(void *,enum bcm_space,unsigned,uint32_t);
+    /* Certify reset/quiescent state, PCI bus mastering OFF, correct
+     * register endian and host descriptor mode; unused queues disabled. */
+    int (*quiescent)(void *);
+    /* Certify correct engine start, same arena and settings, legacy
+     * 32-byte status mode, FCS-inclusive RX, no jumbo/RSS/EAV/offloads. */
+    int (*ready)(void *);
+    /* Obtain an ordered, coherent 32-byte legacy status snapshot. */
+    int (*snapshot)(void *,uint32_t words[8]);
+};
+enum bcm_hw_state { BCM_HW_NEW, BCM_HW_STAGED, BCM_HW_LIVE, BCM_HW_FAULT };
+struct bcm_hw {
+    struct bcm_hw_io io;
+    struct bcm_rings rings;
+    enum bcm_hw_state state;
+    unsigned tx,rx,ret;
+    int rx_published;
+};
+/* Fresh zero-initialized state and dedicated DMA arena. A failed or
+ * detached instance cannot be reused until external shutdown/reset. */
+int bcm_hw_stage(struct bcm_hw *,const struct bcm_hw_io *,
+                 volatile struct bcm_dma *,uint64_t phys);
+int bcm_hw_attach(struct bcm_hw *,const uint8_t mac[6],struct network_link *);
+void bcm_hw_quarantine(struct bcm_hw *);
+#endif

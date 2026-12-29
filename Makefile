@@ -8,12 +8,12 @@ LWIP_INCLUDES := -Inetport -I$(LWIP_DIR)/include
 LWIP_SRC := $(wildcard $(LWIP_DIR)/core/*.c $(LWIP_DIR)/core/ipv4/*.c) $(LWIP_DIR)/netif/ethernet.c
 LWIP_HEADERS := $(shell find $(LWIP_DIR)/include -type f -name '*.h')
 LWIP_OBJS := $(patsubst $(LWIP_DIR)/%.c,$(BUILD)/lwip/%.o,$(LWIP_SRC))
-OBJS := $(BUILD)/boot.o $(BUILD)/interrupts.o $(BUILD)/kernel.o $(BUILD)/report.o $(BUILD)/console.o $(BUILD)/logo.o $(BUILD)/memory.o $(BUILD)/vm.o $(BUILD)/devices.o $(BUILD)/pci.o $(BUILD)/ata.o $(BUILD)/ahci.o $(BUILD)/partition.o $(BUILD)/volume.o $(BUILD)/fat32.o $(BUILD)/ntfs_recipe.o $(BUILD)/ntfs.o $(BUILD)/logstore.o $(BUILD)/install.o $(BUILD)/desktop.o $(BUILD)/apps.o $(BUILD)/rtc.o $(BUILD)/usb.o $(BUILD)/usb-hub.o $(BUILD)/fatread.o $(BUILD)/storage.o $(BUILD)/network.o $(BUILD)/rtl8139.o $(BUILD)/rtl8139-pci.o $(BUILD)/bcm57785-rings.o $(BUILD)/bcm57785-control.o $(BUILD)/net-runtime.o $(LWIP_OBJS)
+OBJS := $(BUILD)/boot.o $(BUILD)/interrupts.o $(BUILD)/kernel.o $(BUILD)/report.o $(BUILD)/console.o $(BUILD)/logo.o $(BUILD)/memory.o $(BUILD)/vm.o $(BUILD)/devices.o $(BUILD)/pci.o $(BUILD)/ata.o $(BUILD)/ahci.o $(BUILD)/partition.o $(BUILD)/volume.o $(BUILD)/fat32.o $(BUILD)/ntfs_recipe.o $(BUILD)/ntfs.o $(BUILD)/logstore.o $(BUILD)/install.o $(BUILD)/desktop.o $(BUILD)/apps.o $(BUILD)/rtc.o $(BUILD)/usb.o $(BUILD)/usb-hub.o $(BUILD)/fatread.o $(BUILD)/storage.o $(BUILD)/network.o $(BUILD)/rtl8139.o $(BUILD)/rtl8139-pci.o $(BUILD)/bcm57785-rings.o $(BUILD)/bcm57785-control.o $(BUILD)/bcm57785-hw.o $(BUILD)/net-runtime.o $(LWIP_OBJS)
 .PHONY: all test iso panic-iso clean
 all: $(BUILD)/kernel.elf
 $(BUILD):
 	mkdir -p $@
-$(BUILD)/%.o: src/%.c src/report.h src/console.h src/memory.h src/devices.h src/pci.h src/ata.h src/ahci.h src/partition.h src/volume.h src/fat32.h src/ntfs_recipe.h src/ntfs.h src/logstore.h src/install.h src/desktop.h src/apps.h src/rtc.h src/usb.h src/usb-hub.h src/fatread.h src/storage.h src/network.h src/rtl8139.h src/bcm57785-rings.h src/bcm57785-control.h | $(BUILD)
+$(BUILD)/%.o: src/%.c src/report.h src/console.h src/memory.h src/devices.h src/pci.h src/ata.h src/ahci.h src/partition.h src/volume.h src/fat32.h src/ntfs_recipe.h src/ntfs.h src/logstore.h src/install.h src/desktop.h src/apps.h src/rtc.h src/usb.h src/usb-hub.h src/fatread.h src/storage.h src/network.h src/rtl8139.h src/bcm57785-rings.h src/bcm57785-control.h src/bcm57785-hw.h | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 $(BUILD)/lwip/%.o: $(LWIP_DIR)/%.c netport/lwipopts.h netport/arch/cc.h netport/freestanding/stdlib.h $(LWIP_HEADERS) | $(BUILD)
 	mkdir -p $(dir $@)
@@ -69,13 +69,16 @@ $(BUILD)/usb-hub-test: tests/usb-hub-test.c src/usb-hub.c src/usb-hub.h | $(BUIL
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/usb-hub-test.c src/usb-hub.c -o $@
 $(BUILD)/bcm57785-rings-test: tests/bcm57785-rings-test.c src/bcm57785-rings.c src/bcm57785-rings.h src/network.h | $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/bcm57785-rings-test.c src/bcm57785-rings.c -o $@
-$(BUILD)/bcm57785-control-test: tests/bcm57785-control-test.c src/bcm57785-control.c src/bcm57785-control.h | $(BUILD)
+$(BUILD)/bcm57785-control-test: tests/bcm57785-control-test.c src/bcm57785-control.c src/bcm57785-control.h src/bcm57785-hw.h | $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/bcm57785-control-test.c src/bcm57785-control.c -o $@
-test: $(BUILD)/bcm57785-control-test $(BUILD)/bcm57785-rings-test $(BUILD)/usb-hub-test $(BUILD)/rtl8139-test $(BUILD)/network-test $(BUILD)/appstore-test $(BUILD)/NINJAAPP.BIN $(BUILD)/fatread-test $(BUILD)/desktop-test $(BUILD)/install-test $(BUILD)/console-test $(BUILD)/logstore-test $(BUILD)/NINJALOG.BIN $(BUILD)/ntfs-test $(BUILD)/kernel.elf $(BUILD)/report-test $(BUILD)/memory-test $(BUILD)/partition-test $(BUILD)/fat32-test $(BUILD)/recipe-test
+$(BUILD)/bcm57785-hw-test: tests/bcm57785-hw-test.c src/bcm57785-hw.c src/bcm57785-hw.h src/bcm57785-rings.c src/bcm57785-rings.h src/network.h | $(BUILD)
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/bcm57785-hw-test.c src/bcm57785-hw.c src/bcm57785-rings.c -o $@
+test: $(BUILD)/bcm57785-hw-test $(BUILD)/bcm57785-control-test $(BUILD)/bcm57785-rings-test $(BUILD)/usb-hub-test $(BUILD)/rtl8139-test $(BUILD)/network-test $(BUILD)/appstore-test $(BUILD)/NINJAAPP.BIN $(BUILD)/fatread-test $(BUILD)/desktop-test $(BUILD)/install-test $(BUILD)/console-test $(BUILD)/logstore-test $(BUILD)/NINJALOG.BIN $(BUILD)/ntfs-test $(BUILD)/kernel.elf $(BUILD)/report-test $(BUILD)/memory-test $(BUILD)/partition-test $(BUILD)/fat32-test $(BUILD)/recipe-test
 	cd third_party/lwip && sha256sum -c SOURCE-SHA256.txt
 	$(BUILD)/usb-hub-test
 	$(BUILD)/bcm57785-rings-test
 	$(BUILD)/bcm57785-control-test
+	$(BUILD)/bcm57785-hw-test
 	$(BUILD)/network-test
 	$(BUILD)/rtl8139-test
 	$(BUILD)/desktop-test

@@ -671,3 +671,23 @@ proof of operational networking. The next stage is revision-specific ownership
 and reset plus tested register programming and DMA shutdown. See Broadcom
 57785-PG103-R, sections 7, 9 and 10 (MAC address setup, PCI configuration
 and Ethernet link configuration).
+
+### Broadcom queue register backend (model only)
+
+`src/bcm57785-hw.c` adds the documented standard receive, host send and
+receive-return ring control blocks, 32-byte coalescing status address,
+producer/consumer mailboxes, and bounded receive producer increments. It
+requires exclusive ownership, reset/quiescent hardware, compatible endian
+and host-send mode, and disabled bus mastering before staging. All actual
+engine starts and stops remain outside this backend. The status buffer now
+reserves 128 bytes even though the selected format is 32 bytes. A failed
+readback, loss of readiness or invalid status quarantines the instance;
+only confirmed hardware shutdown can make its DMA allocation reusable.
+A deterministic register model checks addresses, encodings, mailbox wrap
+over 1,100 packets, setup refusal and partial-write failure. This is not
+a PCI device attachment, controller emulator or physical Ethernet success.
+Revision-specific reset/firmware handoff, unused-queue configuration,
+coalescing timers, DMA engine startup/shutdown and coherent status
+sampling are still required before hardware testing. See 57785-PG103-R,
+initialization sequence and host coalescing/mailbox register descriptions;
+verify revision-specific details against PG106-R before enabling hardware.
