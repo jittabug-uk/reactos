@@ -103,12 +103,20 @@ int bcm_phy_link_read(struct bcm_control *c,struct bcm_phy_link *out){
 }
 int bcm_probe_decode(uint32_t command,uint32_t bar0,uint32_t bar1,uint64_t *base){
     if(!base||command==UINT32_MAX||!(command&2u)||bar0==UINT32_MAX)return 0;
-    /* Documented standard MMIO BAR: 64KiB, below 4GiB, uncacheable.
-     * No destructive BAR sizing, and no changes to PCI decode state. */
-    if((bar0&15u)!=0&&(bar0&15u)!=4u)return 0;
-    if((bar0&4u)&&bar1)return 0;
-    uint64_t v=bar0&~15u;
-    if(v<0x80000000u||(v&0xffffu)||v>0xffff0000u)return 0;
+    /* Standard 64 KiB MMIO aperture. Bit 3 describes prefetchability,
+     * not base address or memory type. Keep the mapping uncacheable.
+     * No destructive BAR sizing or changes to PCI decode state.
+     * Accept only 32-bit and 64-bit memory BARs (not I/O, legacy
+     * below-1MiB, or reserved types). BAR1 is upper address only
+     * for a 64-bit BAR; otherwise it is a separate resource. */
+    unsigned type=bar0&7u;
+    if(type!=0u&&type!=4u)return 0;
+    uint64_t v=(uint64_t)(bar0&~15u);
+    if(type==4u)v|=(uint64_t)bar1<<32;
+    /* All 64 KiB must fit the existing sub-4GiB MMIO window.
+     * No truncation, high mapping, or relaxation of VM safeguards. */
+    if(v<UINT64_C(0x80000000)||(v&0xffffu)||
+       v>UINT64_C(0xffff0000))return 0;
     *base=v;return 1;
 }
 int bcm_probe_read(struct bcm_control *c,struct bcm_probe *p){

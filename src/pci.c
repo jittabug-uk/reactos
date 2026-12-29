@@ -513,11 +513,16 @@ int bcm_pci_link_start(struct bcm_link_result *r){
         uint32_t cmd=config(b,s,f,4),bar=config(b,s,f,0x10),
             hi=config(b,s,f,0x14),chip;
         uint64_t base;
-        if(config(b,s,f,0)!=0x16b514e4u||bar!=d->bar0||
-           !bcm_probe_decode(cmd,bar,hi,&base)||!passive_d0(b,s,f,cmd)||
-           !bcm57785_chip_id(config(b,s,f,0x68),config(b,s,f,0xfc),&chip))return 0;
+        if(config(b,s,f,0)!=0x16b514e4u||bar!=d->bar0||cmd==UINT32_MAX){
+            r->stage=BCM_LINK_ID_CHANGED;return 0;
+        }
+        if(!bcm_probe_decode(cmd,bar,hi,&base)){r->stage=BCM_LINK_BAR;return 0;}
+        if(!passive_d0(b,s,f,cmd)){r->stage=BCM_LINK_POWER;return 0;}
+        if(!bcm57785_chip_id(config(b,s,f,0x68),config(b,s,f,0xfc),&chip)){
+            r->stage=BCM_LINK_ASIC;return 0;
+        }
         volatile uint8_t *mmio=vm_mmio_map_bcm(base);
-        if(!mmio)return 0;
+        if(!mmio){r->stage=BCM_LINK_MAP;return 0;}
         struct bcm_link_context c={.d=d,.mmio=mmio,.bar=bar,.hi=hi,.chip=chip,
             .cmd=(uint16_t)cmd,.start=timer_ticks()};
         r->stage=BCM_LINK_ISOLATION;

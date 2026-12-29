@@ -45,7 +45,8 @@ int bcm_pci_probe(struct bcm_probe *);
 /* Explicit link-only diagnostic; no MAC/DMA engines are enabled. */
 enum bcm_link_stage { BCM_LINK_REFUSED, BCM_LINK_ISOLATION, BCM_LINK_MDIO,
     BCM_LINK_PHY_ID, BCM_LINK_RESET, BCM_LINK_ADVERTISE, BCM_LINK_WAIT,
-    BCM_LINK_UP, BCM_LINK_DOWN, BCM_LINK_REBOOT };
+    BCM_LINK_UP, BCM_LINK_DOWN, BCM_LINK_REBOOT, BCM_LINK_ID_CHANGED,
+    BCM_LINK_BAR, BCM_LINK_POWER, BCM_LINK_ASIC, BCM_LINK_MAP };
 struct bcm_link_result {
     enum bcm_link_stage stage;
     struct bcm_phy_link link;

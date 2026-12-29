@@ -1,3 +1,23 @@
+## BCM57785 B0 physical BAR correction
+
+Physical build #47 on the Acer Aspire 5750 reported ASIC 0x57785100,
+PCI command/status 0x00100006, BAR0/BAR1 0xc430000c/0x00000000
+and BAR2/BAR3 0xc440000c/0x00000000. The old decoder rejected bit 3
+(prefetchable) even though the memory resource is a valid 64-bit BAR.
+Decode both address DWORDs without truncation, accepting prefetchable
+and non-prefetchable 32-bit/64-bit memory BARs only. The whole 64 KiB
+aperture must still be aligned and fit within the existing
+0x80000000–0xffffffff MMIO range. Keep the UC mapping, RAM exclusion,
+ASIC/D0/PCI identity, DMA isolation, and write allowlist safeguards.
+BAR2 is recorded for diagnostics; no new mapping is added for it.
+`BCMLINK` now distinguishes BAR, PCI power, ASIC and VM mapping refusals
+without requiring another `BCMINFO` command. The QEMU shell fixture
+verifies the expanded HELP list and that BCMLINK safely refuses an
+absent device. On the actual Acer, boot the new ISO and run BCMLINK
+once. Physical PHY/link or DHCP success is not yet verified.
+
+---
+
 ## BCM57785 physical link-only checkpoint
 
 The Acer v0.23-dev desktop boots, but a known-working cable/router has no

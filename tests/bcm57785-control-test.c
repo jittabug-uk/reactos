@@ -96,6 +96,26 @@ int main(void){
     assert(!bcm_probe_decode(2,0xf0000004,1,&base));
     assert(!bcm_probe_decode(2,0xf0001000,0,&base));
     assert(!bcm_probe_decode(2,0xf0000001,0,&base));
+    /* Acer Aspire 5750, BCM57785 B0: actual prefetchable 64-bit
+     * BAR0/BAR1 and BAR2/BAR3 observed on physical build #47. */
+    assert(bcm_probe_decode(0x00100006u,0xc430000cu,0,&base)&&base==0xc4300000u);
+    assert(bcm_probe_decode(0x00100006u,0xc440000cu,0,&base)&&base==0xc4400000u);
+    assert(bcm_probe_decode(2,0xc4300008u,0xffffffffu,&base)&&base==0xc4300000u);
+    assert(bcm_probe_decode(2,0xffff000cu,0,&base)&&base==0xffff0000u);
+    assert(bcm_probe_decode(2,0x8000000cu,0,&base)&&base==0x80000000u);
+    base=0x12345678u;
+    assert(!bcm_probe_decode(2,0xc430000cu,1,&base)&&base==0x12345678u);
+    assert(!bcm_probe_decode(2,0xc430000cu,UINT32_MAX,&base)&&base==0x12345678u);
+    assert(!bcm_probe_decode(2,0xc430100cu,0,&base));
+    assert(!bcm_probe_decode(2,0xffff100cu,0,&base));
+    assert(!bcm_probe_decode(2,0x7fff000cu,0,&base));
+    assert(!bcm_probe_decode(2,0xc430000au,0,&base));
+    assert(!bcm_probe_decode(2,0xc430000eu,0,&base));
+    assert(!bcm_probe_decode(2,0xc430000du,0,&base));
+    assert(!bcm_probe_decode(4,0xc430000cu,0,&base));
+    assert(!bcm_probe_decode(UINT32_MAX,0xc430000cu,0,&base));
+    assert(!bcm_probe_decode(2,UINT32_MAX,0,&base));
+    assert(!bcm_probe_decode(2,0xc430000cu,0,NULL));
     /* Exact copper PHY, reset self-clear, advertised capabilities and link. */
     struct bcm_link_result lr;
     setup(&f);c=make_control(&f);f.phy[3]=0x5e41;f.phy[0]=0x0800;
