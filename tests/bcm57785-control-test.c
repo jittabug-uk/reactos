@@ -148,6 +148,75 @@ static void ownership_build50_tests(void){
     unsigned writes=pci.writes;
     assert(!bcm_sram_config_read(&corrected,0xb58,&word)&&pci.writes==writes);
 }
+/* Exercise the production mechanism-1 cycle itself, not just an SRAM
+ * callback returning a known-good word. Fixture BDF 02:00.0 and the
+ * observed PCI-state alias; initial host control is modeled. */
+struct cfg_fixture {
+    uint32_t cf8,host,selector,state;
+    unsigned data_writes,selector_writes;
+    int bad_address,drift,ignore_host,force_alias;
+};
+static uint32_t cfg_in(void *arg,uint16_t port){
+    struct cfg_fixture *f=arg;
+    if(port==0xcf8)return f->cf8;
+    assert(port==0xcfc);
+    assert((f->cf8&0xffffff00u)==0x80020000u);
+    switch(f->cf8&0xfcu){
+    case 0x68:return f->host;
+    case 0x70:return f->state;
+    case 0x78:return 0;
+    case 0x7c:return f->selector;
+    case 0x84:
+        if(f->drift)f->cf8=0x80020070;
+        return (f->host&0x8a)!=0x8a||f->force_alias?f->state:
+            (f->selector==0xb54?0x4b657654u:0x10u);
+    default:assert(0);return UINT32_MAX;
+    }
+}
+static void cfg_out(void *arg,uint16_t port,uint32_t v){
+    struct cfg_fixture *f=arg;
+    if(port==0xcf8){
+        f->cf8=(f->bad_address&&v==0x80020084u)?0x80020070u:v;
+        return;
+    }
+    assert(port==0xcfc);
+    f->data_writes++;
+    switch(f->cf8&0xfcu){
+    case 0x68:if(!f->ignore_host)f->host=v;break;
+    case 0x7c:f->selector=v;f->selector_writes++;break;
+    default:assert(0);
+    }
+}
+static void ownership_build52_tests(void){
+    struct cfg_fixture f={.cf8=0x80000000u,.host=0xf0000000u,.state=0xf002ff04u};
+    struct bcm_cfg_ports p={&f,cfg_in,cfg_out};
+    uint32_t v,plan;
+    assert(bcm_cfg_cycle(&p,0x8002007c,1,0,0xb54,&v));
+    assert(bcm_cfg_cycle(&p,0x80020084,0,0,0,&v)&&v==0xf002ff04u);
+    assert(bcm_cfg_cycle(&p,0x8002007c,1,0xb54,0,&v));
+    assert(bcm_host_access_plan(f.host,&plan)&&plan==0xf000008au);
+    assert(!bcm_host_access_plan(UINT32_MAX,&v));
+    assert(!bcm_host_access_plan(0x44,&v));
+    assert(bcm_host_access_plan(0xf0000011u,&v)&&v==0xf000009au);
+    unsigned n=f.data_writes;
+    assert(!bcm_cfg_cycle(&p,0x80020084,1,0,0,&v)&&f.data_writes==n);
+    assert(!bcm_cfg_cycle(&p,0x80020070,1,0,0,&v)&&f.data_writes==n);
+    assert(!bcm_cfg_cycle(&p,0x80020068,1,f.host,plan|0x10,&v)&&f.data_writes==n);
+    f.ignore_host=1;
+    assert(!bcm_cfg_cycle(&p,0x80020068,1,f.host,plan,&v));
+    f.ignore_host=0;
+    assert(bcm_cfg_cycle(&p,0x80020068,1,f.host,plan,&v)&&v==plan);
+    assert(bcm_cfg_cycle(&p,0x8002007c,1,0,0xb54,&v));
+    assert(bcm_cfg_cycle(&p,0x80020084,0,0,0,&v)&&v==0x4b657654u);
+    f.bad_address=1;assert(!bcm_cfg_cycle(&p,0x80020084,0,0,0,&v));
+    assert(f.cf8==0x80000000u);
+    f.bad_address=0;f.drift=1;
+    assert(!bcm_cfg_cycle(&p,0x80020084,0,0,0,&v)&&f.cf8==0x80000000u);
+    f.drift=0;f.force_alias=1;
+    assert(bcm_cfg_cycle(&p,0x80020084,0,0,0,&v)&&v==0xf002ff04u);
+    assert(bcm_cfg_cycle(&p,0x8002007c,1,0xb54,0,&v)&&f.selector==0);
+    assert(f.selector_writes==4);
+}
 static void ownership_tests(void){
     struct bcm_own_sample s={.signature=0x4b657654u,.config=0x10};
     struct bcm_own_detail d;
@@ -196,6 +265,7 @@ int main(void){
     ownership_tests();
     ownership_build49_tests();
     ownership_build50_tests();
+    ownership_build52_tests();
     struct fixture f;setup(&f);struct bcm_control c=make_control(&f);
     uint16_t n=0;assert(bcm_phy_read(&c,2,&n)&&n==0x362&&f.mode==0xc0010&&f.transactions==1);
     assert(bcm_phy_write(&c,4,0x101)&&f.phy[4]==0x101&&f.mode==0xc0010);
@@ -271,4 +341,5 @@ int main(void){
     puts("BCM57785 CONTROL: MDIO, link resolution, timeout quarantine, passive BAR, MAC, ownership and SRAM-window checks passed");
     return 0;
 }
+
 

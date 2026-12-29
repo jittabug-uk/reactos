@@ -263,3 +263,50 @@ int bcm_sram_config_read(struct bcm_control *c,unsigned reg,uint32_t *v){
     *v=data;return 1;
 }
 
+
+
+/* TG3/BGE host control: register word swap, indirect access and interrupt
+ * mask. Do not grant PCI-state/clock write access or replay clear-INT.
+ * Other byte/word swap modes are ambiguous to this little-endian path. */
+int bcm_host_access_plan(uint32_t before,uint32_t *after){
+    if(!after||before==UINT32_MAX||(before&0x44u))return 0;
+    *after=(before&~1u)|0x8au;
+    return 1;
+}
+int bcm_cfg_cycle(const struct bcm_cfg_ports *p,uint32_t address,int write,
+                  uint32_t expected,uint32_t value,uint32_t *observed){
+    unsigned reg=address&0xfcu;
+    uint32_t plan;
+    if(!p||!p->in||!p->out||!observed||
+       (address&0xff000003u)!=0x80000000u||
+       (reg!=0x68&&reg!=0x70&&reg!=0x78&&reg!=0x7c&&reg!=0x84))return 0;
+    if(write){
+        if(reg==0x68){
+            if(!bcm_host_access_plan(expected,&plan)||value!=plan)return 0;
+        }else if(reg==0x7c){
+            if(!((expected==0&&(value==0xb54||value==0xb58))||
+                 (value==0&&(expected==0||expected==0xb54||expected==0xb58))))return 0;
+        }else return 0;
+    }
+    uint32_t saved=p->in(p->ctx,0xcf8),actual=UINT32_MAX;
+    p->out(p->ctx,0xcf8,address);
+    int ok=p->in(p->ctx,0xcf8)==address;
+    if(ok){
+        actual=p->in(p->ctx,0xcfc);
+        ok=p->in(p->ctx,0xcf8)==address;
+        if(ok&&write){
+            ok=actual==expected;
+            if(ok){
+                p->out(p->ctx,0xcfc,value);
+                actual=p->in(p->ctx,0xcfc);
+                ok=p->in(p->ctx,0xcf8)==address&&
+                   (reg==0x68?(actual&~1u)==value:actual==value);
+            }
+        }
+    }
+    p->out(p->ctx,0xcf8,saved);
+    int restored=p->in(p->ctx,0xcf8)==saved;
+    ok=ok&&restored;
+    *observed=actual;
+    return ok&&actual!=UINT32_MAX;
+}

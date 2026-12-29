@@ -222,7 +222,7 @@ static void shell_bcmlink(void){
                 "SRAM WINDOW SELECTOR","BOOTCODE SRAM SIGNATURE",
                 "BOOTCODE MANAGEMENT OR PHY TYPE","MAC DATA OR MANAGEMENT MODE",
                 "RX MODE","TX MODE","HOST COALESCING","READ DMA","WRITE DMA",
-                "PCI COMMAND ISOLATION","MAC STOP READBACK","SRAM MEMORY ARBITER","MSI OR MSI-X ENABLED"};
+                "PCI COMMAND ISOLATION","MAC STOP READBACK","SRAM MEMORY ARBITER","MSI OR MSI-X ENABLED","SRAM HOST ACCESS CONTROL"};
             logstr("OWNERSHIP REASON: ");logstr(reasons[r.ownership.reason]);emit('\n');
             field("REGISTER: ",r.ownership.reg);field("OBSERVED: ",r.ownership.value);
         }
@@ -230,6 +230,10 @@ static void shell_bcmlink(void){
         logstr(r.stage==BCM_LINK_UP?"[OK] PHY LINK UP ":"PHY LINK NOT RESOLVED ");
         logdec(r.link.mbps);logstr(" Mbps ");logstr(r.link.full_duplex?"FULL DUPLEX\n":"\n");
     }
+    logstr("BCMLINK HOST ACCESS REV 52\n");
+    if(r.access.sampled){field("HOST CTRL BEFORE: ",r.access.host_before);field("HOST CTRL AFTER: ",r.access.host_after);}
+    if(r.access.paths&1u)field("CONFIG SRAM SIG: ",r.access.config_sig);
+    if(r.access.paths&2u)field("DIRECT SRAM SIG: ",r.access.direct_sig);
     field("PHY ID: ",r.raw_phy);field("INITIAL BMCR: ",r.initial_bmcr);
     logstr("LINK TEST ONLY; NO DMA OR DHCP. REBOOT BEFORE RETRY.\n");
 }
@@ -1619,3 +1623,4 @@ __attribute__((noreturn)) void kernel_main(uint32_t magic,uint32_t info){
     if(cmd&&contains_word(cmd+8,read32(cmd+4)-8,"desktop"))desktop_session();
     shell_loop();
 }
+

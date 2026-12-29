@@ -973,3 +973,40 @@ drift, and active management/DMA. The modeled success is not a
 physical measurement. Upstream references remain TG3 v6.12 tg3.c/h
 and OpenBSD if_bge.c/if_bgereg.h linked above; no upstream code copied.
 Only BCMLINK is required for the next physical checkpoint.
+
+
+### Acer Aspire 5750 build 51 / PXE handoff checkpoint
+
+Build 51 still reports the 0xf002ff04 PCI-state value for SRAM 0xb54.
+The same laptop's Broadcom UNDI PXE v14.4.5 reaches PXE-E53 (no boot
+filename), strong evidence that firmware can use Ethernet and DHCP.
+No further cable, PCI inventory or EEPROM checks are needed.
+
+TG3 v6.12 tg3_get_invariants() programs PCI Misc Host Control before
+the first device operation (register word swap, indirect access, IRQ
+mask and PCI-state write enable), enables memory arbiter, then obtains
+firmware configuration. BGE bge_reset()/bge_chipinit() similarly sets
+the host control before indirect SRAM use. Both drivers have a full
+reset/firmware handshake; Ninja's link-only preflight cannot safely
+invoke that reset without verified management ownership. Instead B0
+uses a narrow compare/readback host-control update: enable indirect
+access, register word swap and mask PCI interrupts; preserve unrelated
+bits, do not replay clear-INT, grant no PCI-state or clock permissions.
+Check both PCI/MMIO control and state views, existing zero register and
+SRAM selectors, idle engines, no pending transactions, and alternate
+word ordering when changing swap. Neither arbiter nor clock is changed.
+PCI BME stays untouched until the existing valid firmware metadata
+gate passes. The configuration port transport verifies CF8 selection
+before/after data and restores CF8, and allows writes only to the
+validated host-control update and SRAM selector. If config SRAM still
+aliases PCI state, the zero-selector low SRAM aperture is checked after
+host setup; neither path can waive the signature or management checks.
+The access step leaves the controller masked on any subsequent refusal;
+reboot before retry. BCMLINK displays its access revision and sampled
+host controls and signature paths, without separate diagnostic commands.
+
+The host test exercises the real CF8/CFC helper with a model of the
+reported alias, verified selection, ignored control writes, address
+drift and forbidden writes. Modeled host-control initialization and
+aperture behavior are not physical measurements. No upstream code
+copied. The physical link remains unverified until the Acer is tested.
