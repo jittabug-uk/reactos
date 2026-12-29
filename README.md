@@ -627,3 +627,29 @@ The existing format and native NTFS operations retain their own confirmations.
 A future real installer must preserve partition 2, explicitly confirm destruction
 of the old boot partition and boot code, validate every write extent, and be
 tested against fault paths. This milestone does not deliver a physical installer.
+
+### BCM57785 Ethernet development checkpoint (disabled on hardware)
+
+The Acer Aspire 5750 identifies the controller as 14e4:16b5. The original
+`src/bcm57785-rings.c` implements the shared-memory transmit, receive producer
+and return-ring packet path, with a 32-entry TX ring, 512-entry RX and return
+rings, single standard-MTU queue, bounded low-32-bit DMA arena, explicit TX
+padding, frame/FCS validation, generation cookies and fault quarantine.
+It exposes the existing native lwIP link callbacks. A host-only mock NIC
+exercises a complete DHCP exchange through these descriptors, while separate
+tests cover queue wrap, TX exhaustion and malformed completion rejection.
+No driver is attached to a PCI device, no hardware register is programmed
+and no physical Ethernet connection is claimed.
+
+Reference: Broadcom *BCM57785 Family Programmer's Reference Guide*,
+57785-PG103-R (24 January 2011), tables 8–14 and 81; public mirror
+https://citeseerx.ist.psu.edu/document?doi=afafceaf9ebceda621d17c33bde8a2033d72c08a&repid=rep1&type=pdf .
+Before activation, reconcile the exact chip revision with the later PG106-R
+guide and implement/verify PCI resource ownership, PHY negotiation, firmware
+handshake, reset sequence, RCBs, byte/word ordering, FCS-included RX,
+coalescing/status-block synchronization, and safe DMA lifecycle.
+The platform must ensure a coherent ordered status snapshot, single queue,
+jumbo/RSS/EAV/offload disabled, and hold DMA memory until device shutdown is
+confirmed. Detach only disables the software callbacks, not hardware DMA.
+Do not instantiate or activate this backend until those prerequisites have
+been tested. Existing virtual RTL8139 transport remains unchanged.

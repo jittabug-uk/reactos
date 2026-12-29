@@ -1,4 +1,5 @@
 #include "network.h"
+#include "bcm57785-rings.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -132,6 +133,68 @@ static void test_link(void){
     network_link_stop();
     puts("PASS: native Ethernet callback API, full DHCP lease, ARP probe, timeout across clock wrap, driver faults, and bounded RX");
 }
+/* Exercise the actual lwIP DHCP exchange over the new BCM descriptor
+ * transport. The RAM-only NIC model completes DMA and mailbox indices;
+ * it is NOT a hardware emulator or evidence of physical Ethernet. */
+static struct bcm_dma bcm_dma_fixture;
+static struct bcm_rings bcm_rings_fixture;
+struct bcm_peer {
+    struct peer peer;
+    struct bcm_snapshot indices;
+    unsigned rx_prod,ret_cons;
+};
+static int bcm_peer_snapshot(void *ctx,struct bcm_snapshot *s){
+    struct bcm_peer *p=ctx;*s=p->indices;return 1;
+}
+static int bcm_peer_bell(void *ctx,enum bcm_mailbox mb,unsigned index){
+    struct bcm_peer *p=ctx;
+    if(mb==BCM_RX_PRODUCER){p->rx_prod=index;return 1;}
+    if(mb==BCM_RETURN_CONSUMER){p->ret_cons=index;return 1;}
+    if(mb!=BCM_TX_PRODUCER)return 0;
+    while(p->indices.tx_cons!=index){
+        unsigned slot=p->indices.tx_cons;
+        struct bcm_tx_bd *d=&bcm_dma_fixture.tx[slot];
+        unsigned n=d->len_flags>>16;
+        assert(n>=60&&n<=1514&&(d->len_flags&4));
+        assert(d->addr_lo==0x400000+offsetof(struct bcm_dma,tx_buf)+slot*BCM_BUF_BYTES);
+        if(peer_send(&p->peer,bcm_dma_fixture.tx_buf[slot],n))return 0;
+        p->indices.tx_cons=(slot+1)%BCM_TX_COUNT;
+        if(!p->peer.length)continue;
+        unsigned rx=p->indices.rx_cons,ret=p->indices.ret_prod;
+        assert(rx!=p->rx_prod&&(ret+1)%BCM_RX_COUNT!=p->ret_cons);
+        struct bcm_rx_bd b=bcm_dma_fixture.rx[rx];
+        unsigned id=b.index_len>>16;
+        assert(id<BCM_RX_BUFFERS&&b.addr_lo==0x400000+offsetof(struct bcm_dma,rx_buf)+id*BCM_BUF_BYTES);
+        assert(p->peer.length+4<=BCM_BUF_BYTES);
+        memcpy(bcm_dma_fixture.rx_buf[id],p->peer.frame,p->peer.length);
+        memset(bcm_dma_fixture.rx_buf[id]+p->peer.length,0,4);
+        b.index_len=(id<<16)|(uint32_t)(p->peer.length+4);
+        b.type_flags=4;
+        bcm_dma_fixture.ret[ret]=b;
+        p->peer.length=0;
+        p->indices.rx_cons=(rx+1)%BCM_RX_COUNT;
+        p->indices.ret_prod=(ret+1)%BCM_RX_COUNT;
+    }
+    return 1;
+}
+static void test_bcm_link(void){
+    struct bcm_peer p={0};
+    struct bcm_ring_io io={&p,bcm_peer_snapshot,bcm_peer_bell};
+    struct network_link link;
+    struct network_lease lease;
+    assert(bcm_rings_prepare(&bcm_rings_fixture,&bcm_dma_fixture,0x400000,&io));
+    assert(bcm_rings_link(&bcm_rings_fixture,client_mac,&link));
+    assert(network_link_start(&link,15000));
+    for(unsigned i=0;i<140;i++){
+        now+=100;
+        if(network_link_poll(&lease)==NETWORK_LINK_LEASED)break;
+    }
+    assert(network_link_poll(&lease)==NETWORK_LINK_LEASED);
+    assert(p.peer.discover&&p.peer.request&&p.peer.arp);
+    assert(!memcmp(lease.address,address,4)&&!memcmp(lease.gateway,gateway,4));
+    network_link_stop();bcm_rings_detach(&bcm_rings_fixture);
+    puts("PASS: BCM57785 RAM descriptor transport carries real lwIP DHCP exchange");
+}
 int main(void){
     unsigned expected=NET_TEST_ARP|NET_TEST_ICMP|NET_TEST_BAD_CHECKSUM|NET_TEST_UDP|NET_TEST_DHCP;
     for(unsigned i=0;i<5;i++){
@@ -139,6 +202,7 @@ int main(void){
         printf("Network protocol result: 0x%02x\n",result);
         assert(result==expected);
     }
+    test_bcm_link();
     test_link();
     assert(network_selftest()==expected);
     puts("PASS: ReactOS-bundled lwIP real ARP, ICMP, bad checksum rejection, UDP and DHCP DISCOVER via isolated Ethernet");
