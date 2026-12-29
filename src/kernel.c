@@ -175,7 +175,24 @@ static void shell_netdhcp(void){
 static void shell_bcminfo(void){
     struct bcm_probe p;
     if(!bcm_pci_probe(&p)){
-        logstr("BCMINFO REFUSED: NO SAFE BCM57785 MMIO MAPPING\n");return;
+        logstr("BCMINFO REFUSED: NO SAFE BCM57785 MMIO MAPPING\n");
+        if(p.status==BCM_NOT_FOUND)return;
+        switch(p.status){
+        case BCM_CONFIG_CHANGED: logstr("REASON: PCI CONFIGURATION CHANGED OR UNREADABLE\n");break;
+        case BCM_DECODE_OFF: logstr("REASON: PCI MEMORY DECODING DISABLED\n");break;
+        case BCM_BAR_INVALID: logstr("REASON: BAR0 GEOMETRY UNSUPPORTED\n");break;
+        case BCM_NOT_D0: logstr("REASON: PCI POWER STATE OR CAPABILITIES UNSAFE\n");break;
+        case BCM_MAP_REFUSED: logstr("REASON: MMIO PAGE MAP REFUSED\n");break;
+        case BCM_REG_REFUSED: logstr("REASON: MAC REGISTER READ FAILED\n");break;
+        default: break;
+        }
+        field("PCI COMMAND/STATUS: ",p.pci_command);
+        field("PCI CLASS/REVISION: ",p.pci_class);
+        field("BAR0: ",p.bar0);field("BAR1: ",p.bar1);
+        field("BAR2: ",p.bar2);field("BAR3: ",p.bar3);
+        field("PCI SUBSYSTEM: ",p.subsystem);field("ASIC RAW ID: ",p.asic_raw);
+        logstr(p.asic_known?"ASIC REVISION VERIFIED\n":"ASIC REVISION UNSUPPORTED OR UNVERIFIED\n");
+        return;
     }
     logstr("[OK] BCM57785 PASSIVE REGISTER READ\n");
     field("PCI REVISION: ",p.revision);field("MMIO BAR: ",p.bar);
@@ -198,6 +215,31 @@ static void shell_wifiinfo(void){
     if(p.known)field("AR9287 REVISION: ",p.revision);
     else logstr("AR9287 REVISION UNSUPPORTED OR UNVERIFIED\n");
     logstr("NO EEPROM TRANSACTIONS, RADIO, DMA OR DISK WRITES\n");
+}
+static void shell_wifirom(void){
+    struct ar9287_rom rom={0};
+    enum ar9287_gate g=ar9287_pci_rom(&rom);
+    if(g!=AR_GATE_OK||!rom.valid){
+        logstr("WIFIROM REFUSED: ");
+        switch(g){
+        case AR_GATE_PCI: logstr("NO SAFE AR9287 PCI DEVICE");break;
+        case AR_GATE_MASTER: logstr("PCI BUS MASTER ENABLED");break;
+        case AR_GATE_ASLEEP: logstr("CHIP NOT AWAKE");break;
+        case AR_GATE_ACTIVE: logstr("RX/TX/PHY/IRQ ACTIVE OR UNREADABLE");break;
+        case AR_GATE_MAP: logstr("MMIO PAGE MAP REFUSED");break;
+        case AR_GATE_ROM_BUSY: logstr("EEPROM BUSY, PROTECTED OR UNAVAILABLE");break;
+        case AR_GATE_TIMEOUT: logstr("SAFE WAIT EXPIRED");break;
+        case AR_GATE_REBOOT: logstr("ONE EEPROM ATTEMPT PER BOOT");break;
+        default: logstr("EEPROM READ OR VALIDATION FAILED");break;
+        }
+        emit('\n');return;
+    }
+    logstr("[OK] AR9287 EEPROM READ AND CHECKSUM VERIFIED\n");
+    field("ROM VERSION: ",rom.version);field("ROM LENGTH: ",rom.length);
+    field("REGULATORY DOMAIN: ",rom.regulatory[0]);
+    field("REGULATORY DOMAIN 2: ",rom.regulatory[1]);
+    field("RX CHAIN MASK: ",rom.rx_mask);field("TX CHAIN MASK: ",rom.tx_mask);
+    logstr("MAC VALIDATED; NO RADIO ACTIVATION, DMA OR DISK WRITES\n");
 }
 static void shell_netdevices(void){
     unsigned n=0;
@@ -1265,7 +1307,7 @@ static void command_execute(char *line){
         shell_volumes(disk);return;
     }
     if(next_word(&args)){logstr("UNEXPECTED COMMAND ARGUMENT\n");return;}
-    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO WIFIINFO CANCEL ABOUT CLEAR HALT\n");
+    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO WIFIINFO WIFIROM CANCEL ABOUT CLEAR HALT\n");
     else if(equal(cmd,"mem"))shell_memory();
     else if(equal(cmd,"ticks")){logstr("PIT TICKS: ");logdec(timer_ticks());emit('\n');}
     else if(equal(cmd,"cpu"))log_cpu();
@@ -1273,6 +1315,7 @@ static void command_execute(char *line){
     else if(equal(cmd,"netdevices"))shell_netdevices();
     else if(equal(cmd,"bcminfo"))shell_bcminfo();
     else if(equal(cmd,"wifiinfo"))shell_wifiinfo();
+    else if(equal(cmd,"wifirom"))shell_wifirom();
     else if(equal(cmd,"nettest"))shell_nettest();
     else if(equal(cmd,"netdhcp"))shell_netdhcp();
     else if(equal(cmd,"disks"))shell_disks();

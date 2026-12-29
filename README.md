@@ -721,8 +721,11 @@ ISO and the boot disk). This product includes software developed by Bill Paul.
   the AR9287 layout, handles both ROM byte orders, verifies XOR checksum,
   version, MAC and chain masks, and refuses on timeout, protection,
   absence or lost ownership. It does not activate the RF, set calibration
-  values, scan SSIDs or associate. The EEPROM transaction itself is not
-  bound to physical hardware yet.
+  values, scan SSIDs or associate. The EEPROM transaction is exposed through explicit `WIFIROM` only
+  on the exact already-decoded D0 device, with bus mastering disabled,
+  the PHY inactive, RX/TX and IRQs off, valid silicon ID and a bounded
+  read-only mapping. One attempted transaction per boot. No reset/wake or
+  radio activation is attempted. Physical EEPROM operation is unverified.
 
 Upstream source provenance (OpenBSD src blob SHA):
 * sys/dev/pci/if_bge.c 5ca8a5fd6135f002fba134ff61a1bb719d080dce
@@ -739,3 +742,15 @@ fixtures and the QEMU smoke tests verify rejection when the exact device
 is absent. Physical testing of the passive commands is the next checkpoint;
 actual ownership/reset, DMA engine lifecycle, packet transfer, and Wi-Fi
 RF/calibration/association remain separate gates.
+
+
+### Acer Aspire 5750 physical checkpoint (build 41)
+
+Physical `WIFIINFO` established AR9287 revision 2, SREV 0x001812ff,
+subsystem 0xe034105b and BAR 0xc0600000. `BCMINFO` refused a safe
+mapping. The cause was not visible in that build. The revised `BCMINFO`
+prints the exact refusal stage and raw PCI command/status and BAR0–BAR3
+even if the MMIO mapping fails. No PCI resource enabling or register
+writes are implied by this diagnostic. `WIFIROM` attempts read-only EEPROM
+validation with the above guards and reports why it refused, if applicable.
+The physical Ethernet link and Wi-Fi association remain unverified.

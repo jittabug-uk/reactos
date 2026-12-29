@@ -18,6 +18,12 @@ struct ar9287_rom {
     uint8_t mac[6],rx_mask,tx_mask,revision,swapped;
     int valid,fault;
 };
+enum ar9287_gate { AR_GATE_OK, AR_GATE_PCI, AR_GATE_MASTER, AR_GATE_ASLEEP,
+    AR_GATE_ACTIVE, AR_GATE_MAP, AR_GATE_ROM_BUSY, AR_GATE_ROM_INVALID,
+    AR_GATE_TIMEOUT, AR_GATE_REBOOT };
+enum ar9287_gate ar9287_rom_gate(uint32_t cmd,uint32_t rtc,uint32_t cr,
+    uint32_t ier,uint32_t txe,uint32_t phy);
+enum ar9287_gate ar9287_pci_rom(struct ar9287_rom *);
 int ar9287_revision(uint32_t srev,uint8_t *rev);
 int ar9287_read_rom(struct ar9287_rom *,const struct ar9287_rom_io *,uint32_t pci_id);
 struct ar9287_probe {

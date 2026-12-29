@@ -21,7 +21,7 @@ static int rd(void *x,unsigned reg,uint32_t *v){
     assert(reg>=0x2000&&!(reg&3));
     p->addr=(reg-0x2000)/4;
     assert(p->addr<128+AR9287_ROM_WORDS);
-    p->commands++;p->polls=0;*v=0;return 1;
+    p->commands++;p->polls=0;*v=UINT32_MAX;return 1;
 }
 static void delay(void *x,unsigned us){struct model *p=x;assert(us==10);p->delays++;}
 static const struct ar9287_rom_io io={&m,rd,delay,safe};
@@ -37,6 +37,16 @@ static void seed(int swapped){
 }
 int main(void){
     uint8_t rev;
+    assert(ar9287_revision(0x1812ff,&rev)&&rev==2);
+    assert(ar9287_rom_gate(2,2,0,0,0,0)==AR_GATE_OK);
+    assert(ar9287_rom_gate(0,2,0,0,0,0)==AR_GATE_PCI);
+    assert(ar9287_rom_gate(6,2,0,0,0,0)==AR_GATE_MASTER);
+    assert(ar9287_rom_gate(2,4,0,0,0,0)==AR_GATE_ASLEEP);
+    assert(ar9287_rom_gate(2,2,4,0,0,0)==AR_GATE_ACTIVE);
+    assert(ar9287_rom_gate(2,2,0,1,0,0)==AR_GATE_ACTIVE);
+    assert(ar9287_rom_gate(2,2,0,0,1,0)==AR_GATE_ACTIVE);
+    assert(ar9287_rom_gate(2,2,0,0,0,1)==AR_GATE_ACTIVE);
+    assert(ar9287_rom_gate(2,2,UINT32_MAX,0,0,0)==AR_GATE_ACTIVE);
     assert(ar9287_revision(0x1800ff,&rev)&&rev==0);
     assert(ar9287_revision(0x1803ff,&rev)&&rev==3);
     assert(!ar9287_revision(0x1804ff,&rev));

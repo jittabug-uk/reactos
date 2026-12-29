@@ -3,6 +3,7 @@
 #include "bcm57785-reset.h"
 #include "ar9287-eeprom.h"
 #include "memory.h"
+#include "devices.h"
 #include <stddef.h>
 #define MAX_DEVICES 256
 static struct pci_device devices[MAX_DEVICES];
@@ -119,6 +120,7 @@ static int passive_d0(unsigned b,unsigned s,unsigned f,uint32_t cmd){
 }
 int bcm_pci_probe(struct bcm_probe *out){
     if(!out)return 0;
+    *out=(struct bcm_probe){0};
     for(unsigned i=0;i<count;i++){
         const struct pci_device *d=&devices[i];
         if(d->vendor!=0x14e4||d->device_id!=0x16b5||d->class_code!=2||
@@ -126,19 +128,24 @@ int bcm_pci_probe(struct bcm_probe *out){
         unsigned b=d->bus,s=d->slot,f=d->function;
         uint32_t id=config(b,s,f,0),cmd=config(b,s,f,4),cls=config(b,s,f,8);
         uint32_t bar0=config(b,s,f,0x10),bar1=config(b,s,f,0x14);
-        uint64_t base;
-        if(id!=0x16b514e4u||cls>>16!=0x0200u||bar0!=d->bar0||
-           !bcm_probe_decode(cmd,bar0,bar1,&base))return 0;
-        if(!passive_d0(b,s,f,cmd))return 0;
-        volatile uint8_t *mmio=vm_mmio_map(base,4096);
-        if(!mmio)return 0;
-        struct bcm_probe p={.bar=base,.revision=(uint8_t)cls,
-            .subsystem=config(b,s,f,0x2c),.asic_raw=config(b,s,f,0xfc)};
-        p.asic_known=bcm57785_chip_id(config(b,s,f,0x68),p.asic_raw,&p.asic_id);
+        struct bcm_probe *p=out;
+        p->pci_command=cmd;p->pci_class=cls;p->revision=(uint8_t)cls;
+        p->bar0=bar0;p->bar1=bar1;
+        p->bar2=config(b,s,f,0x18);p->bar3=config(b,s,f,0x1c);
+        p->subsystem=config(b,s,f,0x2c);p->asic_raw=config(b,s,f,0xfc);
+        p->asic_known=bcm57785_chip_id(config(b,s,f,0x68),p->asic_raw,&p->asic_id);
+        if(id!=0x16b514e4u||cls>>16!=0x0200u||bar0!=d->bar0||cmd==UINT32_MAX){
+            p->status=BCM_CONFIG_CHANGED;return 0;
+        }
+        if(!(cmd&2u)){p->status=BCM_DECODE_OFF;return 0;}
+        if(!bcm_probe_decode(cmd,bar0,bar1,&p->bar)){p->status=BCM_BAR_INVALID;return 0;}
+        if(!passive_d0(b,s,f,cmd)){p->status=BCM_NOT_D0;return 0;}
+        volatile uint8_t *mmio=vm_mmio_map(p->bar,4096);
+        if(!mmio){p->status=BCM_MAP_REFUSED;return 0;}
         struct bcm_control c={.ctx=(void *)(uintptr_t)mmio,.read=bcm_passive_reg};
-        int ok=bcm_probe_read(&c,&p);
+        int ok=bcm_probe_read(&c,p);
         vm_mmio_unmap();
-        if(ok)*out=p;
+        p->status=ok?BCM_PROBE_OK:BCM_REG_REFUSED;
         return ok;
     }
     return 0;
@@ -171,4 +178,88 @@ int ar9287_pci_probe(struct ar9287_probe *out){
         *out=p;return 1;
     }
     return 0;
+}
+
+/* EEPROM reads can initiate a device transaction even with a read-only
+ * mapping. Only the explicit WIFIROM command may do this, once per boot.
+ * No wake/reset, PCI command write, DMA or radio activation here. */
+struct wifi_rom_context {
+    const struct pci_device *d;
+    volatile uint8_t *mmio;
+    uint32_t cmd,bar,hi,srev;
+    uint64_t start;
+    int failed;
+    enum ar9287_gate gate;
+};
+static uint32_t wifi_reg(struct wifi_rom_context *c,unsigned off){
+    return *(volatile uint32_t *)(c->mmio+off);
+}
+static int wifi_rom_safe(void *arg){
+    struct wifi_rom_context *c=arg;
+    const struct pci_device *d=c->d;
+    unsigned b=d->bus,s=d->slot,f=d->function;
+    if(c->failed||timer_ticks()-c->start>=2500){c->gate=AR_GATE_TIMEOUT;return 0;}
+    if(config(b,s,f,0)!=0x002e168cu||config(b,s,f,8)>>16!=0x0280u||
+       config(b,s,f,0x10)!=c->bar||config(b,s,f,0x14)!=c->hi||
+       (config(b,s,f,4)&0xffffu)!=(c->cmd&0xffffu)||
+       !passive_d0(b,s,f,c->cmd)){
+        c->gate=AR_GATE_PCI;return 0;
+    }
+    uint32_t rtc=wifi_reg(c,0x7044),srev=wifi_reg(c,0x4020);
+    if(srev!=c->srev){c->gate=AR_GATE_PCI;return 0;}
+    if(rtc==UINT32_MAX||(rtc&15u)!=2u){c->gate=AR_GATE_ASLEEP;return 0;}
+    c->gate=ar9287_rom_gate(c->cmd,rtc,wifi_reg(c,0x0008),wifi_reg(c,0x0024),
+                           wifi_reg(c,0x0840),wifi_reg(c,0x981c));
+    return c->gate==AR_GATE_OK;
+}
+static int wifi_rom_read(void *arg,unsigned reg,uint32_t *value){
+    struct wifi_rom_context *c=arg;
+    if(!value||(reg&3u)||(reg!=0x4020u&&reg!=0x407cu&&
+        (reg<0x2000u||reg>0x2000u+4u*(128u+AR9287_ROM_WORDS-1u))))return 0;
+    *value=wifi_reg(c,reg);return 1;
+}
+static void wifi_rom_delay(void *arg,unsigned us){
+    struct wifi_rom_context *c=arg;
+    /* PIT runs at 100 Hz. Two tick edges guarantee at least 10 ms,
+     * longer than the requested 10 us; finite spin if timer fails. */
+    if(us!=10){c->failed=1;return;}
+    uint64_t t=timer_ticks();
+    for(unsigned n=0;n<10000000u;n++){
+        if(timer_ticks()-t>=2)return;
+        __asm__ volatile("pause");
+    }
+    c->failed=1;
+}
+enum ar9287_gate ar9287_pci_rom(struct ar9287_rom *rom){
+    static int attempted;
+    struct ar9287_probe p;
+    if(!rom||attempted)return AR_GATE_REBOOT;
+    if(!ar9287_pci_probe(&p)||!p.known)return AR_GATE_PCI;
+    for(unsigned i=0;i<count;i++){
+        const struct pci_device *d=&devices[i];
+        if(d->vendor!=0x168c||d->device_id!=0x002e||d->class_code!=2||
+           d->subclass!=0x80||d->header)continue;
+        unsigned b=d->bus,s=d->slot,f=d->function;
+        uint32_t cmd=config(b,s,f,4),bar=config(b,s,f,0x10),hi=config(b,s,f,0x14);
+        if(cmd==UINT32_MAX||!(cmd&2u)||bar!=d->bar0||(bar&~15u)!=p.bar||
+           ((bar&4u)&&hi)||!passive_d0(b,s,f,cmd))return AR_GATE_PCI;
+        if(cmd&4u)return AR_GATE_MASTER;
+        volatile uint8_t *mmio=vm_mmio_map(p.bar,0xa000);
+        if(!mmio)return AR_GATE_MAP;
+        struct wifi_rom_context c={.d=d,.mmio=mmio,.cmd=cmd,.bar=bar,.hi=hi,
+            .srev=p.srev,.start=timer_ticks(),.gate=AR_GATE_OK};
+        if(wifi_rom_safe(&c)){
+            uint32_t status=wifi_reg(&c,0x407c);
+            if(status==UINT32_MAX||(status&0xf0000u))c.gate=AR_GATE_ROM_BUSY;
+            else{
+                attempted=1;
+                struct ar9287_rom_io io={&c,wifi_rom_read,wifi_rom_delay,wifi_rom_safe};
+                if(!ar9287_read_rom(rom,&io,0x002e168cu)&&c.gate==AR_GATE_OK)
+                    c.gate=AR_GATE_ROM_INVALID;
+            }
+        }
+        vm_mmio_unmap();
+        return c.gate;
+    }
+    return AR_GATE_PCI;
 }

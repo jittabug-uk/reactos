@@ -90,7 +90,7 @@ void vm_mmio_unmap(void){
     mmio_count=0;
 }
 static volatile uint8_t *map_mmio(uint64_t base,uint32_t length,int writable){
-    if(!length||length>8192||base<UINT64_C(0x80000000)||base>=PMM_LOW_LIMIT||
+    if(!length||length>(writable?8192u:0xa000u)||base<UINT64_C(0x80000000)||base>=PMM_LOW_LIMIT||
        length>PMM_LOW_LIMIT-base||mmio_count||!pat_uc_confirmed())return NULL;
     uint64_t start=base&~UINT64_C(4095),end=(base+length+4095)&~UINT64_C(4095);
     for(uint64_t a=start;a<end;a+=4096)if(pmm_was_usable(a))return NULL;

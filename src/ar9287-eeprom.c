@@ -56,12 +56,25 @@ int ar9287_revision(uint32_t srev,uint8_t *rev){
        ((srev>>8)&15u)>3)return 0;
     *rev=(uint8_t)((srev>>8)&15u);return 1;
 }
+/* Register definitions from athnreg.h / ar5008reg.h. No active
+ * receiver, transmitter, PHY, interrupts or bus mastering may be present. */
+enum ar9287_gate ar9287_rom_gate(uint32_t cmd,uint32_t rtc,uint32_t cr,
+    uint32_t ier,uint32_t txe,uint32_t phy){
+    if(cmd==UINT32_MAX||!(cmd&2u))return AR_GATE_PCI;
+    if(cmd&4u)return AR_GATE_MASTER;
+    if(rtc==UINT32_MAX||(rtc&15u)!=2u)return AR_GATE_ASLEEP;
+    if(cr==UINT32_MAX||ier==UINT32_MAX||txe==UINT32_MAX||phy==UINT32_MAX||
+       (cr&4u)||(ier&1u)||(txe&0x3ffu)||phy!=0)return AR_GATE_ACTIVE;
+    return AR_GATE_OK;
+}
 static int rd(const struct ar9287_rom_io *o,unsigned r,uint32_t *v){
     return o->safe(o->ctx)&&o->read(o->ctx,r,v)&&*v!=UINT32_MAX;
 }
 static int word(const struct ar9287_rom_io *o,unsigned addr,uint16_t *v){
     uint32_t r;
-    if(!rd(o,EEPROM_OFFSET(addr),&r))return 0;
+    /* The aperture value is unspecified; only the subsequent status
+     * register contains valid EEPROM data. */
+    if(!o->safe(o->ctx)||!o->read(o->ctx,EEPROM_OFFSET(addr),&r))return 0;
     for(unsigned i=0;i<1000;i++){
         if(!rd(o,STATUS,&r)||(r&ABSENT))return 0;
         if(!(r&(BUSY|BUSY_ACCESS|PROTECTED))){*v=(uint16_t)r;return 1;}
