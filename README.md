@@ -1479,3 +1479,41 @@ RCB/descriptor/engine fault and drift tests retained. The
 physical MAC and requested seed are not known; the model uses
 a synthetic MAC. Physical initialization and real traffic still
 require the Acer test.
+
+### BCM57785 Build 65 — queue mode verification
+
+Physical Build 64 B0 (ASIC 0x57785100) reports 0x1800=0x12
+at QUEUE ENGINES. Linux TG3 v6.12 tg3.h SNDBDI_MODE and
+OpenBSD BGE if_bgereg.h BGE_SBDI_MODE identify 0x1800 as send
+buffer-descriptor initiator (not RX data/BD initiator, 0x2400).
+Both define reset 1, enable 2, attention 4; TG3 additionally
+defines multi-TXQ 0x20. Neither defines bit 0x10 at 0x1800
+or requires identical full-word echo. Its silicon meaning
+remains unknown. Retain the enable-only write and allow only
+0x10 as a B0-only observed readback difference, including
+bounded enable settling and shutdown. Never write this bit.
+Retain send descriptor error status 0x1804 bit 2 and all
+RCB, BME, DMA status, ownership and mailbox gates.
+
+TG3/BGE audit: send data initiator 0x0c00, send completion
+0x1000, send BD selector 0x1400, send BD completion 0x1c00,
+RX list placement 0x2000, RX data/BD initiator 0x2400,
+RX data completion 0x2800, RX BD initiator 0x2c00,
+RX BD completion 0x3000 and host coalescer 0x3c00 have
+distinct controls. In particular 0x2400 bit 0x10 controls
+invalid ring size attention. Do not apply the 0x1800 mask
+elsewhere. BGE's queue enable order is retained, with host
+coalescing and RX placement before DMA, MAC TX/RX and
+producer publication last. Live verification now uses the
+same queue mode policy as start, including single-queue and
+legacy status settings. On rollback, BME is disabled first,
+queue modes are cleared without replaying unclassified bits,
+and stop readbacks are bounded; preserve primary diagnostics.
+
+Model fixtures cover exact 0x12/0x10 B0 enable/disable,
+enable lag/stuck, A0 refusal, reset/attention/multi-TXQ
+and unrelated bits, unreadable modes, every single-bit
+difference for all queue modes on A0 and B0, receive
+engine incompatibilities, send initiator error status,
+live drift/quarantine and stuck stop. Successful model TX/RX
+does not establish physical DMA or wire traffic.

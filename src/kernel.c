@@ -224,7 +224,7 @@ static void shell_bcmdma(void){
 }
 static void shell_bcmnet(void){
     struct network_link link;struct bcm_net_result r;
-    logstr("BCMNET BUILD 64: GUARDED RESET AND POLLING ETHERNET\n");
+    logstr("BCMNET BUILD 65: GUARDED RESET AND POLLING ETHERNET\n");
     if(!bcm_pci_net_open(&link,&r)){
         static const char *const reasons[]={"LINK INITIALIZATION REFUSED","PCI OR OWNERSHIP ISOLATION",
             "CONTROLLER RESET OR FIRMWARE HANDOVER","LINK NOT RESOLVED AFTER RESET",

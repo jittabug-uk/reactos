@@ -1158,10 +1158,14 @@ static int bcm_net_ready(void *arg){
     if(!n->master||n->reset.state!=BCM_RESET_READY||!bcm_net_owned(n))return 0;
     /* Only existing session may use the queues, and mode/engine drift is
      * a fault. Do not use the link-only (all engines idle) predicate live. */
-    static const unsigned regs[]={0x3c00,0x3000,0x2000,0x4c00,0x4800,0x2800,0x2c00,
-        0x2400,0x1c00,0x1000,0x0c00,0x1800,0x1400,0x45c,0x468};
-    for(unsigned i=0;i<sizeof(regs)/sizeof(regs[0]);i++)
-        if(!bcm_net_live_reg(n,regs[i],3u,2u))return 0;
+    static const unsigned regs[]={0x3c00,0x3000,0x2000,0x2800,0x2c00,
+        0x2400,0x1c00,0x1000,0x0c00,0x1800,0x1400};
+    for(unsigned i=0;i<sizeof(regs)/sizeof(regs[0]);i++){
+        uint32_t v=bcm_mmio(&n->c,regs[i]);
+        if(!bcm_hw_queue_mode_live(n->c.chip,regs[i],v)){
+            n->last_reg=regs[i];n->last_value=v;return 0;
+        }
+    }
     return bcm_net_live_reg(n,0x4400,0x8000001fu,0x12u)&&
        bcm_net_live_reg(n,0x4404,4u,0)&& /* error; low MBUF can be transient live */
        bcm_net_live_reg(n,0x5c00,UINT32_MAX,0)&&

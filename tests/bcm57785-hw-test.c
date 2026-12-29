@@ -38,7 +38,8 @@ struct model {
     unsigned stats_reg,stats_override,stats_reads;
     uint32_t stats_initial,stats_final;
     unsigned lag_reg,lag_reads,lag_count;
-    uint32_t lag_extra;
+    uint32_t lag_extra,sbd_extra,sbd_last;
+    int sbd_stuck_stop;
 };
 static struct model m;
 static uint32_t *reg(struct model *p,enum bcm_space s,unsigned r){
@@ -68,6 +69,7 @@ static int rd(void *ctx,enum bcm_space s,unsigned r,uint32_t *v){
     }
     if(s==BCM_MMIO&&r==p->stats_reg&&p->stats_override)
         *v=++p->stats_reads==1?p->stats_initial:p->stats_final;
+    if(s==BCM_MMIO&&r==0x1800)*v|=p->sbd_extra;
     if(s==BCM_MMIO&&p->live&&p->lag_reg==r){
         if(++p->lag_reads<=p->lag_count)*v&=~2u;
         *v|=p->lag_extra;
@@ -104,6 +106,10 @@ static int rd(void *ctx,enum bcm_space s,unsigned r,uint32_t *v){
 static int wr(void *ctx,enum bcm_space s,unsigned r,uint32_t v){
     struct model *p=ctx;uint32_t *old=reg(p,s,r);
     p->writes++;p->last_reg=r;p->last_value=v;
+    if(s==BCM_MMIO&&r==0x1800){
+        p->sbd_last=v;assert(v==(p->live?2u:0u));
+        if(!p->live&&p->sbd_stuck_stop)return 1;
+    }
     if(s==BCM_MMIO&&r==0x4c00){
         p->wdma_last=v;
         if(v&2u){
@@ -165,6 +171,11 @@ static int idle(void *ctx){
 }
 static int ready(void *ctx){
     struct model *p=ctx;
+    static const unsigned queues[]={0x3c00,0x3000,0x2000,0x2800,0x2c00,0x2400,0x1c00,0x1000,0xc00,0x1800,0x1400};
+    if(p->managed)for(unsigned i=0;i<sizeof(queues)/sizeof(queues[0]);i++){
+        unsigned r=queues[i];uint32_t v=p->mmio[r/4]|(r==0x1800?p->sbd_extra:0);
+        if(!bcm_hw_queue_mode_live(h.chip_id,r,v)){p->last_reg=r;p->last_value=v;return 0;}
+    }
     return p->live&&!p->offline&&(!p->managed||
       ((p->mmio[0x4800/4]&3u)==2&&(p->mmio[0x4c00/4]&3u)==2&&
        (p->mmio[0x468/4]&3u)==2&&(p->mmio[0x45c/4]&3u)==2));
@@ -509,6 +520,57 @@ int main(void){
     reset();m.managed=1;m.lag_reg=0x2400;m.lag_extra=0x10000;
     assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
     assert(m.failed_reg==0x2400&&m.failed_value==0x10002&&!m.live&&!m.rx_writes);
+    /* Exact Build 64 B0 0x1800=0x12; preserve single-queue writes,
+     * allow 0x10 only at that address/revision, including disabled stop. */
+    reset();m.managed=1;m.sbd_extra=0x10;
+    assert(bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+    assert(m.sbd_last==2&&m.rx_writes==64&&m.live);
+    assert(!link.send(link.context,frame,60));
+    assert(bcm_hw_stop(&h,&run)&&!m.live&&m.sbd_last==0);
+    reset();m.managed=1;m.sbd_extra=0x10;m.lag_reg=0x1800;m.lag_count=3;
+    assert(bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+    assert(m.lag_reads==4&&bcm_hw_stop(&h,&run));
+    reset();m.managed=1;m.sbd_extra=0x10;m.lag_reg=0x1800;m.lag_count=500;
+    assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+    assert(m.failed_reg==0x1800&&m.failed_value==0x10&&!m.live&&!m.rx_writes);
+    reset();m.managed=1;m.sbd_extra=0x10;
+    assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785000,mac,1000,1,&link));
+    assert(m.failed_reg==0x1800&&m.failed_value==0x12&&!m.live&&!m.rx_writes);
+    const uint32_t invalid_sbd[]={1,4,0x20,0x40,UINT32_MAX};
+    for(unsigned i=0;i<sizeof(invalid_sbd)/sizeof(invalid_sbd[0]);i++){
+        reset();m.managed=1;m.sbd_extra=0x10;m.lag_reg=0x1800;m.lag_extra=invalid_sbd[i];
+        assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+        assert(m.failed_reg==0x1800&&m.failed_value==(0x12|invalid_sbd[i])&&!m.live&&!m.rx_writes);
+    }
+    static const struct {unsigned r;uint32_t v;} queue_cases[]={
+        {0x3c00,0x102},{0x3000,6},{0x2000,2},{0x2800,2},{0x2c00,2},
+        {0x2400,2},{0x1c00,2},{0x1000,2},{0xc00,2},{0x1800,2},{0x1400,2}
+    };
+    for(unsigned i=0;i<sizeof(queue_cases)/sizeof(queue_cases[0]);i++){
+        unsigned r=queue_cases[i].r;uint32_t v=queue_cases[i].v;
+        assert(bcm_hw_queue_mode_live(0x57785100,r,v));
+        for(unsigned bit=0;bit<32;bit++){
+            uint32_t changed=v^(UINT32_C(1)<<bit);
+            assert(bcm_hw_queue_mode_live(0x57785100,r,changed)==(r==0x1800&&bit==4));
+            assert(!bcm_hw_queue_mode_live(0x57785000,r,changed));
+        }
+        if(r!=0x1800){
+            reset();m.managed=1;m.lag_reg=r;m.lag_extra=0x10;
+            assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+            assert(m.failed_reg==r&&m.failed_value==(v|0x10)&&!m.rx_writes&&!m.live);
+        }
+    }
+    reset();m.managed=1;m.sbd_extra=0x10;m.rx_fault_reg=0x1804;m.rx_fault_value=4;
+    assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+    assert(m.failed_reg==0x1804&&m.failed_value==4&&!m.live&&!m.rx_writes);
+    reset();m.managed=1;m.sbd_extra=0x10;
+    assert(bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+    m.sbd_extra=0x30;assert(link.send(link.context,frame,60)<0&&h.state==BCM_HW_FAULT);
+    assert(m.last_reg==0x1800&&m.last_value==0x32);
+    m.sbd_extra=0x10;assert(bcm_hw_stop(&h,&run)&&!m.live);
+    reset();m.managed=1;m.sbd_extra=0x10;
+    assert(bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+    m.sbd_stuck_stop=1;assert(!bcm_hw_stop(&h,&run)&&!m.live&&m.sbd_last==0);
     reset();m.managed=1;m.hc_pre_status=4;
     assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
     assert(!m.enabled&&m.failed_reg==0x3c04&&m.failed_value==4);

@@ -24,12 +24,15 @@ struct bcm_hw_io {
 int bcm_dma_queues_idle(void *ctx,int (*guard)(void *),
     int (*read)(void *,enum bcm_space,unsigned,uint32_t *),
     unsigned *failed_reg,uint32_t *observed);
+/* Shared start/live queue control policy for the single-ring configuration. */
+int bcm_hw_queue_mode_live(uint32_t chip,unsigned reg,uint32_t observed);
 enum bcm_hw_state { BCM_HW_NEW, BCM_HW_STAGED, BCM_HW_LIVE, BCM_HW_FAULT };
 struct bcm_hw {
     struct bcm_hw_io io;
     struct bcm_rings rings;
     enum bcm_hw_state state;
     unsigned tx,rx,ret;
+    uint32_t chip_id;
     int rx_published;
     const char *phase;
 };

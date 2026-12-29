@@ -162,7 +162,7 @@ int bcm_hw_stage(struct bcm_hw *h,const struct bcm_hw_io *io,
     if(!h||h->state!=BCM_HW_NEW||!io||!io->read||!io->write||
        !io->quiescent||!io->ready||!io->snapshot)return 0;
     if(chip_id!=0x57785000u&&chip_id!=0x57785100u)return fail(h);
-    h->io=*io;
+    h->io=*io;h->chip_id=chip_id;
     uint32_t mode,hc,jumbo;
     if(!io->quiescent(io->ctx)||
        !read_reg(h,BCM_MMIO,GRC_MODE,&mode)||
@@ -314,10 +314,36 @@ static int mac_backoff(struct bcm_hw *h,const struct bcm_run_io *r,
        (v&~MAC_BACKOFF_MASK))return 0;
     return pre_dma_owned(h,r);
 }
-/* BGE and TG3 flush and settle the MAC/DMA controls before advancing;
- * an immediate read is a posted-write flush, not proof of enable.
- * Compare the full expected word after delay (no new masked mode
- * exceptions). Queue/HC modes may need bounded enable settling. */
+/* Queue controls are deliberately single-ring/legacy status. The ordering
+ * is BGE blockinit: coalescer, RX completion/list placement, DMA, then
+ * RX data completion/BD initiator/data initiator and TX queue engines.
+ * TG3 SNDBDI_MODE and BGE SBDI_MODE are 0x1800 (SEND, not RX);
+ * reset=1, enable=2, attention=4, TG3 multi-TXQ=0x20.
+ * Build 64 B0 returned 0x12 for the enable-only write. Neither reference
+ * defines 0x10 here. Treat it only as a B0 observed readback exception,
+ * never write it, never accept other unknown or changed control bits.
+ * RX 0x2400 has distinct 0x10 invalid-ring-size attention control. */
+static const struct {unsigned reg;uint32_t mode;} queue_modes[]={
+    {0x3c00,0x102},{0x3000,6},{0x2000,2},
+    {0x2800,2},{0x2c00,2},{0x2400,2},{0x1c00,2},
+    {0x1000,2},{0x0c00,2},{0x1800,2},{0x1400,2}
+};
+static uint32_t queue_mask(uint32_t chip,unsigned reg){
+    return chip==0x57785100u&&reg==0x1800u?~UINT32_C(0x10):UINT32_MAX;
+}
+static int queue_expected(unsigned reg,uint32_t *mode){
+    for(unsigned i=0;i<sizeof(queue_modes)/sizeof(queue_modes[0]);i++)
+        if(queue_modes[i].reg==reg){*mode=queue_modes[i].mode;return 1;}
+    return 0;
+}
+int bcm_hw_queue_mode_live(uint32_t chip,unsigned reg,uint32_t observed){
+    uint32_t mode;
+    return (chip==0x57785000u||chip==0x57785100u)&&
+        queue_expected(reg,&mode)&&observed!=UINT32_MAX&&
+        (observed&queue_mask(chip,reg))==mode;
+}
+/* Posted write flush, then bounded enable settling. All documented
+ * controls and every other bit must match; only enable may lag. */
 static int run_settle(struct bcm_hw *h,const struct bcm_run_io *r,
                       unsigned reg,uint32_t value,int wait_enable){
     uint32_t v;
@@ -326,6 +352,7 @@ static int run_settle(struct bcm_hw *h,const struct bcm_run_io *r,
     for(unsigned i=0;i<(wait_enable?200u:1u);i++){
         r->delay_us(r->ctx,100);
         if(!r->owned(r->ctx)||!read_reg(h,BCM_MMIO,reg,&v))return 0;
+        v&=queue_mask(h->chip_id,reg);
         if(v==value)return 1;
         /* No tolerance for unexpected controls or an asserted reset.
          * Only the requested enable bit may lag before it becomes set. */
@@ -439,10 +466,21 @@ static int dma_stop(struct bcm_hw *h,const struct bcm_run_io *r,unsigned reg,uin
     }
     return 0;
 }
-static const struct {unsigned reg;uint32_t mode;} start_modes[]={
-    {0x2800,2},{0x2c00,2},{0x2400,2},
-    {0x1c00,2},{0x1000,2},{0x0c00,2},{0x1800,2},{0x1400,2}
-};
+/* After BME is off, clear queue mode without replaying silicon readback
+ * or unexpected configuration. Only the old enable state may lag. */
+static int queue_stop(struct bcm_hw *h,const struct bcm_run_io *r,
+                      unsigned reg,uint32_t mode){
+    uint32_t v,disabled=0;
+    if(!r->owned(r->ctx)||!h->io.write(h->io.ctx,BCM_MMIO,reg,disabled))return 0;
+    for(unsigned i=0;i<100;i++){
+        if(!r->owned(r->ctx)||!read_reg(h,BCM_MMIO,reg,&v))return 0;
+        v&=queue_mask(h->chip_id,reg);
+        if(v==disabled)return 1;
+        if(v!=mode&&v!=2u)return 0;
+        r->delay_us(r->ctx,100);
+    }
+    return 0;
+}
 /* Fail closed: detach callbacks and disable bus mastering before touching
  * the engines. Never release the arena, including on successful stop. */
 int bcm_hw_stop(struct bcm_hw *h,const struct bcm_run_io *r){
@@ -457,6 +495,11 @@ int bcm_hw_stop(struct bcm_hw *h,const struct bcm_run_io *r){
         if(!r->owned(r->ctx)||!read_reg(h,BCM_MMIO,regs[i],&v))return 0;
         if(regs[i]==WDMA_MODE||regs[i]==RDMA_MODE){
             if(!dma_stop(h,r,regs[i],v))return 0;
+            continue;
+        }
+        uint32_t mode;
+        if(queue_expected(regs[i],&mode)){
+            if(!queue_stop(h,r,regs[i],mode))return 0;
             continue;
         }
         if(!run_write(h,r,regs[i],v&~mask))return 0;
@@ -478,7 +521,7 @@ int bcm_hw_start(struct bcm_hw *h,const struct bcm_hw_io *io,const struct bcm_ru
     unsigned bad_reg;uint32_t bad_value;
     if(!any||!io->quiescent(io->ctx)||!r->owned(r->ctx)||
        !bcm_dma_queues_idle(io->ctx,io->quiescent,io->read,&bad_reg,&bad_value))return fail(h);
-    h->io=*io;h->phase="BUFFER MANAGER AND FTQ";
+    h->io=*io;h->chip_id=chip;h->phase="BUFFER MANAGER AND FTQ";
     /* No host DMA yet. Buffer manager and flow-through queues first. */
     static const struct {unsigned reg;uint32_t v;} init[]={
         {0x6800,0x04120034},{0x4410,0},{0x4414,0x2a},{0x4418,0xa0}
@@ -541,8 +584,8 @@ int bcm_hw_start(struct bcm_hw *h,const struct bcm_hw_io *io,const struct bcm_ru
     h->phase="READ DMA MODE AND STATUS";
     if(!dma_start(h,r,RDMA_MODE,RDMA_START))goto bad;
     h->phase="QUEUE ENGINES";
-    for(unsigned i=0;i<sizeof(start_modes)/sizeof(start_modes[0]);i++){
-        if(!run_settle(h,r,start_modes[i].reg,start_modes[i].mode,1))goto bad;
+    for(unsigned i=3;i<sizeof(queue_modes)/sizeof(queue_modes[0]);i++){
+        if(!run_settle(h,r,queue_modes[i].reg,queue_modes[i].mode,1))goto bad;
     }
     /* Documented RCB/invalid-size and receive completion attentions
      * must remain clear before the first producer publication. Do not
