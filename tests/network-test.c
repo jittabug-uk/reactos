@@ -90,8 +90,8 @@ static void service_reply(struct peer *peer,const uint8_t *p,size_t length){
         memcpy(r+28,p+38,4);memcpy(r+32,client_mac,6);memcpy(r+38,p+28,4);
         peer->length=42;return;
     }
-    if(length<46||get16(p+12)!=0x0800||p[14]!=0x45)return;
-    if(p[23]==1&&p[34]==8){
+    if(length<42||get16(p+12)!=0x0800||p[14]!=0x45)return;
+    if(length>=46&&p[23]==1&&p[34]==8){
         peer->ping++;if(peer->silent)return;
         ip_reply(peer,p,1,12);uint8_t *r=peer->frame+34;
         memcpy(r,p+34,12);r[0]=0;r[2]=r[3]=0;

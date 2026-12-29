@@ -457,7 +457,8 @@ enum network_http_state network_http_poll(void){
     uint8_t piece[1024];
     int n=network_app_read(piece,sizeof(piece));
     if(n<0||(unsigned)n>sizeof(http.response)-http.used){http_abort();return http.state;}
-    if(n){memcpy(http.response+http.used,piece,(unsigned)n);http.used+=(unsigned)n;}
+    /* Explicit bounded copy: no hosted libc fortified-copy dependency. */
+    if(n){for(unsigned i=0;i<(unsigned)n;i++)http.response[http.used+i]=piece[i];http.used+=(unsigned)n;}
     size_t off,len;
     int decoded=network_http_decode(http.response,http.used,s==NETWORK_APP_EOF&&!app.length,&off,&len);
     if(decoded<0)http_abort();
