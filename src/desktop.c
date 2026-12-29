@@ -14,8 +14,8 @@ static struct {
 static uint32_t backdrop[DESKTOP_W*DESKTOP_H];
 static int backdrop_w,backdrop_h,backdrop_theme=-1;
 extern const uint8_t ninja_logo_rgb565[640*320*2];
-static const char *titles[DESKTOP_APPS]={"SYSTEM","NOTES","APPEARANCE","APP MANAGER","STORAGE"};
-static const char *shortcuts[DESKTOP_APPS]={"F1","F2","F3","F7","F8"};
+static const char *titles[DESKTOP_APPS]={"SYSTEM","NOTES","APPEARANCE","APP MANAGER","STORAGE","WEB BROWSER"};
+static const char *shortcuts[DESKTOP_APPS]={"F1","F2","F3","F7","F8","F12"};
 /* Independent classic shell palette: soft parchment, graphite and Ninja crimson.
  * The launcher/taskbar/window roles are separate from native storage and apps. */
 #define FACE 0xd8d4ce
@@ -26,9 +26,9 @@ static const char *shortcuts[DESKTOP_APPS]={"F1","F2","F3","F7","F8"};
 #define HI 0xfffcf7
 #define SELECT 0x863748
 #define WHITE 0xfffaf6
-#define MENU_H 228
-static const char *icon_names[DESKTOP_APPS]={"SYSTEM","NOTES","SETTINGS","APPS","STORAGE"};
-static const uint32_t icon_colors[DESKTOP_APPS]={0x91bacb,0xffdeb0,0xc9abea,0xe8b95d,0xc6cbd2};
+#define MENU_H 259
+static const char *icon_names[DESKTOP_APPS]={"SYSTEM","NOTES","SETTINGS","APPS","STORAGE","WEB"};
+static const uint32_t icon_colors[DESKTOP_APPS]={0x91bacb,0xffdeb0,0xc9abea,0xe8b95d,0xc6cbd2,0x86c9b0};
 static const uint32_t title_colors[3]={0x762b3d,0x355c77,0x694276};
 static const uint32_t accents[3]={0xe64249,0x53a3d9,0xb98ce9};
 static int min(int a,int b){return a<b?a:b;}
@@ -68,7 +68,7 @@ static void focus(struct desktop *d,int id){
 static enum desktop_event open_window(struct desktop *d,int id){
     d->windows[id].open=1;focus(d,id);
     d->menu=0;
-    return id==4?DESKTOP_STORAGE_OPEN:id==3?DESKTOP_APPS_OPEN:(enum desktop_event)(DESKTOP_SYSTEM+id);
+    return id==DESKTOP_BROWSER?DESKTOP_BROWSER_OPEN:id==4?DESKTOP_STORAGE_OPEN:id==3?DESKTOP_APPS_OPEN:(enum desktop_event)(DESKTOP_SYSTEM+id);
 }
 static int visible(const struct desktop_window *v){return v->open&&!v->minimized;}
 static void pick_active(struct desktop *d){
@@ -110,12 +110,14 @@ static enum desktop_event toggle_maximize(struct desktop *d,int id){
     if(v->maximized){
         v->x=v->rx;v->y=v->ry;v->w=v->rw;v->h=v->rh;v->maximized=0;
         if(id==4)storage_scroll(d,0);
+        if(id==DESKTOP_BROWSER)d->browser.scroll=0;
         if(id==0)device_scroll(d,0);
         return DESKTOP_RESTORED;
     }
     v->rx=v->x;v->ry=v->y;v->rw=v->w;v->rh=v->h;
     v->x=4;v->y=4;v->w=d->w-8;v->h=d->h-44;v->maximized=1;
     if(id==4)storage_scroll(d,0);
+        if(id==DESKTOP_BROWSER)d->browser.scroll=0;
     if(id==0)device_scroll(d,0);
     return DESKTOP_MAXIMIZED;
 }
@@ -142,7 +144,7 @@ static int scaled_size(unsigned fw,unsigned fh,unsigned scale,int *width,int *he
     *width=(int)fw;*height=(int)fh;return 1;
 }
 static void normal_geometry(struct desktop *d,int id,int *x,int *y,int *w,int *h){
-    *w=min(526,d->w-126);*h=min(id==1?342:284,d->h-100);
+    *w=min(526,d->w-126);*h=min(id==DESKTOP_BROWSER?410:id==1?342:284,d->h-100);
     *x=clamp(*x,8,d->w-*w-8);
     *y=clamp(*y,8,d->h-*h-44);
 }
@@ -160,7 +162,7 @@ static enum desktop_event change_scale(struct desktop *d,unsigned scale){
             v->x=4;v->y=4;v->w=w-8;v->h=h-44;
         }else normal_geometry(d,id,&v->x,&v->y,&v->w,&v->h);
     }
-    device_scroll(d,0);storage_scroll(d,0);
+    device_scroll(d,0);storage_scroll(d,0);d->browser.scroll=0;
     return DESKTOP_SCALE_CHANGED;
 }
 int desktop_init(struct desktop *d,unsigned fw,unsigned fh,unsigned mem,unsigned pci,const char *vendor){
@@ -172,7 +174,7 @@ int desktop_init(struct desktop *d,unsigned fw,unsigned fh,unsigned mem,unsigned
     for(unsigned i=0;i<12&&vendor&&vendor[i];i++)d->vendor[i]=vendor[i];
     for(int i=0;i<DESKTOP_APPS;i++){
         d->z[i]=i;d->windows[i].w=min(526,d->w-126);
-        d->windows[i].h=min(i==1?342:284,d->h-100);
+        d->windows[i].h=min(i==DESKTOP_BROWSER?410:i==1?342:284,d->h-100);
         move_window(d,i,max(94,min(118+i*44,d->w-d->windows[i].w-8)),
                     max(42,min(65+i*38,d->h-d->windows[i].h-44)));
     }
@@ -219,6 +221,7 @@ static void wallpaper(const struct desktop *d){
     backdrop_w=d->w;backdrop_h=d->h;backdrop_theme=d->wallpaper;
 }
 static void icon(const struct desktop *d,int id,int x,int y,uint32_t color){
+    if(id==DESKTOP_BROWSER){rect(d,x+1,y+1,22,22,color);rect(d,x+3,y+3,18,18,0x1c222c);rect(d,x+5,y+6,14,2,color);rect(d,x+5,y+11,14,2,color);rect(d,x+5,y+16,14,2,color);rect(d,x+11,y+3,2,18,color);}
     if(id==0){rect(d,x,y,24,16,color);rect(d,x+2,y+2,20,12,0x1c222c);rect(d,x+9,y+16,6,5,color);rect(d,x+4,y+21,16,2,color);}
     if(id==1){rect(d,x+3,y,19,24,color);rect(d,x+6,y+3,13,18,0x1c222c);for(int k=0;k<3;k++)rect(d,x+8,y+6+5*k,9,2,color);}
     if(id==4){rect(d,x,y+3,24,20,color);rect(d,x+2,y+5,20,12,0x1c222c);rect(d,x+5,y+19,3,2,0x1c222c);}
@@ -401,6 +404,88 @@ static void draw_storage(const struct desktop *d,int x,int y,int w,int h){
     }
     label(d,x+18,y+h-20,v->message,1,MUTED);
 }
+/* Browser URLs and documents are case-sensitive; the original diagnostic
+ * font uppercases letters. Keep that font intact and draw browser text
+ * with independent lowercase and URL punctuation glyphs. */
+static uint8_t web_glyph(unsigned c,unsigned r){
+    static const uint8_t lower[26][7]={
+        {0,0,14,1,15,17,15},{16,16,22,25,17,17,30},{0,0,14,17,16,17,14},
+        {1,1,13,19,17,17,15},{0,0,14,17,31,16,14},{6,9,8,28,8,8,8},
+        {0,0,15,17,15,1,14},{16,16,22,25,17,17,17},{4,0,12,4,4,4,14},
+        {2,0,6,2,2,18,12},{16,16,18,20,24,20,18},{12,4,4,4,4,4,14},
+        {0,0,26,21,21,21,21},{0,0,22,25,17,17,17},{0,0,14,17,17,17,14},
+        {0,0,30,17,30,16,16},{0,0,15,17,15,1,1},{0,0,22,25,16,16,16},
+        {0,0,15,16,14,1,30},{8,8,28,8,8,9,6},{0,0,17,17,17,19,13},
+        {0,0,17,17,17,10,4},{0,0,17,17,21,21,10},{0,0,17,10,4,10,17},
+        {0,0,17,17,15,1,14},{0,0,31,2,4,8,31}
+    };
+    if(c>='a'&&c<='z')return lower[c-'a'][r];
+    static const struct {char c;uint8_t row[7];} punctuation[]={
+        {'&',{12,18,20,8,21,18,13}},{'@',{14,17,23,21,23,16,14}},
+        {'#',{10,10,31,10,31,10,10}},{'$',{4,15,20,14,5,30,4}},
+        {'*',{0,21,14,31,14,21,0}},{';',{0,4,0,0,4,4,8}},
+        {'\'',{4,4,8,0,0,0,0}},{'"',{10,10,0,0,0,0,0}},
+        {'\\',{16,16,8,4,2,1,1}},{'|',{4,4,4,4,4,4,4}},
+        {'~',{0,0,9,22,0,0,0}},{'^',{4,10,17,0,0,0,0}},
+        {'`',{8,4,0,0,0,0,0}},{'{',{3,4,4,8,4,4,3}},{'}',{24,4,4,2,4,4,24}}
+    };
+    for(unsigned i=0;i<sizeof(punctuation)/sizeof(punctuation[0]);i++)
+        if(c==(unsigned char)punctuation[i].c)return punctuation[i].row[r];
+    return console_glyph_row((char)c,r);
+}
+static void web_label(const struct desktop *d,int x,int y,const char *s,uint32_t color){
+    for(;*s;s++,x+=6)for(unsigned j=0;j<7;j++){
+        uint8_t bits=web_glyph((unsigned char)*s,j);
+        for(int i=0;i<5;i++)if(bits&(1u<<(4-i)))rect(d,x+i,y+(int)j,1,1,color);
+    }
+}
+static void draw_browser(const struct desktop *d,int x,int y,int w,int h){
+    const struct browser *b=&d->browser;
+    int address_w=w-146;
+    rect(d,x+16,y+44,address_w,26,EDGE);rect(d,x+17,y+45,address_w-2,24,FIELD);
+    unsigned cols=(unsigned)(address_w-12)/6,at=b->url_len>cols?b->url_len-cols:0;
+    web_label(d,x+22,y+54,b->url_len?b->url+at:"http://host/path",b->url_len?INK:MUTED);
+    button(d,x+w-122,y+44,48,26,"GO");
+    button(d,x+w-66,y+44,50,26,"STOP");
+    const char *status="Enter an HTTP URL. Plaintext; no logins.";
+    switch(b->state){
+        case BROWSER_LOADING:status="Loading...";break;
+        case BROWSER_READY:status=b->page.truncated?"HTTP text - preview truncated":"HTTP text - insecure connection";break;
+        case BROWSER_INVALID:status="Invalid URL. Use http://host/path";break;
+        case BROWSER_TLS_REQUIRED:status="HTTPS unavailable - TLS not integrated";break;
+        case BROWSER_OFFLINE:status="Ethernet offline - use BCMNET in console";break;
+        case BROWSER_FAILED:status="Request failed or unsupported HTTP response";break;
+        case BROWSER_UNSUPPORTED:status="Only text/html and text/plain supported";break;
+        case BROWSER_STOPPED:status="Request stopped";break;
+        default:break;
+    }
+    web_label(d,x+18,y+78,status,MUTED);
+    button(d,x+w-88,y+91,32,20,"UP");
+    button(d,x+w-50,y+91,34,20,"DN");
+    rect(d,x+16,y+115,w-32,h-151,EDGE);
+    rect(d,x+17,y+116,w-34,h-153,FIELD);
+    if(b->state==BROWSER_READY){
+        char line[171];unsigned off=b->scroll,columns=(unsigned)(w-46)/6;
+        for(int yy=y+123;yy+7<y+h-37&&off<b->page.length;yy+=12){
+            off=browser_row(&b->page,off,columns,line,sizeof(line));web_label(d,x+23,yy,line,INK);
+        }
+    }else if(b->state==BROWSER_HOME){
+        label(d,x+24,y+128,"NINJA WEB",2,INK);
+        label(d,x+24,y+152,"Text-only HTTP reader",1,MUTED);
+        label(d,x+24,y+172,"No scripts, cookies, forms or HTTPS.",1,MUTED);
+    }
+    label(d,x+18,y+h-24,"ENTER: GO   BACKSPACE: EDIT   UP/DOWN: SCROLL",1,MUTED);
+}
+static void browser_scroll(struct desktop *d,int direction){
+    struct browser *b=&d->browser;
+    if(b->state!=BROWSER_READY)return;
+    unsigned cols=(unsigned)(d->windows[DESKTOP_BROWSER].w-46)/6;
+    char line[171];unsigned at=0,prev=0;
+    if(direction>0){at=browser_row(&b->page,b->scroll,cols,line,sizeof(line));if(at<b->page.length)b->scroll=at;}
+    else {while(at<b->scroll){prev=at;at=browser_row(&b->page,at,cols,line,sizeof(line));}b->scroll=prev;}
+}
+static int launcher_step(const struct desktop *d){return min(62,(d->h-36-46)/DESKTOP_APPS);}
+static int task_step(const struct desktop *d){return min(86,(d->w-104-102-(d->w>=760?118:0))/DESKTOP_APPS);}
 static void draw_window(const struct desktop *d,int id){
     const struct desktop_window *v=&d->windows[id];
     int x=v->x,y=v->y,w=v->w,h=v->h;
@@ -507,7 +592,7 @@ static void draw_window(const struct desktop *d,int id){
                   (i==1?"8 - N/A":"9 - N/A"),1,available?INK:MUTED);
         }
         label(d,x+18,y+h-14,"SESSION ONLY / 1-3 THEME / 4-6 POINTER / 7-9 SCALE",1,MUTED);
-    }else if(id==3)draw_apps(d,x,y,w,h);else draw_storage(d,x,y,w,h);
+    }else if(id==3)draw_apps(d,x,y,w,h);else if(id==DESKTOP_BROWSER)draw_browser(d,x,y,w,h);else draw_storage(d,x,y,w,h);
 }
 static void cursor_draw(const struct desktop *d){
     unsigned x=(unsigned)d->mx,y=(unsigned)d->my;
@@ -535,8 +620,8 @@ const uint32_t *desktop_render(const struct desktop *d){
     cursor.valid=0;
     wallpaper(d);
     for(int i=0;i<DESKTOP_APPS;i++){
-        int y=46+i*62;
-        if(d->active==i)rect(d,8,y,70,57,0x67313e);
+        int y=46+i*launcher_step(d);
+        if(d->active==i)rect(d,8,y,70,launcher_step(d)-3,0x67313e);
         icon(d,i,31,y+4,icon_colors[i]);
         int len=0;while(icon_names[i][len])len++;
         label(d,8+(70-len*6)/2,y+33,icon_names[i],1,WHITE);
@@ -550,13 +635,13 @@ const uint32_t *desktop_render(const struct desktop *d){
     rect(d,9,bar+6,84,1,0xe7b5be);
     label(d,15,bar+11,"START",2,WHITE);label(d,78,bar+15,"F6",1,WHITE);
     for(int i=0;i<DESKTOP_APPS;i++)if(d->windows[i].open){
-        int x=102+i*86;
+        int step=task_step(d),x=102+i*step;
         int active=i==d->active;
-        rect(d,x,bar+5,82,26,EDGE);
-        rect(d,x+1,bar+6,80,24,active?0xbeb8b4:FACE);
-        if(!active)rect(d,x+1,bar+6,80,1,HI);
-        if(active)rect(d,x+1,bar+28,80,2,title_colors[d->wallpaper]);
-        label(d,x+7,bar+15,titles[i],1,INK);
+        rect(d,x,bar+5,step-4,26,EDGE);
+        rect(d,x+1,bar+6,step-6,24,active?0xbeb8b4:FACE);
+        if(!active)rect(d,x+1,bar+6,step-6,1,HI);
+        if(active)rect(d,x+1,bar+28,step-6,2,title_colors[d->wallpaper]);
+        char title[14];unsigned n=0;while(titles[i][n]&&n<(unsigned)(step-12)/6){title[n]=titles[i][n];n++;}title[n]=0;label(d,x+7,bar+15,title,1,INK);
     }
     if(d->w>=760)label(d,d->w-222,bar+15,d->network_state==2?"NET: LEASED":d->network_state==1?"NET: DHCP":"NET: OFFLINE",1,INK);
     char time[6]="--:--";
@@ -583,8 +668,8 @@ const uint32_t *desktop_render(const struct desktop *d){
             label(d,54,y+10,titles[i],1,INK);
             number(d,211,y+10,(unsigned)i+1,1,MUTED);
         }
-        rect(d,13,top+191,220,1,EDGE);
-        button(d,13,top+196,220,27,"CONSOLE     F4");
+        rect(d,13,top+222,220,1,EDGE);
+        button(d,13,top+227,220,27,"CONSOLE     F4");
     }
     cursor_draw(d);
     return canvas;
@@ -597,11 +682,12 @@ enum desktop_event desktop_key(struct desktop *d,int key){
     if(key==DESKTOP_KEY_F6){d->menu=!d->menu;return DESKTOP_START;}
     if(d->menu){
         if(key==27){d->menu=0;return DESKTOP_START;}
-        if(key>='1'&&key<='5')return open_window(d,key-'1');
+        if(key>='1'&&key<='6')return open_window(d,key-'1');
         if(key!=DESKTOP_KEY_F4)return DESKTOP_NONE;
     }
     if(key==DESKTOP_KEY_F7)return open_window(d,3);
     if(key==DESKTOP_KEY_F8)return open_window(d,4);
+    if(key==DESKTOP_KEY_F12)return open_window(d,DESKTOP_BROWSER);
     if(key==27||key==DESKTOP_KEY_F4)return DESKTOP_QUIT;
     if(key==DESKTOP_KEY_F9&&d->active>=0)return minimize_window(d,d->active);
     if(key==DESKTOP_KEY_F10&&d->active>=0)return toggle_maximize(d,d->active);
@@ -613,6 +699,15 @@ enum desktop_event desktop_key(struct desktop *d,int key){
             if(d->windows[id].open)return open_window(d,id);
         }
         return open_window(d,0);
+    }
+    if(d->active==DESKTOP_BROWSER){
+        struct browser *b=&d->browser;
+        if(key=='\n')return DESKTOP_BROWSER_GO;
+        if(key==DESKTOP_KEY_UP||key==DESKTOP_KEY_DOWN){browser_scroll(d,key==DESKTOP_KEY_UP?-1:1);return DESKTOP_REDRAW;}
+        if(b->state==BROWSER_LOADING)return DESKTOP_NONE;
+        if(key=='\b'&&b->url_len){b->url[--b->url_len]=0;b->state=BROWSER_HOME;return DESKTOP_REDRAW;}
+        if(key>=33&&key<=126&&b->url_len<BROWSER_URL_MAX){b->url[b->url_len++]=(char)key;b->url[b->url_len]=0;b->state=BROWSER_HOME;return DESKTOP_REDRAW;}
+        return DESKTOP_NONE;
     }
     if(d->active==0){
         if(key=='d'||key=='D'){d->device_tab=1;return DESKTOP_DEVICES;}
@@ -696,13 +791,13 @@ enum desktop_event desktop_mouse(struct desktop *d,int dx,int dy,unsigned button
         if(hit(d->mx,d->my,8,bar+5,86,26)){d->menu=!d->menu;return DESKTOP_START;}
         if(d->menu){
             for(int i=0;i<DESKTOP_APPS;i++)if(hit(d->mx,d->my,13,bar-MENU_H+34+i*31,220,29))return open_window(d,i);
-            if(hit(d->mx,d->my,13,bar-MENU_H+196,220,27))return DESKTOP_QUIT;
+            if(hit(d->mx,d->my,13,bar-MENU_H+227,220,27))return DESKTOP_QUIT;
             d->menu=0;return DESKTOP_START;
         }
         if(d->my>=bar){
             if(hit(d->mx,d->my,d->w-28,bar+5,22,26))return show_desktop(d);
             if(hit(d->mx,d->my,d->w-104,bar+5,72,26)){d->device_tab=0;return open_window(d,0);}
-            for(int i=0;i<DESKTOP_APPS;i++)if(d->windows[i].open&&hit(d->mx,d->my,102+i*86,bar+5,82,26))return task_click(d,i);
+            for(int i=0;i<DESKTOP_APPS;i++)if(d->windows[i].open&&hit(d->mx,d->my,102+i*task_step(d),bar+5,task_step(d)-4,26))return task_click(d,i);
             return moved?DESKTOP_CURSOR:DESKTOP_NONE;
         }
         for(int i=DESKTOP_APPS-1;i>=0;i--){
@@ -713,6 +808,13 @@ enum desktop_event desktop_mouse(struct desktop *d,int dx,int dy,unsigned button
             if(hit(d->mx,d->my,v->x+v->w-94,v->y+6,25,24))return minimize_window(d,id);
             if(hit(d->mx,d->my,v->x+v->w-64,v->y+6,25,24))return toggle_maximize(d,id);
             if(d->my<v->y+36&&!v->maximized){d->drag=id;d->dx=d->mx-v->x;d->dy=d->my-v->y;return DESKTOP_REDRAW;}
+            if(id==DESKTOP_BROWSER){
+                if(hit(d->mx,d->my,v->x+v->w-122,v->y+44,48,26))return DESKTOP_BROWSER_GO;
+                if(hit(d->mx,d->my,v->x+v->w-66,v->y+44,50,26))return DESKTOP_BROWSER_STOP;
+                if(hit(d->mx,d->my,v->x+v->w-88,v->y+91,32,20)){browser_scroll(d,-1);return DESKTOP_REDRAW;}
+                if(hit(d->mx,d->my,v->x+v->w-50,v->y+91,34,20)){browser_scroll(d,1);return DESKTOP_REDRAW;}
+                return DESKTOP_REDRAW;
+            }
             if(id==0){
                 if(hit(d->mx,d->my,v->x+18,v->y+43,110,24)){d->device_tab=0;return DESKTOP_OVERVIEW;}
                 if(hit(d->mx,d->my,v->x+136,v->y+43,120,24)){d->device_tab=1;return DESKTOP_DEVICES;}
@@ -767,7 +869,7 @@ enum desktop_event desktop_mouse(struct desktop *d,int dx,int dy,unsigned button
             }
             return DESKTOP_REDRAW;
         }
-        for(int i=0;i<DESKTOP_APPS;i++)if(hit(d->mx,d->my,8,46+i*62,70,57))return open_window(d,i);
+        for(int i=0;i<DESKTOP_APPS;i++)if(hit(d->mx,d->my,8,46+i*launcher_step(d),70,launcher_step(d)-3))return open_window(d,i);
     }
     return moved?DESKTOP_CURSOR:DESKTOP_NONE;
 }

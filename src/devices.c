@@ -59,6 +59,12 @@ static const char keys[128]={
  [0x17]='i',[0x18]='o',[0x19]='p',[0x1a]='[',[0x1b]=']',[0x1c]='\n',[0x1e]='a',[0x1f]='s',[0x20]='d',[0x21]='f',
  [0x22]='g',[0x23]='h',[0x24]='j',[0x25]='k',[0x26]='l',[0x27]=';',[0x28]='\'',[0x29]='`',[0x2b]='\\',
  [0x2c]='z',[0x2d]='x',[0x2e]='c',[0x2f]='v',[0x30]='b',[0x31]='n',[0x32]='m',[0x33]=',',[0x34]='.',[0x35]='/',[0x39]=' '};
+/* Set-1 US punctuation pairs; Shift is required for URL colon and query
+ * characters. Existing letter/Caps Lock and control keys are unchanged. */
+static const char shifted[128]={
+ [0x02]='!',[0x03]='@',[0x04]='#',[0x05]='$',[0x06]='%',[0x07]='^',[0x08]='&',[0x09]='*',[0x0a]='(',[0x0b]=')',
+ [0x0c]='_',[0x0d]='+',[0x1a]='{',[0x1b]='}',[0x27]=':',[0x28]='"',[0x29]='~',[0x2b]='|',
+ [0x33]='<',[0x34]='>',[0x35]='?'};
 static void enqueue(char c){
     unsigned next=(head+1)%sizeof(queue);
     if(next!=tail){queue[head]=c;__asm__ volatile("":::"memory");head=next;}
@@ -77,12 +83,14 @@ static void scancode(uint8_t b){
     }
     if(b>=0x3b&&b<=0x44){enqueue((char)(DESKTOP_KEY_F1+b-0x3b));return;}
     if(b==0x57){enqueue((char)DESKTOP_KEY_F11);return;}
+    if(b==0x58){enqueue((char)DESKTOP_KEY_F12);return;}
     if(b==0x2a){shifts|=1;return;}if(b==0x36){shifts|=2;return;}
     if(b==0xaa){shifts&=(uint8_t)~1;return;}if(b==0xb6){shifts&=(uint8_t)~2;return;}
     if(b==0x3a){caps^=1;return;}
     if(b&0x80)return;
     char c=keys[b];
-    if(c>='a'&&c<='z'&&((shifts!=0)^caps))c-=32;
+    if(c>='a'&&c<='z'){if((shifts!=0)^caps)c-=32;}
+    else if(shifts&&shifted[b])c=shifted[b];
     if(c)enqueue(c);
 }
 static void mouse_packet(uint8_t b){

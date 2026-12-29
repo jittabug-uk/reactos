@@ -470,6 +470,11 @@ const uint8_t *network_http_body(size_t *len){
     if(len)*len=http.state==NETWORK_HTTP_OK?http.body_length:0;
     return http.state==NETWORK_HTTP_OK?http.response+http.body_offset:NULL;
 }
+const uint8_t *network_http_headers(size_t *len){
+    if(len)*len=http.state==NETWORK_HTTP_OK?http.body_offset:0;
+    return http.state==NETWORK_HTTP_OK?http.response:NULL;
+}
+void network_http_cancel(void){http_abort();}
 void network_link_stop(void){
     http_abort();network_app_close();network_probe_cancel();
     if(link_session.attached){

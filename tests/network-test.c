@@ -121,7 +121,7 @@ static void service_reply(struct peer *peer,const uint8_t *p,size_t length){
         if(!sent)return;
         peer->tcp_data++;if(peer->silent)return;
         if(get16(p+36)==80){
-            static const uint8_t reply[]="HTTP/1.0 200 OK\r\nContent-Length: 5\r\n\r\nNINJA";
+            static const uint8_t reply[]="HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\nNINJA";
             assert(sent>=19&&!memcmp(p+34+th,"GET /CaseSensitive ",19));
             peer->http_get++;tcp_payload_reply(peer,p,reply,sizeof(reply)-1,sent);
         }else if(get16(p+36)==7){
@@ -224,6 +224,13 @@ static void app_services(struct peer *p){
     size_t len;const uint8_t *body=network_http_body(&len);
     assert(body&&len==5&&!memcmp(body,"NINJA",5));
     assert(p->http_get&&p->tcp_data>=2&&p->udp_data);
+    size_t hn;const uint8_t *headers=network_http_headers(&hn);
+    static const char expected_header[]="HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\n";
+    assert(headers&&hn==sizeof(expected_header)-1&&!memcmp(headers,expected_header,hn));
+    assert(network_http_start("10.0.2.2","/Cancel"));
+    network_http_cancel();
+    assert(network_http_poll()==NETWORK_HTTP_ERROR&&!network_http_headers(&hn)&&hn==0);
+    assert(!network_http_body(&len)&&len==0&&network_link_poll(NULL)==NETWORK_LINK_LEASED);
     assert(network_app_open(NETWORK_APP_UDP,gateway,7,500));
     now+=500;assert(network_app_status()==NETWORK_APP_ERROR);network_app_close();
     puts("PASS: native TCP/UDP payloads, Mbed TLS BIO semantics, actual HTTP RAM download and timeout");

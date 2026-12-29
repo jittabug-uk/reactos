@@ -142,6 +142,23 @@ with tempfile.TemporaryDirectory(prefix="ninja-desktop-") as td:
                     command(["right"],["DESKTOP WINDOW MOVED"])
                     assert snap(io,"03-keyboard-move")[2]!=system[2]
                     command(["f5"],["DESKTOP WINDOW CLOSED"])
+                    # Native browser: real PS/2 punctuation and offline/HTTPS refusal.
+                    command(["f6","6"],["DESKTOP WEB BROWSER OPEN"])
+                    home=snap(io,"03a-browser-home")
+                    def browser_url(s):
+                        for c in s:
+                            if c==":":
+                                call(io,"send-key",{"keys":[{"type":"qcode","data":"shift"},{"type":"qcode","data":"semicolon"}],"hold-time":70})
+                                time.sleep(.16)
+                            else:key(io,{"." :"dot","/":"slash"}.get(c,c))
+                    browser_url("https://example.com/")
+                    command(["ret"],["DESKTOP BROWSER HTTPS REFUSED"])
+                    assert snap(io,"03b-browser-https-refused")[2]!=home[2]
+                    for _ in "https://example.com/":key(io,"backspace")
+                    browser_url("http://example.com/")
+                    command(["ret"],["DESKTOP BROWSER OFFLINE"])
+                    snap(io,"03c-browser-offline")
+                    command(["f5"],["DESKTOP WINDOW CLOSED"])
                     # GRUB requests 1024x768, but compute actual logical canvas
                     # for a firmware that supplies a different supported size.
                     if w>1024:h=h*1024//w;w=1024

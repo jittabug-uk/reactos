@@ -293,5 +293,27 @@ int main(void){
     for(unsigned i=0;i<4096;i++)assert(fb[size+i]==0xa5);
     assert(fb[0]==(p[0]>>16&255)&&fb[1]==(p[0]>>8&255)&&fb[2]==(p[0]&255));
     assert(munmap(fb,size+4096)==0);
+    /* Browser is a sixth native window: menu, address edit, explicit go,
+       scroll, stop, minimize/restore and narrow display controls. */
+    assert(desktop_init(&d,640,400,1000,2,"AuthenticAMD"));d.pointer_speed=1;
+    assert(desktop_key(&d,DESKTOP_KEY_F6)==DESKTOP_START);
+    assert(desktop_key(&d,'6')==DESKTOP_BROWSER_OPEN&&d.active==DESKTOP_BROWSER);
+    const char *url="http://192.168.0.1/Case";
+    for(unsigned i=0;url[i];i++)assert(desktop_key(&d,url[i])==DESKTOP_REDRAW);
+    assert(!strcmp(d.browser.url,url)&&desktop_key(&d,'\n')==DESKTOP_BROWSER_GO);
+    d.browser.state=BROWSER_LOADING;
+    assert(desktop_key(&d,'x')==DESKTOP_NONE);
+    struct desktop_window *web=&d.windows[DESKTOP_BROWSER];
+    assert(point(&d,web->x+web->w-45,web->y+56,1)==DESKTOP_BROWSER_STOP);point(&d,d.mx,d.my,0);
+    static const uint8_t doc[]="<h1>Page</h1><p>First line</p><p>Second line</p>";
+    assert(browser_extract(BROWSER_MEDIA_HTML,doc,sizeof(doc)-1,&d.browser.page));d.browser.state=BROWSER_READY;
+    assert(desktop_key(&d,DESKTOP_KEY_DOWN)==DESKTOP_REDRAW&&d.browser.scroll);
+    assert(desktop_key(&d,DESKTOP_KEY_UP)==DESKTOP_REDRAW&&!d.browser.scroll);
+    capture(&d,"build/desktop-browser.ppm");
+    assert(desktop_key(&d,DESKTOP_KEY_F9)==DESKTOP_MINIMIZED);
+    assert(desktop_key(&d,DESKTOP_KEY_F12)==DESKTOP_BROWSER_OPEN);
+    assert(d.browser.state==BROWSER_READY&&!strcmp(d.browser.url,url));
+    assert(desktop_key(&d,'\b')==DESKTOP_REDRAW&&d.browser.state==BROWSER_HOME);
+    assert(desktop_key(&d,DESKTOP_KEY_F5)==DESKTOP_CLOSED&&!web->open);
     puts("PASS: RTC decoding, package validation, Start menu, task switching, app install/launch/remove, native desktop, minimize/maximize/restore, retained notes and window state, show desktop, PCI inventory, scrollable file previews, guarded GUI package import and modal catalog save/load controls, dragging, pointer speed, real UI scaling and refusal, bounded saved-under cursor, pixel-exact redraw and framebuffer clipping");
 }

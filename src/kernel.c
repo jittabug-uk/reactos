@@ -1427,7 +1427,41 @@ static void desktop_app_store_event(enum desktop_event ev){
     default:break;
     }
 }
+/* Browser owns the sole HTTP request only while its state is LOADING.
+ * All calls run in the existing serialized desktop/network loop. */
+static void desktop_browser_stop(void){
+    if(workspace.browser.state==BROWSER_LOADING){
+        network_http_cancel();workspace.browser.state=BROWSER_STOPPED;
+    }
+}
+static void desktop_browser_event(enum desktop_event ev){
+    struct browser *b=&workspace.browser;
+    if(!workspace.windows[DESKTOP_BROWSER].open){desktop_browser_stop();return;}
+    if(ev==DESKTOP_BROWSER_STOP){desktop_browser_stop();return;}
+    if(ev!=DESKTOP_BROWSER_GO||b->state==BROWSER_LOADING)return;
+    b->page.length=b->page.truncated=b->scroll=0;b->page.text[0]=0;
+    struct browser_target target;
+    enum browser_url_status url=browser_url_parse(b->url,&target);
+    if(url!=BROWSER_URL_HTTP){b->state=url==BROWSER_URL_HTTPS?BROWSER_TLS_REQUIRED:BROWSER_INVALID;return;}
+    if(!bcm_session_active||bcm_state!=NETWORK_LINK_LEASED){b->state=BROWSER_OFFLINE;return;}
+    b->state=network_http_start(target.host,target.path)?BROWSER_LOADING:BROWSER_FAILED;
+}
+static int desktop_browser_poll(void){
+    struct browser *b=&workspace.browser;
+    if(b->state!=BROWSER_LOADING)return 0;
+    if(!bcm_session_active||bcm_state!=NETWORK_LINK_LEASED){
+        network_http_cancel();b->state=BROWSER_OFFLINE;return 1;
+    }
+    enum network_http_state state=network_http_poll();
+    if(state==NETWORK_HTTP_WAIT)return 0;
+    if(state!=NETWORK_HTTP_OK){b->state=BROWSER_FAILED;return 1;}
+    size_t hn,n;const uint8_t *headers=network_http_headers(&hn),*data=network_http_body(&n);
+    enum browser_media type=browser_content_type(headers,hn);
+    b->state=browser_extract(type,data,n,&b->page)?BROWSER_READY:BROWSER_UNSUPPORTED;
+    return 1;
+}
 static void desktop_log(enum desktop_event ev){
+    desktop_browser_event(ev);
     storage_event(ev);
     desktop_app_store_event(ev);
     switch(ev){
@@ -1444,6 +1478,13 @@ static void desktop_log(enum desktop_event ev){
         case DESKTOP_RESTORED:logstr("DESKTOP WINDOW RESTORED\n");break;
         case DESKTOP_CLOSED:logstr("DESKTOP WINDOW CLOSED\n");break;
         case DESKTOP_WALLPAPER:logstr("DESKTOP WALLPAPER CHANGED\n");break;
+        case DESKTOP_BROWSER_OPEN:logstr("DESKTOP WEB BROWSER OPEN\n");break;
+        case DESKTOP_BROWSER_GO:
+            logstr("DESKTOP WEB BROWSER NAVIGATION\n");
+            if(workspace.browser.state==BROWSER_TLS_REQUIRED)logstr("DESKTOP BROWSER HTTPS REFUSED\n");
+            else if(workspace.browser.state==BROWSER_OFFLINE)logstr("DESKTOP BROWSER OFFLINE\n");
+            else if(workspace.browser.state==BROWSER_INVALID)logstr("DESKTOP BROWSER INVALID URL\n");
+            break;
         case DESKTOP_STORAGE_OPEN:logstr("DESKTOP STORAGE OPEN\n");break;
         case DESKTOP_START:logstr("DESKTOP START MENU TOGGLED\n");break;
         case DESKTOP_APPS_OPEN:logstr("DESKTOP APP MANAGER OPEN\n");break;
@@ -1491,6 +1532,7 @@ static void desktop_session(void){
     while(!quit){
         network_pump();
         int redraw=desktop_set_network(&workspace,bcm_session_active?bcm_state:0,bcm_lease.address),pointer=0,key;
+        if(desktop_browser_poll())redraw=1;
         while((key=keyboard_read())>=0){
             enum desktop_event ev=desktop_key(&workspace,key);
             if(ev==DESKTOP_QUIT){quit=1;break;}
@@ -1522,6 +1564,7 @@ static void desktop_session(void){
         }
         if(!quit)__asm__ volatile("hlt");
     }
+    desktop_browser_stop();
     mouse_stop();
     pending_app.active=0;workspace.app_store_confirm=0;
     desktop_active=0;console_clear();

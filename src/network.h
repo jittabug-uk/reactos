@@ -60,6 +60,9 @@ int network_http_decode(const uint8_t *,size_t,int,size_t *,size_t *);
 int network_http_start(const char *,const char *);
 enum network_http_state network_http_poll(void);
 const uint8_t *network_http_body(size_t *);
+const uint8_t *network_http_headers(size_t *);
+/* Cancel only an in-flight HTTP request; never disconnect Ethernet. */
+void network_http_cancel(void);
 
 #endif
 

@@ -1724,3 +1724,51 @@ Physical channel/PHY initialization, calibration, regulatory policy,
 radio switch integration, a verified MMIO/DMA backend, association
 and WPA authentication remain outstanding. BCM57785 Ethernet code is
 unchanged. No repeated PCI enumeration or EEPROM diagnostics required.
+
+### Build 70 — Ninja Web and Helium port dependency audit
+
+The previously uploaded archive named `0.23.2 source code.zip` is
+Helium (imputnet-helium-3a97b38, Git archive commit
+3a97b388de678b2e0f4f818dbbeb4f477a46b93e; SHA-256
+5a7422a649e7d27fce7b18233bba90bb1c54f6330284f4311163e10fc6b36bb6).
+Its chromium_version.txt pins Chromium 159.0.8154.107. Inspection of
+CONTRIBUTING.md, downloads.ini, deps.ini, flags.gn and the licenses
+confirms that this is the cross-platform patch/resource/tooling repo,
+NOT the complete Chromium build tree or a platform distribution.
+The base Chromium tarball, platform build environment and additional
+assets/dependencies are separately retrieved. The top-level Helium
+license is GPLv3, with separate BSD-3-Clause ungoogled-chromium and
+other dependency notices. No Helium source, branding or non-free assets
+are copied into Ninja-OS; the new browser reader is independent code.
+
+Actual native browser: start a working Ethernet session with BCMNET
+in the shell, then DESKTOP. Open WEB BROWSER (F12, icon or Start item 6).
+Enter an explicit `http://host/path` on port 80 and press Enter or GO.
+Use Up/Down to scroll, Backspace to edit, STOP to cancel, F5 to close.
+The current browser is an ASCII text reader for small HTTP/1.0 or 1.1
+200 responses using the existing strict RAM HTTP transport. It accepts
+explicit text/plain or text/html content types, extracts inert text
+from basic markup, skips scripts/styles/embedded objects, and bounds
+the download at 16 KiB and text at 8 KiB. It has no scripting,
+external resources, CSS, forms, clickable links, cookies, persistent
+history, downloads to disk, credentials, automatic redirects or TLS.
+HTTP is plaintext; HTTPS and all other schemes are refused rather than
+downgraded. Cancellation, window close and desktop exit cancel only the
+browser's in-flight HTTP request; they do not disconnect Ethernet.
+Network callbacks remain in the existing serialized pump; no driver
+initialization, DMA safety, or Wi-Fi code was changed.
+
+Full Helium requires a separate platform port: supported C/C++ runtime
+and user-process ABI, threads/synchronization, timers, virtual memory
+and shared memory/IPC, sandbox/process permissions, filesystem/syscall
+and socket compatibility, graphics/compositing/fonts/input, certificate
+trust and verified wall clock, CSPRNG and TLS, plus platform packaging
+and the pinned Chromium/V8/Blink/Skia dependency tree. The prototype is
+NOT a Helium/Chromium build and cannot open modern HTTPS sites.
+
+Tests cover URL parsing and injection refusal, text media type policy,
+malformed and oversized pages, script suppression, scrolling, native
+desktop address entry and cancellation, and real HTTP headers/body
+over lwIP in the RAM peer. The BIOS/UEFI QEMU desktop test exercises
+physical-keyboard scan-code punctuation, offline navigation and HTTPS
+refusal. Physical Acer browser networking has not yet been verified.
