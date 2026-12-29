@@ -178,6 +178,16 @@ int desktop_init(struct desktop *d,unsigned fw,unsigned fh,unsigned mem,unsigned
     }
     return 1;
 }
+int desktop_set_network(struct desktop *d,unsigned state,const uint8_t ip[4]){
+    if(state>2)state=0;
+    int changed=d->network_state!=state;d->network_state=state;
+    for(unsigned i=0;i<4;i++){
+        uint8_t v=state==2&&ip?ip[i]:0;
+        if(d->network_ip[i]!=v)changed=1;
+        d->network_ip[i]=v;
+    }
+    return changed;
+}
 int desktop_set_clock(struct desktop *d,int valid,const struct rtc_time *t){
     int h=valid?t->hour:0,m=valid?t->minute:0;
     if(d->clock_valid==valid&&d->clock_hour==h&&d->clock_minute==m)return 0;
@@ -446,6 +456,14 @@ static void draw_window(const struct desktop *d,int id){
             label(d,x+20,y+217,"UI CANVAS",1,MUTED);number(d,x+155,y+217,(unsigned)d->w,1,INK);
             label(d,x+193,y+217,"X",1,MUTED);number(d,x+207,y+217,(unsigned)d->h,1,INK);
             number(d,x+252,y+217,d->ui_scale,1,INK);label(d,x+276,y+217,"%",1,INK);
+            label(d,x+20,y+238,"ETHERNET",1,MUTED);
+            label(d,x+155,y+238,d->network_state==2?"DHCP LEASED":d->network_state==1?"ACQUIRING":"OFFLINE",1,INK);
+            if(d->network_state==2){
+                for(unsigned i=0;i<4;i++){
+                    number(d,x+252+(int)i*24,y+238,d->network_ip[i],1,INK);
+                    if(i!=3)label(d,x+270+(int)i*24,y+238,".",1,INK);
+                }
+            }
             label(d,x+20,y+h-25,"FIRMWARE DISPLAY MODE / READ ONLY",1,MUTED);
         }
     }else if(id==1){
@@ -540,6 +558,7 @@ const uint32_t *desktop_render(const struct desktop *d){
         if(active)rect(d,x+1,bar+28,80,2,title_colors[d->wallpaper]);
         label(d,x+7,bar+15,titles[i],1,INK);
     }
+    if(d->w>=760)label(d,d->w-222,bar+15,d->network_state==2?"NET: LEASED":d->network_state==1?"NET: DHCP":"NET: OFFLINE",1,INK);
     char time[6]="--:--";
     if(d->clock_valid){
         time[0]=(char)('0'+d->clock_hour/10);time[1]=(char)('0'+d->clock_hour%10);

@@ -70,8 +70,9 @@ int vm_extend_identity(uint64_t base,uint64_t len){
  * register pages UC without a conflicting cacheable virtual alias.
  * The original big mappings are restored on unmap. Single CPU only.
  */
-static struct { uint64_t *entry, old, frame, base; } mmio_split[2];
-static unsigned mmio_count;
+struct mmio_split { uint64_t *entry, old, frame, base; };
+struct mmio_slot { struct mmio_split split[2]; unsigned count; uint64_t base; };
+static struct mmio_slot temporary_mmio,bcm_run_mmio;
 static int pat_uc_confirmed(void){
     uint32_t a,b,c,d;
     __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(1),"c"(0));
@@ -83,16 +84,26 @@ static void flush_mapping(void){
     uint64_t cr3;__asm__ volatile("mov %%cr3,%0":"=r"(cr3));
     __asm__ volatile("mov %0,%%cr3"::"r"(cr3):"memory");
 }
-void vm_mmio_unmap(void){
-    for(unsigned n=0;n<mmio_count;n++)*mmio_split[n].entry=mmio_split[n].old;
+static void unmap_slot(struct mmio_slot *slot){
+    for(unsigned n=0;n<slot->count;n++)*slot->split[n].entry=slot->split[n].old;
     flush_mapping();
-    for(unsigned n=0;n<mmio_count;n++)pmm_free(mmio_split[n].frame);
-    mmio_count=0;
+    for(unsigned n=0;n<slot->count;n++)pmm_free(slot->split[n].frame);
+    slot->count=0;slot->base=0;
+}
+void vm_mmio_unmap(void){unmap_slot(&temporary_mmio);}
+void vm_mmio_bcm_run_unmap(void){unmap_slot(&bcm_run_mmio);}
+int vm_mmio_bcm_run_valid(uint64_t base){
+    const struct mmio_slot *s=&bcm_run_mmio;
+    if(!s->count||s->base!=base)return 0;
+    for(unsigned n=0;n<s->count;n++)
+        if((*s->split[n].entry&~UINT64_C(0x20))!=(s->split[n].frame|3u))return 0;
+    return 1;
 }
 static volatile uint8_t *map_mmio(uint64_t base,uint32_t length,int writable,int ar9287,int bcm){
+    struct mmio_slot *slot=bcm==2?&bcm_run_mmio:&temporary_mmio;
     if(!length||length>(writable?8192u:0xa000u)||
        ((ar9287||bcm)&&((base&0xffffu)||length!=0xa000u||writable))||base<UINT64_C(0x80000000)||base>=PMM_LOW_LIMIT||
-       length>PMM_LOW_LIMIT-base||mmio_count||!pat_uc_confirmed())return NULL;
+       length>PMM_LOW_LIMIT-base||slot->count||!pat_uc_confirmed())return NULL;
     uint64_t start=base&~UINT64_C(4095),end=(base+length+4095)&~UINT64_C(4095);
     for(uint64_t a=start;a<end;a+=4096)if(pmm_was_usable(a))return NULL;
     uint64_t first=start&~UINT64_C(0x1fffff);
@@ -100,24 +111,24 @@ static volatile uint8_t *map_mmio(uint64_t base,uint32_t length,int writable,int
         uint64_t *dir=(uint64_t *)(uintptr_t)(pdpt[block>>30]&~UINT64_C(4095));
         uint64_t *entry=&dir[(block>>21)&511];
         uint64_t old=*entry;
-        if((old&~UINT64_C(0x60))!=(block|UINT64_C(0x83))){vm_mmio_unmap();return NULL;}
+        if((old&~UINT64_C(0x60))!=(block|UINT64_C(0x83))){unmap_slot(slot);return NULL;}
         uint64_t frame=pmm_alloc_range(0,PMM_LOW_LIMIT);
-        if(!frame){vm_mmio_unmap();return NULL;}
+        if(!frame){unmap_slot(slot);return NULL;}
         uint64_t *t=(uint64_t *)(uintptr_t)frame;
         for(unsigned n=0;n<512;n++){
             uint64_t a=block+(uint64_t)n*4096;
             int page_write=writable||(ar9287&&(a==base+0x4000||a==base+0x7000))||(bcm==1&&a==base)||(bcm==2&&a>=base&&a<base+0x8000u);
             t[n]=a|((a>=start&&a<end)?(UINT64_C(0x19)|(page_write?2u:0u)):UINT64_C(3));
         }
-        mmio_split[mmio_count].entry=entry;
-        mmio_split[mmio_count].old=old;
-        mmio_split[mmio_count].frame=frame;
-        mmio_split[mmio_count].base=block;
-        mmio_count++;
+        slot->split[slot->count].entry=entry;
+        slot->split[slot->count].old=old;
+        slot->split[slot->count].frame=frame;
+        slot->split[slot->count].base=block;
+        slot->count++;
         __asm__ volatile("":::"memory");
         *entry=frame|3;
     }
-    flush_mapping();
+    slot->base=base;flush_mapping();
     return (volatile uint8_t *)(uintptr_t)base;
 }
 
@@ -133,3 +144,17 @@ volatile uint8_t *vm_mmio_map_bcm(uint64_t base){return map_mmio(base,0xa000,0,0
 /* Dedicated reset/engine backend; still UC, no writable SRAM aperture.
  * The only caller is the exact isolated BCM57785 session with register allowlist. */
 volatile uint8_t *vm_mmio_map_bcm_run(uint64_t base){return map_mmio(base,0xa000,0,0,2);}
+
+
+/* No PCI register access: exercise page-table ownership in QEMU only. */
+int vm_mmio_slots_test(void){
+    uint32_t before=pmm_free_count();
+    uint64_t first=UINT64_C(0xf0000000),second=UINT64_C(0xf0200000);
+    if(!vm_mmio_map_bcm_run(first))return 0;
+    int ok=vm_mmio_bcm_run_valid(first)&&!vm_mmio_map(first,4096);
+    if(!vm_mmio_map(second,4096))ok=0;
+    vm_mmio_unmap();
+    ok=ok&&vm_mmio_bcm_run_valid(first);
+    vm_mmio_bcm_run_unmap();
+    return ok&&!vm_mmio_bcm_run_valid(first)&&pmm_free_count()==before;
+}

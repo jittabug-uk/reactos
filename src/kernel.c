@@ -88,12 +88,14 @@ static void panic_header(void){
     __asm__ volatile("cli":::"memory");
     if(in_panic)halt_forever();
     in_panic=1;
+    int dma_isolated=bcm_pci_net_emergency_isolate();
     if(desktop_active){desktop_active=0;console_clear();}
     finish_splash();
     /* Reserve room for the exception details even after a large boot log. */
     report_begin_crash();
     logstr("\n===== NINJA-OS CRASH REPORT =====\n");
     logstr(BUILD_ID "\n");
+    if(!dma_isolated)logstr("ETHERNET EMERGENCY DMA ISOLATION FAILED\n");
     logstr("TRUNCATED BOOT BYTES: ");logdec(ninja_report.dropped);emit('\n');
 }
 static __attribute__((noreturn)) void panic_footer(void) {
@@ -130,7 +132,12 @@ uint32_t ninja_net_rand(void){
     return state;
 }
 void ninja_net_assert(const char *message){panic(message);}
+static int bcm_session_active;
+static unsigned bcm_speed;
+static struct network_lease bcm_lease;
+static enum network_link_state bcm_state;
 static void shell_nettest(void){
+    if(bcm_session_active){logstr("DISCONNECT ETHERNET FIRST (NETDOWN)\n");return;}
     const unsigned result=network_selftest();
     logstr("LWIP 2.2.0 (REACTOS 0.4.16 SOURCE) - ISOLATED ETHERNET TEST\n");
     logstr(result&NET_TEST_ARP?"[OK] ARP\n":"[FAIL] ARP\n");
@@ -146,6 +153,7 @@ static void ipv4_print(const uint8_t *p){
     for(unsigned i=0;i<4;i++){if(i)emit('.');logdec(p[i]);}
 }
 static void shell_netdhcp(void){
+    if(bcm_session_active){logstr("DISCONNECT ETHERNET FIRST (NETDOWN)\n");return;}
     if(!qemu_debugcon){logstr("NETDHCP REFUSED: QEMU TCG ONLY\n");return;}
     struct network_link link;
     if(!rtl8139_pci_open(&link)){
@@ -222,9 +230,77 @@ static void shell_bcmdma(void){
     }
     logstr("NO DMA ADDRESSES PUBLISHED; NO PACKETS SENT.\n");
 }
+static void bcm_stats(const struct bcm_net_result *r){
+    field("TX QUEUE PRODUCER: ",r->tx);field("TX HARDWARE CONSUMER: ",r->tx_done);
+    field("RX COMPLETION CONSUMER: ",r->rx);
+    field("RX BUFFER PRODUCER: ",r->rx_posted);field("RX HARDWARE CONSUMER: ",r->rx_hw);
+    field("RX RETURN PRODUCER: ",r->ret_hw);
+    field("RX DELIVERED: ",r->rx_good);field("RX DROPPED: ",r->rx_drop);
+    static const char *const names[BCM_MAC_COUNTER_COUNT]={
+        "MAC TX UNICAST: ","MAC TX BROADCAST: ","MAC RX UNICAST: ",
+        "MAC RX BROADCAST: ","MAC RX FCS ERRORS: ","RX NO BUFFER: ","RX DISCARDS: "};
+    for(unsigned i=0;i<BCM_MAC_COUNTER_COUNT;i++){
+        if(r->mac.valid&(1u<<i))field(names[i],r->mac.value[i]);
+        else {logstr(names[i]);logstr("UNAVAILABLE\n");}
+    }
+    if(r->ring_fault){logstr("RING OR LIVE GUARD FAULT\n");field("REGISTER: ",r->reg);field("OBSERVED: ",r->observed);}
+    field("TX PACKETS: ",r->tx_packets);field("TX COMPLETED: ",r->tx_completed);
+}
+static void bcm_session_close(void){
+    if(!bcm_session_active){logstr("NO ACTIVE ETHERNET SESSION\n");return;}
+    struct bcm_net_result r={0};
+    network_link_stop();int closed=bcm_pci_net_close(&r);
+    bcm_session_active=0;bcm_state=NETWORK_LINK_IDLE;bcm_lease=(struct network_lease){0};bcm_speed=0;
+    bcm_stats(&r);
+    logstr(closed?"[OK] BCM57785 DETACHED; DMA DISABLED\n":
+           r.isolated?"DMA ENGINES NOT FULLY STOPPED; BUS MASTERING OFF; ARENA PINNED\n":
+           "DMA ISOLATION COULD NOT BE VERIFIED; REBOOT REQUIRED\n");
+}
+static void network_pump(void){
+    if(!bcm_session_active)return;
+    if(!bcm_pci_net_service()){
+        logstr("ETHERNET LIVE SAFETY CHECK FAILED; DISCONNECTING\n");bcm_session_close();return;
+    }
+    bcm_state=network_link_poll(&bcm_lease);
+    if(bcm_state!=NETWORK_LINK_WAITING&&bcm_state!=NETWORK_LINK_LEASED){
+        logstr("ETHERNET SESSION FAILED; DISCONNECTING\n");bcm_session_close();
+    }
+}
+static void shell_ipconfig(void){
+    if(!bcm_session_active){logstr("ETHERNET OFFLINE; USE BCMNET\n");return;}
+    logstr(bcm_state==NETWORK_LINK_LEASED?"ETHERNET DHCP LEASED\n":"ETHERNET ACQUIRING DHCP\n");
+    logstr("PHY: ");logdec(bcm_speed);logstr(" Mbps\n");
+    logstr("IPV4: ");ipv4_print(bcm_lease.address);emit('\n');
+    logstr("SUBNET: ");ipv4_print(bcm_lease.mask);emit('\n');
+    logstr("GATEWAY: ");ipv4_print(bcm_lease.gateway);emit('\n');
+    logstr("DNS: ");ipv4_print(bcm_lease.dns);emit('\n');
+}
+static void shell_netstat(void){
+    shell_ipconfig();
+    if(bcm_session_active){
+        struct bcm_net_result r={0};
+        if(bcm_pci_net_snapshot(&r))bcm_stats(&r);
+        else {logstr("ETHERNET SNAPSHOT REFUSED; DISCONNECTING\n");bcm_session_close();}
+    }
+}
+static void shell_probe(enum network_probe_kind kind,const char *host,unsigned port){
+    if(!bcm_session_active||bcm_state!=NETWORK_LINK_LEASED){logstr("ETHERNET OFFLINE; USE BCMNET\n");return;}
+    if(!network_probe_start(kind,host,(uint16_t)port,8000)){logstr("NETWORK REQUEST REFUSED (INVALID TARGET OR BUSY)\n");return;}
+    struct network_probe_result r;
+    enum network_probe_state state;
+    while((state=network_probe_get(&r))==NETWORK_PROBE_WAIT&&bcm_session_active){
+        network_pump();if(bcm_session_active)__asm__ volatile("hlt");
+    }
+    if(state==NETWORK_PROBE_OK){
+        logstr(kind==NETWORK_PROBE_PING?"PING REPLY: ":kind==NETWORK_PROBE_DNS?"DNS RESOLVED: ":"TCP CONNECTED: ");
+        ipv4_print(r.address);logstr(" TIME ");logdec(r.elapsed_ms);logstr(" MS\n");
+    }else logstr("NETWORK REQUEST FAILED OR TIMED OUT\n");
+    network_probe_cancel();
+}
 static void shell_bcmnet(void){
+    if(bcm_session_active){logstr("ETHERNET ALREADY ACTIVE; NETDOWN TO DISCONNECT\n");return;}
     struct network_link link;struct bcm_net_result r;
-    logstr("BCMNET BUILD 66: GUARDED RESET AND POLLING ETHERNET\n");
+    logstr("BCMNET BUILD 67: GUARDED RESET AND POLLING ETHERNET\n");
     if(!bcm_pci_net_open(&link,&r)){
         static const char *const reasons[]={"LINK INITIALIZATION REFUSED","PCI OR OWNERSHIP ISOLATION",
             "CONTROLLER RESET OR FIRMWARE HANDOVER","LINK NOT RESOLVED AFTER RESET",
@@ -237,40 +313,20 @@ static void shell_bcmnet(void){
         logstr("NO ETHERNET SESSION STARTED\n");return;
     }
     logstr("[OK] BCM57785 DMA ONLINE; PHY ");logdec(r.mbps);logstr(" Mbps\n");
-    int leased=0;
+    bcm_session_active=1;bcm_speed=r.mbps;bcm_state=NETWORK_LINK_WAITING;
     if(network_link_start(&link,20000)){
         uint64_t begin=timer_ticks();
-        for(unsigned i=0;i<3000&&timer_ticks()-begin<2100;i++){
-            struct network_lease l;
-            enum network_link_state state=network_link_poll(&l);
-            if(state==NETWORK_LINK_LEASED){
-                logstr("[OK] BCM57785 DHCP LEASE: ");ipv4_print(l.address);emit('\n');
-                logstr("SUBNET: ");ipv4_print(l.mask);emit('\n');
-                logstr("GATEWAY: ");ipv4_print(l.gateway);emit('\n');
-                leased=1;break;
+        while(bcm_session_active&&timer_ticks()-begin<2100){
+            network_pump();
+            if(bcm_state==NETWORK_LINK_LEASED){
+                logstr("[OK] BCM57785 DHCP LEASE: ");ipv4_print(bcm_lease.address);emit('\n');
+                shell_ipconfig();logstr("ETHERNET SESSION ACTIVE; NETDOWN TO DISCONNECT\n");return;
             }
-            if(state!=NETWORK_LINK_WAITING)break;
+            if(!bcm_session_active)break;
             __asm__ volatile("hlt");
         }
     }
-    if(!leased)logstr("BCM57785 DHCP NO LEASE\n");
-    network_link_stop();int closed=bcm_pci_net_close(&r);
-    field("TX QUEUE PRODUCER: ",r.tx);field("TX HARDWARE CONSUMER: ",r.tx_done);
-    field("RX COMPLETION CONSUMER: ",r.rx);
-    field("RX BUFFER PRODUCER: ",r.rx_posted);field("RX HARDWARE CONSUMER: ",r.rx_hw);
-    field("RX RETURN PRODUCER: ",r.ret_hw);
-    field("RX DELIVERED: ",r.rx_good);field("RX DROPPED: ",r.rx_drop);
-    static const char *const names[BCM_MAC_COUNTER_COUNT]={
-        "MAC TX UNICAST: ","MAC TX BROADCAST: ","MAC RX UNICAST: ",
-        "MAC RX BROADCAST: ","MAC RX FCS ERRORS: ","RX NO BUFFER: ","RX DISCARDS: "};
-    for(unsigned i=0;i<BCM_MAC_COUNTER_COUNT;i++){
-        if(r.mac.valid&(1u<<i))field(names[i],r.mac.value[i]);
-        else {logstr(names[i]);logstr("UNAVAILABLE\n");}
-    }
-    if(r.ring_fault){logstr("RING OR LIVE GUARD FAULT\n");field("REGISTER: ",r.reg);field("OBSERVED: ",r.observed);}
-    logstr(closed?"[OK] BCM57785 DETACHED; DMA DISABLED\n":
-           r.isolated?"DMA ENGINES NOT FULLY STOPPED; BUS MASTERING OFF; ARENA PINNED\n":
-           "DMA ISOLATION COULD NOT BE VERIFIED; REBOOT REQUIRED\n");
+    logstr("BCM57785 DHCP NO LEASE\n");if(bcm_session_active)bcm_session_close();
 }
 static void shell_bcmlink(void){
     struct bcm_link_result r;
@@ -1367,6 +1423,7 @@ static void desktop_session(void){
     struct rtc_time now={0};
     int valid=rtc_read(&now);
     desktop_set_clock(&workspace,valid,&now);
+    desktop_set_network(&workspace,bcm_session_active?bcm_state:0,bcm_lease.address);
     uint64_t last_clock=timer_ticks();
     desktop_active=1;
     logstr(valid?"[OK] DESKTOP RTC CLOCK READY\n":"DESKTOP RTC CLOCK UNAVAILABLE\n");
@@ -1375,7 +1432,8 @@ static void desktop_session(void){
     logstr("NINJA-OS GRAPHICAL DESKTOP READY\n");
     int quit=0,moved=0;
     while(!quit){
-        int redraw=0,pointer=0,key;
+        network_pump();
+        int redraw=desktop_set_network(&workspace,bcm_session_active?bcm_state:0,bcm_lease.address),pointer=0,key;
         while((key=keyboard_read())>=0){
             enum desktop_event ev=desktop_key(&workspace,key);
             if(ev==DESKTOP_QUIT){quit=1;break;}
@@ -1439,8 +1497,18 @@ static void command_execute(char *line){
         if((arg&&!number(arg,&disk))||next_word(&args)){logstr("USAGE: VOLUMES [DISK]\n");return;}
         shell_volumes(disk);return;
     }
+    if(equal(cmd,"ping")||equal(cmd,"dns")||equal(cmd,"tcpconnect")){
+        int tcp=equal(cmd,"tcpconnect");char *host=next_word(&args),*port=tcp?next_word(&args):NULL;unsigned value=0;
+        if(!host||(tcp&&(!port||!number(port,&value)||!value||value>65535))||next_word(&args)){
+            logstr(tcp?"USAGE: TCPCONNECT HOST PORT\n":"USAGE: PING OR DNS HOST\n");return;
+        }
+        shell_probe(tcp?NETWORK_PROBE_TCP:equal(cmd,"dns")?NETWORK_PROBE_DNS:NETWORK_PROBE_PING,host,value);return;
+    }
+    if(bcm_session_active&&(equal(cmd,"bcminfo")||equal(cmd,"bcmlink")||equal(cmd,"bcmdma"))){
+        logstr("DISCONNECT ETHERNET FIRST (NETDOWN)\n");return;
+    }
     if(next_word(&args)){logstr("UNEXPECTED COMMAND ARGUMENT\n");return;}
-    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO BCMLINK BCMDMA BCMNET WIFIINFO WIFIROM CANCEL ABOUT CLEAR HALT\n");
+    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO BCMLINK BCMDMA BCMNET IPCONFIG PING NETSTAT DNS TCPCONNECT NETDOWN WIFIINFO WIFIROM CANCEL ABOUT CLEAR HALT\n");
     else if(equal(cmd,"mem"))shell_memory();
     else if(equal(cmd,"ticks")){logstr("PIT TICKS: ");logdec(timer_ticks());emit('\n');}
     else if(equal(cmd,"cpu"))log_cpu();
@@ -1450,6 +1518,9 @@ static void command_execute(char *line){
     else if(equal(cmd,"bcmlink"))shell_bcmlink();
     else if(equal(cmd,"bcmdma"))shell_bcmdma();
     else if(equal(cmd,"bcmnet"))shell_bcmnet();
+    else if(equal(cmd,"ipconfig"))shell_ipconfig();
+    else if(equal(cmd,"netstat"))shell_netstat();
+    else if(equal(cmd,"netdown"))bcm_session_close();
     else if(equal(cmd,"wifiinfo"))shell_wifiinfo();
     else if(equal(cmd,"wifirom"))shell_wifirom();
     else if(equal(cmd,"nettest"))shell_nettest();
@@ -1472,13 +1543,14 @@ static void command_execute(char *line){
         else{logstr("USB READ REFUSED: ");logstr(usb_status());emit('\n');}
     }
     else if(equal(cmd,"clear"))console_clear();
-    else if(equal(cmd,"halt")){logstr("HALTING SAFELY.\n");halt_forever();}
+    else if(equal(cmd,"halt")){if(bcm_session_active)bcm_session_close();logstr("HALTING SAFELY.\n");halt_forever();}
     else logstr("UNKNOWN COMMAND. TYPE HELP.\n");
 }
 static __attribute__((noreturn)) void shell_loop(void){
     char line[NTFS_CREATE_MAX+64];unsigned n=0;int overflow=0;
     logstr("NINJA-OS SHELL READY\nTYPE HELP FOR COMMANDS.\nNINJA> ");
     for(;;){
+        network_pump();
         int c=keyboard_read();
         if(c<0){__asm__ volatile("hlt");continue;}
         if(c=='\n'){echo('\n');line[n]=0;if(overflow){pending_app.active=0;pending_install.active=0;pending.active=0;pending_create.active=0;logstr("COMMAND TOO LONG - NO WRITES\n");}else command_execute(line);n=0;overflow=0;logstr("NINJA> ");}
@@ -1545,6 +1617,10 @@ static void initialize_memory(const uint8_t *mbi,uint32_t total,const uint8_t *m
     logstr("[OK] PHYSICAL PAGE ALLOCATOR SELF TEST\n");
     if(!vm_test()||pmm_free_count()!=before)panic("VIRTUAL PAGE ALIAS SELF TEST FAILED");
     logstr("[OK] VIRTUAL PAGE MAPPING SELF TEST\n");
+    if(qemu_debugcon){
+        if(!vm_mmio_slots_test())panic("MMIO SLOT ISOLATION SELF TEST FAILED");
+        logstr("[OK] MMIO SLOT ISOLATION SELF TEST\n");
+    }
     uint64_t high=pmm_alloc_range(PMM_LOW_LIMIT,PMM_LIMIT);
     if(high){
         volatile uint64_t *h=(volatile uint64_t *)(uintptr_t)high;

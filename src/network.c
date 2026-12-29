@@ -5,6 +5,9 @@
 #include "lwip/etharp.h"
 #include "lwip/inet_chksum.h"
 #include "lwip/udp.h"
+#include "lwip/raw.h"
+#include "lwip/tcp.h"
+#include "lwip/ip4.h"
 #include "lwip/dhcp.h"
 #include "lwip/dns.h"
 #include "lwip/timeouts.h"
@@ -74,6 +77,7 @@ static struct {
     uint32_t started, timeout;
     int attached, failed;
     ip_addr_t previous_dns[DNS_MAX_SERVERS];
+    struct netif *previous_default;
     uint8_t tx[LINK_FRAME_MAX], rx[LINK_FRAME_MAX];
 } link_session;
 
@@ -94,8 +98,129 @@ static err_t link_init(struct netif *n){
     n->flags=NETIF_FLAG_BROADCAST|NETIF_FLAG_ETHARP|NETIF_FLAG_ETHERNET;
     return ERR_OK;
 }
+/* One native operation at a time. DNS callback has stable storage and
+ * cannot be cancelled by lwIP; do not reuse its request slot until the
+ * resolver completes, even after a session disconnect. */
+static struct {
+    enum network_probe_kind kind;
+    enum network_probe_state state;
+    uint32_t start,timeout,nonce,elapsed;
+    uint16_t sequence,port;
+    ip_addr_t address;
+    struct raw_pcb *raw;
+    struct tcp_pcb *tcp;
+    int resolving;
+} probe;
+static int dns_outstanding;
+static uint16_t ping_sequence;
+static void probe_finish(enum network_probe_state state){
+    probe.state=state;probe.elapsed=sys_now()-probe.start;
+}
+void network_probe_cancel(void){
+    if(probe.raw){raw_remove(probe.raw);probe.raw=NULL;}
+    if(probe.tcp){struct tcp_pcb *p=probe.tcp;probe.tcp=NULL;tcp_err(p,NULL);tcp_abort(p);}
+    probe.state=NETWORK_PROBE_IDLE;probe.resolving=0;
+}
+static int address_ok(const ip_addr_t *a){
+    if(!a||!IP_IS_V4(a)||ip_addr_isany(a)||ip_addr_ismulticast(a))return 0;
+    const ip4_addr_t *v=ip_2_ip4(a);
+    return !ip4_addr_isbroadcast(v,&link_session.iface);
+}
+static u8_t ping_recv(void *arg,struct raw_pcb *pcb,struct pbuf *p,const ip_addr_t *from){
+    (void)arg;(void)pcb;
+    uint8_t header[60],icmp[12];
+    if(probe.state!=NETWORK_PROBE_WAIT||probe.kind!=NETWORK_PROBE_PING||
+       !ip_addr_cmp(from,&probe.address)||p->tot_len<32||
+       pbuf_copy_partial(p,header,20,0)!=20)return 0;
+    unsigned ihl=(header[0]&15u)*4u;
+    if((header[0]>>4)!=4||ihl<20||ihl>60||p->tot_len!=ihl+sizeof(icmp)||
+       pbuf_copy_partial(p,icmp,sizeof(icmp),(u16_t)ihl)!=sizeof(icmp)||
+       icmp[0]!=0||icmp[1]!=0||be16(icmp+4)!=0x4e4au||
+       be16(icmp+6)!=probe.sequence||memcmp(icmp+8,&probe.nonce,4)||
+       inet_chksum(icmp,sizeof(icmp))!=0)return 0;
+    probe_finish(NETWORK_PROBE_OK);pbuf_free(p);return 1;
+}
+static void tcp_probe_error(void *arg,err_t err){
+    (void)arg;(void)err;probe.tcp=NULL;
+    if(probe.state==NETWORK_PROBE_WAIT)probe_finish(NETWORK_PROBE_ERROR);
+}
+static err_t tcp_probe_connected(void *arg,struct tcp_pcb *p,err_t err){
+    (void)arg;
+    probe.tcp=NULL;probe_finish(err==ERR_OK?NETWORK_PROBE_OK:NETWORK_PROBE_ERROR);
+    tcp_err(p,NULL);
+    /* Reachability probe only: release the PCB immediately, no lingering FIN. */
+    tcp_abort(p);return ERR_ABRT;
+}
+static void probe_launch(void){
+    if(!address_ok(&probe.address)){probe_finish(NETWORK_PROBE_ERROR);return;}
+    if(probe.kind==NETWORK_PROBE_DNS){probe_finish(NETWORK_PROBE_OK);return;}
+    if(probe.kind==NETWORK_PROBE_TCP){
+        probe.tcp=tcp_new_ip_type(IPADDR_TYPE_V4);
+        if(!probe.tcp){probe_finish(NETWORK_PROBE_ERROR);return;}
+        tcp_bind_netif(probe.tcp,&link_session.iface);tcp_err(probe.tcp,tcp_probe_error);
+        if(tcp_connect(probe.tcp,&probe.address,probe.port,tcp_probe_connected)!=ERR_OK){
+            struct tcp_pcb *p=probe.tcp;probe.tcp=NULL;tcp_err(p,NULL);tcp_abort(p);
+            probe_finish(NETWORK_PROBE_ERROR);
+        }
+        return;
+    }
+    probe.raw=raw_new_ip_type(IPADDR_TYPE_V4,IP_PROTO_ICMP);
+    if(!probe.raw){probe_finish(NETWORK_PROBE_ERROR);return;}
+    raw_bind_netif(probe.raw,&link_session.iface);raw_recv(probe.raw,ping_recv,NULL);
+    struct pbuf *p=pbuf_alloc(PBUF_IP,12,PBUF_RAM);
+    uint8_t bytes[12]={8,0,0,0,0x4e,0x4a};
+    probe.sequence=++ping_sequence;probe.nonce=sys_now()^((uint32_t)probe.sequence<<16);
+    put16(bytes+6,probe.sequence);memcpy(bytes+8,&probe.nonce,4);
+    checksum(bytes+2,bytes,sizeof(bytes));
+    if(!p||pbuf_take(p,bytes,sizeof(bytes))!=ERR_OK||
+       raw_sendto(probe.raw,p,&probe.address)!=ERR_OK)probe_finish(NETWORK_PROBE_ERROR);
+    if(p)pbuf_free(p);
+}
+static void dns_probe_callback(const char *name,const ip_addr_t *ip,void *arg){
+    (void)name;(void)arg;dns_outstanding=0;
+    if(probe.state!=NETWORK_PROBE_WAIT||!probe.resolving)return;
+    probe.resolving=0;
+    if(!ip||link_session.state!=NETWORK_LINK_LEASED){probe_finish(NETWORK_PROBE_ERROR);return;}
+    probe.address=*ip;probe_launch();
+}
+int network_probe_start(enum network_probe_kind kind,const char *host,uint16_t port,uint32_t timeout){
+    if(link_session.state!=NETWORK_LINK_LEASED||probe.state==NETWORK_PROBE_WAIT||
+       !host||!host[0]||!timeout||timeout>30000||kind<NETWORK_PROBE_DNS||kind>NETWORK_PROBE_TCP||
+       (kind==NETWORK_PROBE_TCP&&!port))return 0;
+    unsigned n=0;
+    for(;host[n];n++){
+        char c=host[n];
+        if(n>=253||!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='-'))return 0;
+    }
+    ip_addr_t ip;int literal=ipaddr_aton(host,&ip);
+    if(!literal&&dns_outstanding)return 0;
+    network_probe_cancel();
+    memset(&probe,0,sizeof(probe));probe.kind=kind;probe.port=port;
+    probe.state=NETWORK_PROBE_WAIT;probe.start=sys_now();probe.timeout=timeout;
+    if(literal){probe.address=ip;probe_launch();return 1;}
+    probe.resolving=1;dns_outstanding=1;
+    err_t e=dns_gethostbyname(host,&probe.address,dns_probe_callback,NULL);
+    if(e!=ERR_INPROGRESS){
+        dns_outstanding=0;probe.resolving=0;
+        if(e==ERR_OK)probe_launch();else probe_finish(NETWORK_PROBE_ERROR);
+    }
+    return 1;
+}
+enum network_probe_state network_probe_get(struct network_probe_result *out){
+    if(probe.state==NETWORK_PROBE_WAIT&&(uint32_t)(sys_now()-probe.start)>=probe.timeout){
+        network_probe_cancel();probe_finish(NETWORK_PROBE_ERROR);
+    }
+    if(probe.state!=NETWORK_PROBE_WAIT&&probe.raw){raw_remove(probe.raw);probe.raw=NULL;}
+    if(out){
+        memset(out,0,sizeof(*out));out->state=probe.state;out->elapsed_ms=probe.elapsed;
+        if(probe.state==NETWORK_PROBE_OK)memcpy(out->address,&ip_2_ip4(&probe.address)->addr,4);
+    }
+    return probe.state;
+}
 void network_link_stop(void){
+    network_probe_cancel();
     if(link_session.attached){
+        if(netif_default==&link_session.iface)netif_set_default(link_session.previous_default);
         dhcp_stop(&link_session.iface);dhcp_cleanup(&link_session.iface);
         netif_set_down(&link_session.iface);netif_set_link_down(&link_session.iface);
         netif_remove(&link_session.iface);
@@ -125,6 +250,7 @@ int network_link_start(const struct network_link *link,uint32_t timeout_ms){
     }
     link_session.attached=1;link_session.state=NETWORK_LINK_WAITING;
     for(unsigned i=0;i<DNS_MAX_SERVERS;i++)link_session.previous_dns[i]=*dns_getserver((u8_t)i);
+    link_session.previous_default=netif_default;netif_set_default(&link_session.iface);
     netif_set_up(&link_session.iface);netif_set_link_up(&link_session.iface);
     if(dhcp_start(&link_session.iface)!=ERR_OK||link_session.failed){link_fail();return 0;}
     return 1;
@@ -154,10 +280,13 @@ enum network_link_state network_link_poll(struct network_lease *lease){
             memcpy(lease->address,&netif_ip4_addr(&link_session.iface)->addr,4);
             memcpy(lease->mask,&netif_ip4_netmask(&link_session.iface)->addr,4);
             memcpy(lease->gateway,&netif_ip4_gw(&link_session.iface)->addr,4);
+            const ip_addr_t *dns=dns_getserver(0);
+            if(IP_IS_V4(dns))memcpy(lease->dns,&ip_2_ip4(dns)->addr,4);
         }
     }else if(link_session.state==NETWORK_LINK_LEASED){
-        link_session.state=NETWORK_LINK_WAITING;link_session.started=sys_now();
+        network_probe_cancel();link_session.state=NETWORK_LINK_WAITING;link_session.started=sys_now();
     }
+    (void)network_probe_get(NULL);
     return link_session.state;
 }
 
@@ -224,3 +353,4 @@ unsigned network_selftest(void){
     dhcp_stop(&testif);dhcp_cleanup(&testif);netif_set_down(&testif);netif_remove(&testif);
     return result;
 }
+

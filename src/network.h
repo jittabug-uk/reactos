@@ -23,9 +23,19 @@ enum network_link_state {
     NETWORK_LINK_IDLE, NETWORK_LINK_WAITING, NETWORK_LINK_LEASED, NETWORK_LINK_FAILED
 };
 struct network_lease {
-    uint8_t address[4], mask[4], gateway[4];
+    uint8_t address[4], mask[4], gateway[4], dns[4];
 };
 int network_link_start(const struct network_link *link, uint32_t timeout_ms);
 enum network_link_state network_link_poll(struct network_lease *lease);
 void network_link_stop(void);
+/* Bounded asynchronous service API, serialized with the network pump.
+ * One request at a time, IPv4 only. Not a POSIX/Chromium sockets ABI. */
+enum network_probe_kind { NETWORK_PROBE_DNS, NETWORK_PROBE_PING, NETWORK_PROBE_TCP };
+enum network_probe_state { NETWORK_PROBE_IDLE, NETWORK_PROBE_WAIT, NETWORK_PROBE_OK, NETWORK_PROBE_ERROR };
+struct network_probe_result { enum network_probe_state state; uint8_t address[4]; uint32_t elapsed_ms; };
+int network_probe_start(enum network_probe_kind,const char *host,uint16_t port,uint32_t timeout_ms);
+enum network_probe_state network_probe_get(struct network_probe_result *);
+void network_probe_cancel(void);
+
 #endif
+

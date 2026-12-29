@@ -1574,3 +1574,52 @@ The existing actual lwIP DHCP exchange over RAM-only descriptor
 transport also checks broadcast TX MAC and the changed RX offer
 format. Real wire packet transmission, receive and lease still
 require the Acer hardware test.
+
+### Build 67: persistent guarded Ethernet and native network services
+
+Physical Build 66 (Acer, BCM57785 B0): 1000 Mbps, DHCP 192.168.0.123,
+gateway 192.168.0.1, 8 TX / 7 RX, zero RX errors/drops, clean DMA shutdown.
+Build 67 retains the proven reset, firmware, RCB, ring and live DMA checks.
+BCMNET now keeps a successful DHCP session attached. The kernel pumps
+bounded Ethernet RX and lwIP timers during both shell idle and desktop
+operation. The existing 60-second ownership interval is renewed only
+after the full live guard passes; a stale interval or failure disconnects.
+The dedicated BCM MMIO mapping is separated from temporary MMIO mappings;
+overlapping temporary map requests are refused. On explicit NETDOWN or
+HALT, stop the protocol stack and isolate PCI DMA using the existing
+shutdown sequence. Panic attempts PCI bus-master isolation without delay
+or releasing the pinned arena. Restarting the physical controller after
+disconnect still requires reboot; the existing one-claim policy is retained.
+The polling model is cooperative, not a real-time driver: a synchronous
+storage command can postpone servicing and cause the stale guard to fail
+closed when control returns.
+
+    BCMNET
+    IPCONFIG
+    NETSTAT
+    PING 192.168.0.1
+    PING 1.1.1.1
+    DNS example.com
+    TCPCONNECT example.com 443
+    DESKTOP
+    NETDOWN
+
+IPCONFIG reports DHCP address, mask, gateway and DNS. NETSTAT adds live
+software descriptor/packet counters; read-to-clear hardware MAC counters
+are sampled at disconnect, not consumed by NETSTAT. PING uses one
+checksum-validated ICMP echo with matching source, sequence and payload;
+DNS uses the DHCP-configured lwIP resolver; TCPCONNECT checks TCP SYN-ACK
+reachability and releases the diagnostic PCB. All are bounded to eight
+seconds at the shell and user initiated. The desktop System overview
+shows lease state and address, and wide taskbars show the state. A DHCP
+lease does not by itself prove Internet connectivity; external probes
+must be tested on the physical machine. No automatic Internet traffic
+beyond necessary Ethernet/DHCP operations is initiated.
+
+Regression coverage: existing BCM ring, reset, register and ownership
+fixtures; isolated peer generates real DHCP, ARP, DNS, ICMP and TCP
+responses; lease remains active beyond 60 seconds of simulated protocol
+time; timeout and disconnect refusal; desktop state and offline shell
+commands. The native service boundary is a foundation for future
+applications but not a POSIX or Chromium sockets ABI, HTTP/TLS, browser
+sandbox, or user-process implementation. No Helium executable is included.

@@ -36,6 +36,8 @@ struct desktop {
     unsigned ui_scale;
     int z[DESKTOP_APPS];
     int menu,clock_valid,clock_hour,clock_minute,app_selected,app_view;
+    unsigned network_state;
+    uint8_t network_ip[4];
     int app_store_page,app_store_confirm;
     unsigned app_store_disk,app_store_part,app_store_count;
     char app_store_model[41],app_store_message[65];
@@ -48,6 +50,7 @@ struct desktop {
     char notes[513],vendor[13];
 };
 int desktop_init(struct desktop *d,unsigned width,unsigned height,unsigned mem,unsigned pci,const char *vendor);
+int desktop_set_network(struct desktop *,unsigned,const uint8_t [4]);
 int desktop_set_clock(struct desktop *,int,const struct rtc_time *);
 const uint32_t *desktop_render(const struct desktop *d);
 /* Restore the old cursor's saved pixels and paint the new cursor.
@@ -57,3 +60,4 @@ const uint32_t *desktop_cursor_update(const struct desktop *d,struct desktop_rec
 enum desktop_event desktop_key(struct desktop *d,int key);
 enum desktop_event desktop_mouse(struct desktop *d,int dx,int dy,unsigned buttons);
 #endif
+

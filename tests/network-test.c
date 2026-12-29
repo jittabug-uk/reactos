@@ -19,7 +19,7 @@ static const uint8_t address[]={10,0,2,15},gateway[]={10,0,2,2},mask[]={255,255,
 struct peer {
     uint8_t frame[600];
     size_t length;
-    unsigned discover,request,arp,send_count,recv_count;
+    unsigned discover,request,arp,send_count,recv_count,ping,dns,tcp;
     int silent,tx_fault,rx_fault,oversized,flood;
 };
 static unsigned get16(const uint8_t *p){return (unsigned)p[0]*256+p[1];}
@@ -57,6 +57,50 @@ static void reply(struct peer *peer,const uint8_t *request,unsigned kind){
     put16(ip+2,328);put16(udp+4,308);
     uint16_t sum=inet_chksum(ip,20);memcpy(ip+10,&sum,2);
 }
+static void ip_reply(struct peer *peer,const uint8_t *req,unsigned proto,unsigned payload){
+    uint8_t *p=peer->frame;memset(p,0,sizeof(peer->frame));
+    memcpy(p,client_mac,6);memcpy(p+6,server_mac,6);put16(p+12,0x0800);
+    p[14]=0x45;p[22]=64;p[23]=(uint8_t)proto;put16(p+16,20+payload);
+    memcpy(p+26,req+30,4);memcpy(p+30,req+26,4);
+    uint16_t sum=inet_chksum(p+14,20);memcpy(p+24,&sum,2);
+    peer->length=34+payload;
+}
+static void service_reply(struct peer *peer,const uint8_t *p,size_t length){
+    static const uint8_t dns_ip[]={10,0,2,3};
+    if(length>=42&&get16(p+12)==0x0806&&get16(p+20)==1&&
+       (!memcmp(p+38,gateway,4)||!memcmp(p+38,dns_ip,4))){
+        uint8_t *r=peer->frame;memset(r,0,sizeof(peer->frame));
+        memcpy(r,client_mac,6);memcpy(r+6,server_mac,6);put16(r+12,0x0806);
+        memcpy(r+14,p+14,6);put16(r+20,2);memcpy(r+22,server_mac,6);
+        memcpy(r+28,p+38,4);memcpy(r+32,client_mac,6);memcpy(r+38,p+28,4);
+        peer->length=42;return;
+    }
+    if(length<46||get16(p+12)!=0x0800||p[14]!=0x45)return;
+    if(p[23]==1&&p[34]==8){
+        peer->ping++;if(peer->silent)return;
+        ip_reply(peer,p,1,12);uint8_t *r=peer->frame+34;
+        memcpy(r,p+34,12);r[0]=0;r[2]=r[3]=0;
+        uint16_t sum=inet_chksum(r,12);memcpy(r+2,&sum,2);
+    }else if(p[23]==17&&get16(p+36)==53&&length>=54){
+        peer->dns++;if(peer->silent)return;
+        unsigned qlen=get16(p+38)-8;
+        if(qlen<12||qlen>255||42+qlen>length)return;
+        ip_reply(peer,p,17,8+qlen+16);uint8_t *r=peer->frame+34;
+        put16(r,53);put16(r+2,get16(p+34));put16(r+4,8+qlen+16);
+        memcpy(r+8,p+42,qlen);put16(r+10,0x8180);put16(r+14,1);
+        const uint8_t answer[]={0xc0,0x0c,0,1,0,1,0,0,0,60,0,4,10,0,2,2};
+        memcpy(r+8+qlen,answer,sizeof(answer));
+    }else if(p[23]==6&&length>=54&&(p[47]&0x12)==2){
+        peer->tcp++;if(peer->silent)return;
+        ip_reply(peer,p,6,20);uint8_t *r=peer->frame+34;
+        memcpy(r,p+36,2);memcpy(r+2,p+34,2);r[7]=42;
+        unsigned seq=((unsigned)p[38]<<24)|((unsigned)p[39]<<16)|((unsigned)p[40]<<8)|p[41];
+        seq++;r[8]=(uint8_t)(seq>>24);r[9]=(uint8_t)(seq>>16);r[10]=(uint8_t)(seq>>8);r[11]=(uint8_t)seq;
+        r[12]=0x50;r[13]=0x12;put16(r+14,16384);
+        uint8_t pseudo[32]={0};memcpy(pseudo,peer->frame+26,8);pseudo[9]=6;pseudo[11]=20;
+        memcpy(pseudo+12,r,20);uint16_t sum=inet_chksum(pseudo,sizeof(pseudo));memcpy(r+16,&sum,2);
+    }
+}
 static int peer_send(void *ctx,const uint8_t *p,size_t length){
     struct peer *peer=ctx;
     peer->send_count++;
@@ -69,6 +113,7 @@ static int peer_send(void *ctx,const uint8_t *p,size_t length){
     }
     if(type==1){peer->discover++;if(!peer->silent)reply(peer,p,2);}
     if(type==3){peer->request++;if(!peer->silent)reply(peer,p,5);}
+    if(!type)service_reply(peer,p,length);
     return 0;
 }
 static int peer_recv(void *ctx,uint8_t *p,size_t capacity){
@@ -85,6 +130,28 @@ static int peer_recv(void *ctx,uint8_t *p,size_t capacity){
 static struct network_link make_link(struct peer *p){
     struct network_link link={.context=p,.send=peer_send,.recv=peer_recv};
     memcpy(link.mac,client_mac,6);return link;
+}
+static void check_probe(enum network_probe_kind kind,const char *host,uint16_t port,int ok){
+    struct network_probe_result r;
+    assert(network_probe_start(kind,host,port,3000));
+    for(unsigned i=0;i<35&&network_probe_get(&r)==NETWORK_PROBE_WAIT;i++){
+        now+=100;assert(network_link_poll(NULL)==NETWORK_LINK_LEASED);
+    }
+    assert(network_probe_get(&r)==(ok?NETWORK_PROBE_OK:NETWORK_PROBE_ERROR));
+    if(ok)assert(!memcmp(r.address,gateway,4));
+    network_probe_cancel();
+}
+static void test_services(struct peer *p){
+    assert(!network_probe_start(NETWORK_PROBE_PING,"invalid host",0,1000));
+    check_probe(NETWORK_PROBE_DNS,"ninja.test",0,1);
+    check_probe(NETWORK_PROBE_PING,"10.0.2.2",0,1);
+    check_probe(NETWORK_PROBE_TCP,"10.0.2.2",443,1);
+    assert(p->dns&&p->ping&&p->tcp);
+    p->silent=1;check_probe(NETWORK_PROBE_PING,"10.0.2.2",0,0);
+    p->silent=0;
+    now+=65000;assert(network_link_poll(NULL)==NETWORK_LINK_LEASED);
+    check_probe(NETWORK_PROBE_PING,"10.0.2.2",0,1);
+    puts("PASS: persistent DHCP, DNS response, ICMP echo, TCP SYN-ACK and probe timeout");
 }
 static void test_link(void){
     struct network_lease lease;
@@ -108,9 +175,12 @@ static void test_link(void){
     assert(p.discover&&p.request&&p.arp);
     assert(!memcmp(lease.address,address,4)&&!memcmp(lease.mask,mask,4)&&!memcmp(lease.gateway,gateway,4));
     assert(ip_addr_cmp(dns_getserver(0),&leased_dns));
+    assert(!memcmp(lease.dns,"\x0a\x00\x02\x03",4));
+    test_services(&p);
     network_link_stop();
     assert(ip_addr_cmp(dns_getserver(0),&old_dns));
     assert(network_link_poll(&lease)==NETWORK_LINK_IDLE);
+    assert(!network_probe_start(NETWORK_PROBE_PING,"10.0.2.2",0,1000));
     p=(struct peer){.silent=1};link=make_link(&p);
     now=UINT32_MAX-200;
     assert(network_link_start(&link,500));

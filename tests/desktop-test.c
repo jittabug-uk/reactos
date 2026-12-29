@@ -43,6 +43,11 @@ int main(void){
     assert(d.active==-1&&d.pointer_speed==2);
     t=(struct rtc_time){12,34,56};
     assert(desktop_set_clock(&d,1,&t)&&!desktop_set_clock(&d,1,&t));
+    const uint8_t leased_ip[4]={192,168,0,123};
+    assert(desktop_set_network(&d,1,leased_ip)&&d.network_ip[0]==0);
+    assert(desktop_set_network(&d,2,leased_ip)&&!memcmp(d.network_ip,leased_ip,4));
+    assert(!desktop_set_network(&d,2,leased_ip));
+    assert(desktop_set_network(&d,0,NULL)&&d.network_ip[0]==0&&d.network_ip[3]==0);
     d.apps=&catalog;
     desktop_render(&d);
     int mx=d.mx,my=d.my;

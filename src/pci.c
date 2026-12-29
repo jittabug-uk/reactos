@@ -1020,7 +1020,8 @@ static int bcm_net_find_pcie(struct bcm_net_context *n){
 }
 static int bcm_net_owned(void *arg){
     struct bcm_net_context *n=arg;struct bcm_link_context *c=&n->c;
-    if(!n->claimed||!bcm_link_platform_mode(c,1)||!bcm_host_stable(c))return 0;
+    if(!n->claimed||!vm_mmio_bcm_run_valid((uintptr_t)c->mmio)||
+       !bcm_link_platform_mode(c,1)||!bcm_host_stable(c))return 0;
     uint32_t state=config(c->d->bus,c->d->slot,c->d->function,0x70);
     return state!=UINT32_MAX&&!(state&0x50000u)&&
         (! (state&0x20000u)||c->chip==0x57785100u)&&
@@ -1282,14 +1283,10 @@ bad:
     /* If start was attempted, its own rollback cleared BME; verify again.
      * On reset/restore failure no retry or DMA memory reuse is permitted. */
     r->isolated=bcm_net_master(n,0);
-    vm_mmio_unmap();n->c.mmio=NULL;
+    vm_mmio_bcm_run_unmap();n->c.mmio=NULL;
     return 0;
 }
-int bcm_pci_net_close(struct bcm_net_result *r){
-    struct bcm_net_context *n=&bcm_net;
-    if(!n->opened)return 0;
-    /* Final ordered status sampling before BME off, no new descriptors. */
-    if(n->hw.rings.active)(void)bcm_rings_poll(&n->hw.rings);
+static void bcm_net_snapshot_fields(struct bcm_net_context *n,struct bcm_net_result *r){
     if(r){
         r->tx=n->hw.rings.tx_prod;r->tx_done=n->hw.rings.tx_cons;r->rx=n->hw.rings.ret_cons;
         r->rx_posted=n->hw.rings.rx_prod;r->rx_hw=n->hw.rings.rx_cons;
@@ -1297,14 +1294,41 @@ int bcm_pci_net_close(struct bcm_net_result *r){
         r->rx_drop=n->hw.rings.rx_dropped;r->ring_fault=n->hw.rings.fault;
         r->tx_packets=n->hw.rings.tx_submitted;r->tx_completed=n->hw.rings.tx_completed;
         if(r->ring_fault){r->reg=n->last_reg;r->observed=n->last_value;}
-        bcm_hw_mac_counters(&n->hw,&r->mac);
-        r->mac.valid&=n->mac_baseline;
+
     }
+}
+int bcm_pci_net_snapshot(struct bcm_net_result *r){
+    struct bcm_net_context *n=&bcm_net;
+    if(!r||!bcm_pci_net_service()||!bcm_rings_poll(&n->hw.rings))return 0;
+    *r=(struct bcm_net_result){0};bcm_net_snapshot_fields(n,r);return 1;
+}
+int bcm_pci_net_close(struct bcm_net_result *r){
+    struct bcm_net_context *n=&bcm_net;
+    if(!n->opened)return 0;
+    /* Final ordered status sampling before BME off, no new descriptors. */
+    if(n->hw.rings.active)(void)bcm_rings_poll(&n->hw.rings);
+    if(r){bcm_net_snapshot_fields(n,r);bcm_hw_mac_counters(&n->hw,&r->mac);r->mac.valid&=n->mac_baseline;}
     int ok=bcm_hw_stop(&n->hw,&bcm_net_run_io);
     /* Even on failed engine readback retry only the PCI isolation write,
      * never release or reuse descriptors. */
     int isolated=bcm_net_master(n,0);
     if(r)r->isolated=isolated;
-    n->opened=0;vm_mmio_unmap();n->c.mmio=NULL;
+    n->opened=0;vm_mmio_bcm_run_unmap();n->c.mmio=NULL;
     return ok&&isolated;
+}
+
+/* Renew the bounded ownership interval only after all live guards pass.
+ * This is called by the serialized kernel service pump, not an IRQ.
+ * A stale or broken mapping/ownership does not get a fresh interval. */
+int bcm_pci_net_service(void){
+    struct bcm_net_context *n=&bcm_net;
+    if(!n->opened||n->hw.rings.fault||!bcm_net_ready(n))return 0;
+    n->c.start=timer_ticks();return 1;
+}
+int bcm_pci_net_emergency_isolate(void){
+    struct bcm_net_context *n=&bcm_net;
+    if(!n->claimed||!n->master)return 1;
+    /* Panic/interrupt-disabled path: no delays, no MMIO, no arena release. */
+    bcm_hw_quarantine(&n->hw);
+    return bcm_net_master(n,0);
 }

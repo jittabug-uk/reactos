@@ -28,5 +28,8 @@ struct bcm_net_result { enum bcm_net_stage stage; uint32_t reg,observed,mbps,tx,
     int ring_fault;struct bcm_mac_counters mac; };
 int bcm_pci_net_open(struct network_link *,struct bcm_net_result *);
 int bcm_pci_net_close(struct bcm_net_result *);
+int bcm_pci_net_service(void);
+int bcm_pci_net_snapshot(struct bcm_net_result *);
+int bcm_pci_net_emergency_isolate(void);
 #endif
 
