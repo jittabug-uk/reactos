@@ -14,6 +14,10 @@ struct model {
     unsigned stop_after,drop_write;
     int live,offline,managed;
     unsigned enabled,disabled,enabled_at;
+    uint32_t wdma_extra,wdma_drop,wdma_status,wdma_last;
+    int wdma_stops_exact,wdma_stuck_stop,wdma_unreadable;
+    uint32_t last_reg,last_value,failed_reg,failed_value;
+    unsigned failure_records;
 };
 static struct model m;
 static uint32_t *reg(struct model *p,enum bcm_space s,unsigned r){
@@ -22,11 +26,34 @@ static uint32_t *reg(struct model *p,enum bcm_space s,unsigned r){
     assert(s==BCM_SRAM&&r<sizeof(p->sram));return &p->sram[r/4];
 }
 static int rd(void *ctx,enum bcm_space s,unsigned r,uint32_t *v){
-    struct model *p=ctx;*v=*reg(p,s,r);return !p->offline;
+    struct model *p=ctx;*v=*reg(p,s,r);
+    if(s==BCM_MMIO&&r==0x4c00){
+        if(p->wdma_unreadable&&p->live)*v=UINT32_MAX;
+        else if(p->live)*v=(*v|p->wdma_extra)&~p->wdma_drop;
+        else if(p->wdma_stops_exact&&!(*v&2u))*v=0x20a00000u;
+        else *v|=p->wdma_extra;
+    }
+    if(s==BCM_MMIO&&r==0x4c04&&p->live)*v=p->wdma_status;
+    p->last_reg=r;p->last_value=*v;
+    return !p->offline;
 }
 static int wr(void *ctx,enum bcm_space s,unsigned r,uint32_t v){
     struct model *p=ctx;uint32_t *old=reg(p,s,r);
-    p->writes++;
+    p->writes++;p->last_reg=r;p->last_value=v;
+    if(s==BCM_MMIO&&r==0x4c00){
+        p->wdma_last=v;
+        if(v&2u){
+            assert(p->live&&p->mmio[0x400/4]==0x00e04808u);
+            assert(p->mmio[0x3c00/4]==0x102&&p->mmio[0x3000/4]==6&&p->mmio[0x2000/4]==2);
+            assert(!p->mmio[0x45c/4]&&!p->mmio[0x468/4]);
+            assert(v==0x200003feu);
+        }else {
+            assert(!p->live&&!(v&0x00a00000u));
+            if(p->wdma_stuck_stop)return 1;
+        }
+    }
+    if(s==BCM_MMIO&&r==0x4800&&(v&2u))
+        assert(p->live&&(p->mmio[0x4c00/4]&2u)&&p->mmio[0x400/4]==0x00e04808u);
     if(p->offline)return 0;
     if(p->drop_write==p->writes)return 1;
     if(p->live&&(!p->managed||r==0x26c||r==0x304||r==0x284)){
@@ -58,7 +85,11 @@ static int master(void *ctx,int on){
     p->live=on;return 1;
 }
 static void pause_mock(void *ctx,unsigned us){(void)ctx;assert(us);}
-static const struct bcm_run_io run={&m,owned,master,pause_mock};
+static void record_failure(void *ctx){
+    struct model *p=ctx;p->failure_records++;
+    p->failed_reg=p->last_reg;p->failed_value=p->last_value;
+}
+static const struct bcm_run_io run={&m,owned,master,pause_mock,record_failure};
 static int sample(void *ctx,uint32_t w[8]){
     struct model *p=ctx;memcpy(w,p->status,sizeof(p->status));return !p->offline;
 }
@@ -157,6 +188,37 @@ int main(void){
     assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link)&&!m.enabled&&!m.live);
     reset();m.managed=1;
     assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,0,&link)&&!m.enabled&&!m.writes);
+    /* Build 58 physical rollback word: 0x20a00000. Accept it only
+     * as a disabled readback, never as proof of successful engine start. */
+    reset();m.managed=1;m.wdma_extra=0x00a00000u;m.wdma_stops_exact=1;
+    assert(bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+    uint32_t v;
+    assert(rd(&m,BCM_MMIO,0x4c00,&v)&&v==0x20a003feu);
+    assert(bcm_hw_stop(&h,&run)&&!m.live);
+    assert(rd(&m,BCM_MMIO,0x4c00,&v)&&v==0x20a00000u&&!(m.wdma_last&0x00a00000u));
+    reset();m.managed=1;m.wdma_extra=0x00a00000u;m.wdma_drop=0x3feu;m.wdma_stops_exact=1;
+    assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+    assert(m.failure_records==1&&m.failed_reg==0x4c00&&m.failed_value==0x20a00000u);
+    assert(!strcmp(h.phase,"WRITE DMA MODE AND STATUS")&&!m.live&&h.state==BCM_HW_FAULT);
+    assert(!m.mmio[0x4800/4]&&!m.mmio[0x26c/4]);
+    /* A different original failure must survive the exact rollback word. */
+    reset();m.managed=1;m.wdma_extra=0x00a00000u;m.wdma_stops_exact=1;m.drop_write=first_live_write;
+    assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+    assert(m.failure_records==1&&m.failed_reg==0x3c00&&m.last_reg==0x4c00&&m.last_value==0x20a00000u&&!m.live);
+    reset();m.managed=1;m.wdma_status=4;
+    assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+    assert(m.failed_reg==0x4c04&&m.failed_value==4&&!m.live);
+    reset();m.managed=1;m.wdma_unreadable=1;
+    assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+    assert(m.failed_reg==0x4c00&&m.failed_value==UINT32_MAX&&!m.live);
+    reset();m.managed=1;m.wdma_extra=1u;
+    assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link)&&!m.live);
+    reset();m.managed=1;m.wdma_drop=4u;
+    assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link)&&!m.live);
+    reset();m.managed=1;
+    assert(bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+    m.wdma_stuck_stop=1;
+    assert(!bcm_hw_stop(&h,&run)&&!m.live&&h.state==BCM_HW_FAULT);
     puts("PASS: BCM57785 RCB programming, status base, quiescence gates, mailbox strides/wrap, readback and DMA status fault quarantine (register model)");
 }
 

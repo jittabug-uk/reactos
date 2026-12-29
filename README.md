@@ -1192,3 +1192,37 @@ bit 29, unexpected reset/prescaler/PHY-control bits, invalid/failed reads,
 lost writes and post-reset restoration/handshake refusal. Actual physical
 reset and packet traffic must still be validated on the Acer. No Linux
 implementation code was copied; existing BGE licence notice is retained.
+
+### Build 59: DMA initialization ordering and primary failure capture
+
+Physical BCM57785 B0 Build 58 reached BCMNET's DMA/RCB stage and
+reported register 0x4c00, observed 0x20a00000, PCI bus mastering off.
+The previous start failure path called stop before the caller captured
+the last MMIO access, so the printed word could be a rollback readback,
+not the original failure. It does not prove WDMA was the first failing
+engine. Capture the primary register/value before rollback, and print
+the actual DMA phase. No additional physical enumeration is needed.
+
+TG3 v6.12 (tg3_reset_hw, tg3_stop_block, tg3.h) and OpenBSD BGE
+(bge_blockinit, bge_stop_block, if_bgereg.h) start host coalescing and
+RX placement, configure MAC DMA/header paths, then WDMA and RDMA.
+They flush and delay the DMA mode writes and stop by polling the enable
+bit. Match that order, leaving MAC TX/RX enable and producer publication
+last, with complete RCB/arena verification and PCI bus-master gate
+unchanged. Verify documented WDMA/RDMA controls, including reset,
+enable, attentions, tag fix and burst configuration; check both DMA
+status registers. The two extra WDMA bits in 0x20a00000 are unclassified
+by the reference definitions, not assumed writable, and not replayed.
+That exact word meets the disabled-state test, but is **not** an enabled
+mode; missing enables, unexpected documented bits, invalid reads or
+DMA error attentions still fail closed. Bus mastering is disabled before
+engine shutdown and DMA storage remains pinned. Existing host-endian
+control, descriptor byte order and Build 58 reset logic are unchanged.
+
+See Build 58 reference links above. The original changes use documented
+register facts, retaining the existing BGE licence notices. Model
+fixtures exercise an exact shutdown readback, a true disabled startup
+readback, preservation of an earlier distinct failure through rollback,
+MAC-before-DMA ordering, unknown-bit handling, status faults, invalid
+reads, missing controls and stuck shutdown. Physical startup and wire
+traffic remain unverified until the updated ISO runs on the Acer.

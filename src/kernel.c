@@ -208,7 +208,7 @@ static void shell_bcminfo(void){
 static void shell_bcmdma(void){
     struct bcm_dma_result r;
     if(bcm_pci_dma_prepare(&r)){
-        logstr("[OK] BCM57785 HOST DMA ARENA PREPARED (BUILD 58)\n");
+        logstr("[OK] BCM57785 HOST DMA ARENA PREPARED (BUILD 59)\n");
         field("PHYSICAL BASE: ",r.base);field("PAGES: ",r.pages);
         logstr("512 TX / 512 RX / 512 RETURN DESCRIPTORS; 511 RX BUFFERS\n");
         if(r.link_up){logstr("PHY LINK: ");logdec(r.mbps);logstr(" Mbps\n");}
@@ -224,13 +224,14 @@ static void shell_bcmdma(void){
 }
 static void shell_bcmnet(void){
     struct network_link link;struct bcm_net_result r;
-    logstr("BCMNET BUILD 58: GUARDED RESET AND POLLING ETHERNET\n");
+    logstr("BCMNET BUILD 59: GUARDED RESET AND POLLING ETHERNET\n");
     if(!bcm_pci_net_open(&link,&r)){
         static const char *const reasons[]={"LINK INITIALIZATION REFUSED","PCI OR OWNERSHIP ISOLATION",
             "CONTROLLER RESET OR FIRMWARE HANDOVER","LINK NOT RESOLVED AFTER RESET",
             "NO CONTIGUOUS DMA MEMORY","DMA ENGINE START OR RCB VERIFICATION","OPEN","REBOOT REQUIRED"};
         logstr("BCMNET REFUSED: ");logstr(reasons[r.stage]);emit('\n');
         if(r.reset_phase){logstr("RESET PHASE: ");logstr(r.reset_phase);emit('\n');}
+        if(r.dma_phase){logstr("DMA PHASE: ");logstr(r.dma_phase);emit('\n');}
         if(r.reg){field("REGISTER: ",r.reg);field("OBSERVED: ",r.observed);}
         if(r.isolated)logstr("PCI BUS MASTERING OFF\n");
         logstr("NO ETHERNET SESSION STARTED\n");return;

@@ -201,10 +201,47 @@ static int run_bits(struct bcm_hw *h,const struct bcm_run_io *r,unsigned reg,uin
     uint32_t v;
     return r->owned(r->ctx)&&read_reg(h,BCM_MMIO,reg,&v)&&run_write(h,r,reg,v|bits);
 }
+/* WDMA/RDMA have silicon-dependent readback fields. TG3/BGE define the
+ * controls below; do not replay unclassified bits or treat a disabled
+ * engine as enabled. Keep the existing attention, tag and burst settings. */
+#define WDMA_MODE 0x4c00u
+#define RDMA_MODE 0x4800u
+#define DMA_RESET_ENABLE 3u
+#define DMA_ATTENTION_MASK 0x3fcu
+#define WDMA_CONTROLS 0xe00007ffu
+#define RDMA_CONTROLS 0x39833bffu
+#define WDMA_START 0x200003feu
+#define RDMA_START 0x000303feu
+static uint32_t dma_controls(unsigned reg){
+    return reg==WDMA_MODE?WDMA_CONTROLS:RDMA_CONTROLS;
+}
+static int dma_start(struct bcm_hw *h,const struct bcm_run_io *r,unsigned reg,uint32_t v){
+    uint32_t observed;
+    if(!r->owned(r->ctx)||!h->io.write(h->io.ctx,BCM_MMIO,reg,v))return 0;
+    /* Posted write flush, then settle as in TG3/BGE. Only compare the
+     * documented mode fields, never accept a missing ENABLE or an active
+     * RESET. A genuine 0x20a00000 start readback must still fail. */
+    if(!r->owned(r->ctx)||!read_reg(h,BCM_MMIO,reg,&observed))return 0;
+    r->delay_us(r->ctx,100);
+    if(!r->owned(r->ctx)||!read_reg(h,BCM_MMIO,reg,&observed)||
+       (observed&dma_controls(reg))!=v)return 0;
+    return r->owned(r->ctx)&&read_reg(h,BCM_MMIO,reg+4,&observed)&&
+           !(observed&DMA_ATTENTION_MASK);
+}
+static int dma_stop(struct bcm_hw *h,const struct bcm_run_io *r,unsigned reg,uint32_t v){
+    uint32_t observed;
+    /* BME has already been verified off. Stop only the known controls;
+     * BGE/TG3 poll the enable bit, not the whole register word. */
+    if(!r->owned(r->ctx)||!h->io.write(h->io.ctx,BCM_MMIO,reg,
+           v&dma_controls(reg)&~DMA_RESET_ENABLE))return 0;
+    for(unsigned i=0;i<100;i++){
+        if(!r->owned(r->ctx)||!read_reg(h,BCM_MMIO,reg,&observed))return 0;
+        if(!(observed&DMA_RESET_ENABLE))return 1;
+        r->delay_us(r->ctx,100);
+    }
+    return 0;
+}
 static const struct {unsigned reg;uint32_t mode;} start_modes[]={
-    {0x3c00,0x102}, /* 32-byte host status */
-    {0x3000,6},{0x2000,2}, /* RX completion/list placement */
-    {0x4c00,0x200003fe},{0x4800,0x000303fe}, /* WD/RD DMA with attentions */
     {0x2800,2},{0x2c00,2},{0x2400,2},
     {0x1c00,2},{0x1000,2},{0x0c00,2},{0x1800,2},{0x1400,2}
 };
@@ -219,8 +256,12 @@ int bcm_hw_stop(struct bcm_hw *h,const struct bcm_run_io *r){
         0x2800,0x3000,0x1400,0x1800,0x0c00,0x4800,0x1000,0x1c00,0x3c00,0x4c00};
     for(unsigned i=0;i<sizeof(regs)/sizeof(regs[0]);i++){
         uint32_t v,mask=regs[i]==0x400?0x00e00000u:2u;
-        if(!r->owned(r->ctx)||!read_reg(h,BCM_MMIO,regs[i],&v)||
-           !run_write(h,r,regs[i],v&~mask))return 0;
+        if(!r->owned(r->ctx)||!read_reg(h,BCM_MMIO,regs[i],&v))return 0;
+        if(regs[i]==WDMA_MODE||regs[i]==RDMA_MODE){
+            if(!dma_stop(h,r,regs[i],v))return 0;
+            continue;
+        }
+        if(!run_write(h,r,regs[i],v&~mask))return 0;
         r->delay_us(r->ctx,100);
         if(!read_reg(h,BCM_MMIO,regs[i],&v)||(v&mask))return 0;
     }
@@ -239,7 +280,7 @@ int bcm_hw_start(struct bcm_hw *h,const struct bcm_hw_io *io,const struct bcm_ru
     unsigned bad_reg;uint32_t bad_value;
     if(!any||!io->quiescent(io->ctx)||!r->owned(r->ctx)||
        !bcm_dma_queues_idle(io->ctx,io->quiescent,io->read,&bad_reg,&bad_value))return fail(h);
-    h->io=*io;
+    h->io=*io;h->phase="BUFFER MANAGER AND FTQ";
     /* No host DMA yet. Buffer manager and flow-through queues first. */
     static const struct {unsigned reg;uint32_t v;} init[]={
         {0x6800,0x04120034},{0x4410,0},{0x4414,0x2a},{0x4418,0xa0},
@@ -252,7 +293,9 @@ int bcm_hw_start(struct bcm_hw *h,const struct bcm_hw_io *io,const struct bcm_ru
        !run_write(h,r,0x5c00,0))goto bad;
     if(chip==0x57785100u&&!run_bits(h,r,0x3668,0x00040000u))goto bad;
     if(!run_bits(h,r,0x4900,4))goto bad; /* RDMA FIFO overrun workaround */
+    h->phase="RCB AND HOST STATUS STAGING";
     if(!bcm_hw_stage(h,io,d,phys,chip))goto bad;
+    h->phase="MAC ADDRESS AND CLASSIFIER";
     /* MAC address, standard MTU, default receive classifier. */
     if(!run_write(h,r,0x410,((uint32_t)mac[0]<<8)|mac[1])||
        !run_write(h,r,0x414,((uint32_t)mac[2]<<24)|((uint32_t)mac[3]<<16)|
@@ -265,19 +308,35 @@ int bcm_hw_start(struct bcm_hw *h,const struct bcm_hw_io *io,const struct bcm_ru
     /* The platform must certify the completed reset, all mapped RCBs,
      * disabled unused queues, mode and PCI configuration. Master enable
      * is deliberately after the complete staging and config readbacks. */
+    h->phase="PCI BUS MASTER ENABLE";
     if(!io->quiescent(io->ctx)||
        !bcm_dma_queues_idle(io->ctx,io->quiescent,io->read,&bad_reg,&bad_value)||
        !r->set_master(r->ctx,1))goto bad;
+    h->phase="HOST COALESCING AND RX PLACEMENT";
+    if(!run_write(h,r,0x3c00,0x102)||!run_write(h,r,0x3000,6)||
+       !run_write(h,r,0x2000,2))goto bad;
+    /* TG3 and BGE program MAC DMA/header paths before WDMA/RDMA.
+     * TX/RX MAC mode enables and producer publication stay last. */
+    uint32_t mode=0x00e04800u|(mbps==1000?8u:4u)|(full_duplex?0u:2u);
+    h->phase="MAC DMA INTERFACE";
+    if(!run_write(h,r,0x400,mode))goto bad;
+    r->delay_us(r->ctx,100);
+    h->phase="WRITE DMA MODE AND STATUS";
+    if(!dma_start(h,r,WDMA_MODE,WDMA_START))goto bad;
+    h->phase="READ DMA MODE AND STATUS";
+    if(!dma_start(h,r,RDMA_MODE,RDMA_START))goto bad;
+    h->phase="QUEUE ENGINES";
     for(unsigned i=0;i<sizeof(start_modes)/sizeof(start_modes[0]);i++){
         if(!run_write(h,r,start_modes[i].reg,start_modes[i].mode))goto bad;
         r->delay_us(r->ctx,100);
     }
-    uint32_t mode=0x00e04800u|(mbps==1000?8u:4u)|(full_duplex?0u:2u);
-    if(!run_write(h,r,0x400,mode)||
-       !run_write(h,r,0x45c,0x102)||!run_write(h,r,0x468,0x402)||
+    h->phase="MAC TX RX AND ATTACH";
+    if(!run_write(h,r,0x45c,0x102)||!run_write(h,r,0x468,0x402)||
        !bcm_hw_attach(h,mac,link))goto bad;
+    h->phase="LIVE";
     return 1;
 bad:
+    if(r->record_failure)r->record_failure(r->ctx);
     bcm_hw_stop(h,r);
     return 0;
 }

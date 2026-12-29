@@ -976,7 +976,8 @@ struct bcm_net_context {
     unsigned pcie;
     uint16_t devctl,cache;
     int reset_issued,master,claimed,opened;
-    uint32_t last_reg,last_value;
+    uint32_t last_reg,last_value,failed_reg,failed_value;
+    int failure_recorded;
 };
 static struct bcm_net_context bcm_net;
 static int bcm_net_cfg16(struct bcm_net_context *n,unsigned reg,uint16_t expected,uint16_t next){
@@ -1154,6 +1155,7 @@ static int bcm_net_ready(void *arg){
         0x2400,0x1c00,0x1000,0x0c00,0x1800,0x1400,0x45c,0x468};
     for(unsigned i=0;i<sizeof(regs)/sizeof(regs[0]);i++)
         if((bcm_mmio(&n->c,regs[i])&3u)!=2u)return 0;
+    if((bcm_mmio(&n->c,0x4c04)|bcm_mmio(&n->c,0x4804))&0x3fcu)return 0;
     uint32_t mac=bcm_mmio(&n->c,0x400);
     return (mac&0x18e00001u)==0x00e00000u&&
        bcm_mmio(&n->c,0x6800)==0x04120034u;
@@ -1171,7 +1173,11 @@ static int bcm_net_snapshot(void *arg,uint32_t out[8]){
     }
     return 0;
 }
-static struct bcm_run_io bcm_net_run_io={&bcm_net,bcm_net_owned,bcm_net_master,bcm_net_delay};
+static void bcm_net_record_failure(void *arg){
+    struct bcm_net_context *n=arg;
+    n->failed_reg=n->last_reg;n->failed_value=n->last_value;n->failure_recorded=1;
+}
+static struct bcm_run_io bcm_net_run_io={&bcm_net,bcm_net_owned,bcm_net_master,bcm_net_delay,bcm_net_record_failure};
 static struct bcm_hw_io bcm_net_hw_io={&bcm_net,bcm_net_rd,bcm_net_wr,bcm_net_isolated,bcm_net_ready,bcm_net_snapshot};
 int bcm_pci_net_open(struct network_link *link,struct bcm_net_result *r){
     if(!r||!link)return 0;
@@ -1229,8 +1235,9 @@ int bcm_pci_net_open(struct network_link *link,struct bcm_net_result *r){
     n->opened=1;n->c.start=timer_ticks();r->stage=BCM_NET_OPEN;r->mbps=lr.link.mbps;
     return 1;
 bad:
-    r->reg=n->c.detail.reason?n->c.detail.reg:n->last_reg;
-    r->observed=n->c.detail.reason?n->c.detail.value:n->last_value;
+    r->reg=n->c.detail.reason?n->c.detail.reg:(n->failure_recorded?n->failed_reg:n->last_reg);
+    r->observed=n->c.detail.reason?n->c.detail.value:(n->failure_recorded?n->failed_value:n->last_value);
+    if(r->stage==BCM_NET_ENGINES)r->dma_phase=n->hw.phase?n->hw.phase:"DMA CONTROL OR PREFLIGHT";
     /* If start was attempted, its own rollback cleared BME; verify again.
      * On reset/restore failure no retry or DMA memory reuse is permitted. */
     r->isolated=bcm_net_master(n,0);

@@ -31,6 +31,7 @@ struct bcm_hw {
     enum bcm_hw_state state;
     unsigned tx,rx,ret;
     int rx_published;
+    const char *phase;
 };
 /* Fresh zero-initialized state and dedicated DMA arena. A failed or
  * detached instance cannot be reused until external shutdown/reset. */
@@ -47,6 +48,8 @@ struct bcm_run_io {
     int (*owned)(void *);
     int (*set_master)(void *,int);
     void (*delay_us)(void *,unsigned);
+    /* Preserve primary backend diagnostics before rollback overwrites them. */
+    void (*record_failure)(void *);
 };
 int bcm_hw_start(struct bcm_hw *,const struct bcm_hw_io *,const struct bcm_run_io *,
     volatile struct bcm_dma *,uint64_t,uint32_t,const uint8_t mac[6],
