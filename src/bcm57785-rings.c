@@ -15,6 +15,7 @@ _Static_assert(offsetof(struct bcm_dma,status)%64==0,"status alignment");
 #define BCM_COAL_NOW 0x0080u
 #define BCM_FRAME_ERROR 0x0400u
 #define BCM_VLAN 0x0040u
+#define BCM_OTHER_RING 0x0820u
 #define BCM_STATUS_ERROR 0x0004u
 #define BCM_FCS 4u
 static unsigned advance(unsigned a,unsigned count){return (a+1u)&(count-1u);}
@@ -46,9 +47,13 @@ int bcm_rings_prepare(struct bcm_rings *r,volatile struct bcm_dma *d,uint64_t ph
     if(!r||!d||!io||!io->snapshot||!io->notify||!phys||
        (phys&4095u)||((uintptr_t)d&4095u)||
        phys>UINT64_C(0x100000000)-sizeof(*d))return 0;
-    /* Caller owns distinct, virgin/reset DMA and state allocations. */
+    uintptr_t rp=(uintptr_t)r,dp=(uintptr_t)d;
+    if(rp>UINTPTR_MAX-sizeof(*r)||dp>UINTPTR_MAX-sizeof(*d)||
+       (rp<dp+sizeof(*d)&&dp<rp+sizeof(*r)))return 0;
+    /* Copy callbacks before clearing either allocation. */
+    struct bcm_ring_io callbacks=*io;
     zero(r,sizeof(*r));zero(d,sizeof(*d));
-    r->dma=d;r->phys=(uint32_t)phys;r->io=*io;
+    r->dma=d;r->phys=(uint32_t)phys;r->io=callbacks;
     for(unsigned i=0;i<BCM_RX_BUFFERS;i++)if(!post(r,i))return 0;
     r->prepared=1;return 1;
 }
@@ -67,8 +72,9 @@ static int refresh(struct bcm_rings *r,struct bcm_snapshot *s){
     while(r->rx_cons!=s->rx_cons){
         unsigned id=r->rx_id[r->rx_cons];
         if(id>=BCM_RX_BUFFERS||r->rx_owner[id]!=1)return fail(r);
-        r->rx_owner[id]=2;r->rx_cons=advance(r->rx_cons,BCM_RX_COUNT);
+        r->rx_owner[id]=2;r->rx_inflight++;r->rx_cons=advance(r->rx_cons,BCM_RX_COUNT);
     }
+    if(distance(r->ret_cons,s->ret_prod,BCM_RX_COUNT)>r->rx_inflight)return fail(r);
     return 1;
 }
 static int send(void *ctx,const uint8_t *p,size_t n){
@@ -96,15 +102,19 @@ static int recv(void *ctx,uint8_t *p,size_t capacity){
     /* Trust only buffers we own, whose original offer was fetched, and
        whose address and generation were echoed by the NIC. */
     if(id>=BCM_RX_BUFFERS||r->rx_owner[id]!=2||d->opaque!=r->cookie[id]||
-       d->addr_hi||d->addr_lo!=rx_addr(r,id)||!(flags&BCM_END)){
+       d->addr_hi||d->addr_lo!=rx_addr(r,id)||!(flags&BCM_END)||(flags&BCM_OTHER_RING)){
         fail(r);return -1;
     }
     /* Normal frame errors and unsupported VLANs drop; never hand partial
        bytes, CRC, or oversized frames to the protocol stack. */
-    int valid=!(flags&(BCM_FRAME_ERROR|BCM_VLAN))&&n>=BCM_MIN_FRAME+BCM_FCS&&
+    int valid=!(flags&(BCM_FRAME_ERROR|BCM_VLAN))&&!(d->error_vlan&0xffff0000u)&&n>=BCM_MIN_FRAME+BCM_FCS&&
               n<=BCM_MAX_FRAME+BCM_FCS&&n-BCM_FCS<=capacity;
+    if(valid){
+        unsigned type=((unsigned)r->dma->rx_buf[id][12]<<8)|r->dma->rx_buf[id][13];
+        if(type==0x8100u||type==0x88a8u)valid=0;
+    }
     if(valid)for(unsigned i=0;i<n-BCM_FCS;i++)p[i]=r->dma->rx_buf[id][i];
-    r->rx_owner[id]=0;
+    r->rx_owner[id]=0;r->rx_inflight--;
     r->ret_cons=advance(r->ret_cons,BCM_RX_COUNT);
     if(!post(r,id)||!bell(r,BCM_RETURN_CONSUMER,r->ret_cons)||
        !bell(r,BCM_RX_PRODUCER,r->rx_prod))return -1;
@@ -131,3 +141,4 @@ int bcm_legacy_status(const volatile uint32_t words[8],struct bcm_snapshot *s){
     s->rx_cons=rx>>16;s->tx_cons=txret>>16;s->ret_prod=txret&0xffff;
     return s->rx_cons<BCM_RX_COUNT&&s->tx_cons<BCM_TX_COUNT&&s->ret_prod<BCM_RX_COUNT;
 }
+

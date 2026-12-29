@@ -1,6 +1,7 @@
 #include "pci.h"
 #include "bcm57785-control.h"
 #include "bcm57785-reset.h"
+#include "bcm57785-hw.h"
 #include "ar9287-eeprom.h"
 #include "ar9287-scan.h"
 #include "memory.h"
@@ -452,6 +453,10 @@ struct bcm_link_context {
     struct bcm_own_detail detail;
     struct bcm_access_trace access;
 };
+/* Only a successful, fully isolated build-55 link session is reusable.
+ * The mapping is never cached across shell commands. */
+static struct bcm_link_context bcm_link_session;
+static int bcm_link_session_valid;
 static uint32_t bcm_mmio(struct bcm_link_context *c,unsigned off){
     return *(volatile uint32_t *)(c->mmio+off);
 }
@@ -875,6 +880,9 @@ int bcm_pci_link_start(struct bcm_link_result *r){
         }
         link_done:
         r->ownership=c.detail;r->access=c.access;
+        if(ok&&r->stage==BCM_LINK_UP){
+            bcm_link_session=c;bcm_link_session.mmio=NULL;bcm_link_session_valid=1;
+        }
         vm_mmio_unmap();
         return ok;
     }
@@ -883,3 +891,64 @@ int bcm_pci_link_start(struct bcm_link_result *r){
 
 
 
+
+
+/* Physical build 56: pin and initialize host descriptors after successful
+ * build-55 link isolation. Never publish their addresses or enable BME:
+ * link ownership does not certify firmware reset, FTQ or RCB ownership. */
+static struct bcm_rings bcm_physical_rings;
+static uint64_t bcm_physical_arena;
+static int bcm_prepare_guard(void *arg){return bcm_link_safe(arg);}
+static int bcm_prepare_read(void *arg,enum bcm_space space,unsigned reg,uint32_t *out){
+    if(space!=BCM_MMIO||!out||reg>=0x8000u||(reg&3u))return 0;
+    *out=bcm_mmio(arg,reg);return *out!=UINT32_MAX;
+}
+static int bcm_no_snapshot(void *arg,struct bcm_snapshot *s){(void)arg;(void)s;return 0;}
+static int bcm_no_notify(void *arg,enum bcm_mailbox mb,unsigned n){
+    (void)arg;(void)mb;(void)n;return 0;
+}
+int bcm_pci_dma_prepare(struct bcm_dma_result *r){
+    if(!r)return 0;
+    *r=(struct bcm_dma_result){0};
+    if(bcm_physical_arena){r->stage=BCM_DMA_REBOOT;return 0;}
+    if(!bcm_link_session_valid){
+        struct bcm_link_result link;
+        if(!bcm_pci_link_start(&link)||!bcm_link_session_valid){
+            r->stage=BCM_DMA_LINK_REQUIRED;return 0;
+        }
+    }
+    struct bcm_link_context c=bcm_link_session;
+    uint64_t base;
+    r->stage=BCM_DMA_ISOLATION;
+    if(!bcm_probe_decode(c.cmd,c.bar,c.hi,&base))return 0;
+    c.mmio=vm_mmio_map_bcm(base);
+    if(!c.mmio)return 0;
+    c.start=timer_ticks();
+    unsigned bad=0;uint32_t value=0;
+    int ok=0;
+    if(!bcm_link_safe(&c)||!bcm_link_firmware(&c)||!bcm_link_safe(&c))goto done;
+    r->stage=BCM_DMA_QUEUE_BUSY;
+    if(!bcm_dma_queues_idle(&c,bcm_prepare_guard,bcm_prepare_read,&bad,&value)){
+        r->reg=bad;r->observed=value;goto done;
+    }
+    r->stage=BCM_DMA_NO_MEMORY;
+    unsigned pages=(sizeof(struct bcm_dma)+PMM_PAGE-1)/PMM_PAGE;
+    uint64_t phys=pmm_alloc_contiguous(0x100000u,PMM_LOW_LIMIT,pages);
+    if(!phys)goto done;
+    /* Pin for this boot; no address is written to the NIC in this phase. */
+    bcm_physical_arena=phys;
+    struct bcm_ring_io io={NULL,bcm_no_snapshot,bcm_no_notify};
+    r->stage=BCM_DMA_ISOLATION;
+    if(!bcm_rings_prepare(&bcm_physical_rings,(volatile struct bcm_dma *)(uintptr_t)phys,phys,&io)||
+       !bcm_link_safe(&c)||
+       !bcm_dma_queues_idle(&c,bcm_prepare_guard,bcm_prepare_read,&bad,&value)){
+        bcm_rings_detach(&bcm_physical_rings);r->reg=bad;r->observed=value;goto done;
+    }
+    /* Detach deliberately: this arena has no live network callbacks. */
+    bcm_rings_detach(&bcm_physical_rings);
+    r->stage=BCM_DMA_PREPARED;r->base=phys;r->pages=pages;ok=1;
+done:
+    if(!ok&&c.detail.reason){r->reg=c.detail.reg;r->observed=c.detail.value;}
+    vm_mmio_unmap();
+    return ok;
+}

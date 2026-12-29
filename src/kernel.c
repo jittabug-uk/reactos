@@ -205,6 +205,21 @@ static void shell_bcminfo(void){
     logstr("MAC LINK INDICATION: ");logstr(p.tx_status&8?"UP\n":"DOWN\n");
     logstr("NO DMA, MDIO TRANSACTIONS OR DISK WRITES\n");
 }
+static void shell_bcmdma(void){
+    struct bcm_dma_result r;
+    if(bcm_pci_dma_prepare(&r)){
+        logstr("[OK] BCM57785 HOST DMA ARENA PREPARED (BUILD 56)\n");
+        field("PHYSICAL BASE: ",r.base);field("PAGES: ",r.pages);
+        logstr("512 TX / 512 RX / 512 RETURN DESCRIPTORS; 511 RX BUFFERS\n");
+    }else{
+        static const char *const reasons[]={"LINK INITIALIZATION REQUIRED OR REFUSED",
+            "ISOLATION REFUSED","QUEUE ENGINE NOT IDLE","NO CONTIGUOUS LOW MEMORY",
+            "ARENA ALREADY PINNED; REBOOT REQUIRED","PREPARED"};
+        logstr("BCMDMA REFUSED: ");logstr(reasons[r.stage]);emit('\n');
+        if(r.reg){field("REGISTER: ",r.reg);field("OBSERVED: ",r.observed);}
+    }
+    logstr("NO DMA ADDRESSES PUBLISHED; NO PACKETS SENT.\n");
+}
 static void shell_bcmlink(void){
     struct bcm_link_result r;
     int ok=bcm_pci_link_start(&r);
@@ -1373,7 +1388,7 @@ static void command_execute(char *line){
         shell_volumes(disk);return;
     }
     if(next_word(&args)){logstr("UNEXPECTED COMMAND ARGUMENT\n");return;}
-    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO BCMLINK WIFIINFO WIFIROM CANCEL ABOUT CLEAR HALT\n");
+    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO BCMLINK BCMDMA WIFIINFO WIFIROM CANCEL ABOUT CLEAR HALT\n");
     else if(equal(cmd,"mem"))shell_memory();
     else if(equal(cmd,"ticks")){logstr("PIT TICKS: ");logdec(timer_ticks());emit('\n');}
     else if(equal(cmd,"cpu"))log_cpu();
@@ -1381,6 +1396,7 @@ static void command_execute(char *line){
     else if(equal(cmd,"netdevices"))shell_netdevices();
     else if(equal(cmd,"bcminfo"))shell_bcminfo();
     else if(equal(cmd,"bcmlink"))shell_bcmlink();
+    else if(equal(cmd,"bcmdma"))shell_bcmdma();
     else if(equal(cmd,"wifiinfo"))shell_wifiinfo();
     else if(equal(cmd,"wifirom"))shell_wifirom();
     else if(equal(cmd,"nettest"))shell_nettest();
@@ -1634,5 +1650,6 @@ __attribute__((noreturn)) void kernel_main(uint32_t magic,uint32_t info){
     if(cmd&&contains_word(cmd+8,read32(cmd+4)-8,"desktop"))desktop_session();
     shell_loop();
 }
+
 
 

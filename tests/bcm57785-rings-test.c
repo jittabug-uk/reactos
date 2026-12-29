@@ -50,15 +50,15 @@ static unsigned enqueue_rx(const uint8_t *frame,unsigned bytes,unsigned flags){
 int main(void){
     uint8_t data[BCM_BUF_BYTES],out[BCM_BUF_BYTES];memset(data,0x5a,sizeof(data));
     reset();
-    for(unsigned i=0;i<31;i++)assert(!link.send(link.context,data,14));
-    assert(f.tx_prod==31&&link.send(link.context,data,14)<0);
+    for(unsigned i=0;i<BCM_TX_COUNT-1;i++)assert(!link.send(link.context,data,14));
+    assert(f.tx_prod==BCM_TX_COUNT-1&&link.send(link.context,data,14)<0);
     assert(dma.tx[0].addr_hi==0&&dma.tx[0].addr_lo==base+offsetof(struct bcm_dma,tx_buf));
     assert(dma.tx[0].len_flags==((60u<<16)|0x84));
     assert(!memcmp(dma.tx_buf[0],data,14));
     for(unsigned i=14;i<60;i++)assert(!dma.tx_buf[0][i]);
     /* Reclaim exactly those descriptors hardware reports. */
-    f.s.tx_cons=31;
-    for(unsigned i=0;i<200;i++){
+    f.s.tx_cons=BCM_TX_COUNT-1;
+    for(unsigned i=0;i<1100;i++){
         assert(!link.send(link.context,data,1514));
         f.s.tx_cons=f.tx_prod;
     }
@@ -77,6 +77,14 @@ int main(void){
     enqueue_rx(data,1519,4);assert(link.recv(link.context,out,sizeof(out))==0);
     enqueue_rx(data,64,4);assert(link.recv(link.context,out,10)==0);
     assert(link.recv(link.context,out,sizeof(out))==0);
+    unsigned err=enqueue_rx(data,64,4);dma.ret[err].error_vlan=0x10000;
+    assert(link.recv(link.context,out,sizeof(out))==0);
+    data[12]=0x81;data[13]=0;enqueue_rx(data,64,4);
+    assert(link.recv(link.context,out,sizeof(out))==0);data[12]=data[13]=0x5a;
+    reset();enqueue_rx(data,64,0x24);assert(link.recv(link.context,out,sizeof(out))<0&&rings.fault);
+    reset();f.s.ret_prod=1;assert(link.recv(link.context,out,sizeof(out))<0&&rings.fault);
+    reset();f.s.rx_cons=1;f.s.ret_prod=2;assert(link.recv(link.context,out,sizeof(out))<0&&rings.fault);
+    reset();
     /* Bad addresses, stale ownership, unexpected hardware indices are fatal. */
     unsigned j=enqueue_rx(data,64,4);dma.ret[j].addr_lo++;
     assert(link.recv(link.context,out,sizeof(out))<0&&rings.fault);
@@ -97,3 +105,4 @@ int main(void){
     status[0]=0;status[2]=512u<<16;assert(!bcm_legacy_status(status,&s));
     puts("PASS: BCM57785 descriptor and status layouts, DMA bounds, TX full/wrap, RX wrap/FCS, stale cookies, bad addresses, fail closed");
 }
+

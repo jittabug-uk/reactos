@@ -19,6 +19,11 @@ struct bcm_hw_io {
     /* Obtain an ordered, coherent 32-byte legacy status snapshot. */
     int (*snapshot)(void *,uint32_t words[8]);
 };
+/* Additional BCM57765-family queue engine check after the PCI/MAC/RDMA/
+ * WDMA/coalescing isolation gates. This does NOT establish reset ownership. */
+int bcm_dma_queues_idle(void *ctx,int (*guard)(void *),
+    int (*read)(void *,enum bcm_space,unsigned,uint32_t *),
+    unsigned *failed_reg,uint32_t *observed);
 enum bcm_hw_state { BCM_HW_NEW, BCM_HW_STAGED, BCM_HW_LIVE, BCM_HW_FAULT };
 struct bcm_hw {
     struct bcm_hw_io io;
@@ -34,3 +39,4 @@ int bcm_hw_stage(struct bcm_hw *,const struct bcm_hw_io *,
 int bcm_hw_attach(struct bcm_hw *,const uint8_t mac[6],struct network_link *);
 void bcm_hw_quarantine(struct bcm_hw *);
 #endif
+

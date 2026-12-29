@@ -61,6 +61,25 @@ uint64_t pmm_alloc_range(uint64_t min,uint64_t max){
     }
     return 0;
 }
+/* Allocate only a wholly free extent; failure leaves all pages unchanged.
+ * The kernel allocator is serialized by its caller, as for single pages. */
+uint64_t pmm_alloc_contiguous(uint64_t min,uint64_t max,unsigned pages){
+    if(max>PMM_LIMIT)max=PMM_LIMIT;
+    if(!pages||pages>available||min>=max)return 0;
+    uint64_t first=(min+PMM_PAGE-1)/PMM_PAGE,last=max/PMM_PAGE;
+    if(!first)first=1;
+    unsigned run=0;
+    for(uint64_t p=first;p<last;p++){
+        if((eligible[p/64]&~allocated[p/64])&mask(p))run++;
+        else run=0;
+        if(run==pages){
+            uint64_t start=p+1-pages;
+            for(uint64_t q=start;q<=p;q++)allocated[q/64]|=mask(q);
+            available-=pages;return start*PMM_PAGE;
+        }
+    }
+    return 0;
+}
 uint64_t pmm_alloc(void){return pmm_alloc_range(0,PMM_LIMIT);}
 int pmm_free(uint64_t a){
     if(!a||a>=PMM_LIMIT||(a%PMM_PAGE))return 0;

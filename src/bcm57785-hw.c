@@ -62,6 +62,23 @@
 #define RETURN_RINGS 4u
 _Static_assert(sizeof(((struct bcm_dma *)0)->status)>=80,"reserve full legacy status capacity");
 
+/* Queue engine register addresses and reset/enable mask from TG3/BGE.
+ * Exclude 5700-only blocks, memory arbiter and buffer manager: the latter
+ * are needed for SRAM access on this family. No writes or reset here. */
+int bcm_dma_queues_idle(void *ctx,int (*guard)(void *),
+    int (*read)(void *,enum bcm_space,unsigned,uint32_t *),
+    unsigned *failed_reg,uint32_t *observed){
+    static const unsigned modes[]={0x2c00,0x2000,0x2400,0x2800,0x3000,
+                                  0x1400,0x1800,0x0c00,0x1000,0x1c00};
+    if(!guard||!read||!failed_reg||!observed)return 0;
+    for(unsigned i=0;i<sizeof(modes)/sizeof(modes[0]);i++){
+        *failed_reg=modes[i];*observed=UINT32_MAX;
+        if(!guard(ctx)||!read(ctx,BCM_MMIO,modes[i],observed)||
+           *observed==UINT32_MAX||(*observed&3u))return 0;
+    }
+    *failed_reg=0;*observed=0;
+    return guard(ctx);
+}
 void bcm_hw_quarantine(struct bcm_hw *h){
     if(h){h->state=BCM_HW_FAULT;bcm_rings_detach(&h->rings);}
 }
@@ -79,8 +96,9 @@ static int stage_write(struct bcm_hw *h,enum bcm_space s,unsigned reg,uint32_t v
     return h->io.quiescent(h->io.ctx)&&checked(h,s,reg,value);
 }
 static int rcb(struct bcm_hw *h,enum bcm_space s,unsigned reg,uint32_t base,uint32_t flags,uint32_t nic){
-    return stage_write(h,s,reg,0)&&stage_write(h,s,reg+4,base)&&
-           stage_write(h,s,reg+8,flags)&&stage_write(h,s,reg+12,nic);
+    return stage_write(h,s,reg+8,DISABLED)&&stage_write(h,s,reg,0)&&
+           stage_write(h,s,reg+4,base)&&stage_write(h,s,reg+12,nic)&&
+           stage_write(h,s,reg+8,flags);
 }
 static int notify(void *ctx,enum bcm_mailbox mb,unsigned next){
     struct bcm_hw *h=ctx;
@@ -125,6 +143,8 @@ int bcm_hw_stage(struct bcm_hw *h,const struct bcm_hw_io *io,
        (mode&(HOST_SEND|ENDIAN_MASK))!=(HOST_SEND|ENDIAN_MODE)||
        !read_reg(h,BCM_MMIO,HC_MODE,&hc)||(hc&HC_RESET_ENABLE)||
        !read_reg(h,BCM_MMIO,RX_JUMBO_FLAGS,&jumbo))return fail(h);
+    unsigned bad;uint32_t observed;
+    if(!bcm_dma_queues_idle(io->ctx,io->quiescent,io->read,&bad,&observed))return fail(h);
     struct bcm_ring_io ringio={h,snapshot,notify};
     if(!bcm_rings_prepare(&h->rings,d,phys,&ringio))return fail(h);
     uint32_t base=h->rings.phys;
@@ -166,3 +186,4 @@ int bcm_hw_attach(struct bcm_hw *h,const uint8_t mac[6],struct network_link *lin
     if(!bcm_rings_link(&h->rings,mac,link))return fail(h);
     return 1;
 }
+

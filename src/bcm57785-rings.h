@@ -8,7 +8,7 @@
  * A future PCI backend must independently configure and verify this mode,
  * reserve the coherent DMA arena until device shutdown is confirmed, and
  * supply an ordered status snapshot and mailbox writes. */
-#define BCM_TX_COUNT 32u
+#define BCM_TX_COUNT 512u
 #define BCM_RX_COUNT 512u
 #define BCM_BUF_BYTES 2048u
 #define BCM_MAX_FRAME 1514u
@@ -40,7 +40,7 @@ struct bcm_rings {
     volatile struct bcm_dma *dma;
     struct bcm_ring_io io;
     uint32_t phys, cookie[BCM_RX_BUFFERS], next_cookie;
-    unsigned tx_prod, tx_cons, rx_prod, rx_cons, ret_cons;
+    unsigned tx_prod, tx_cons, rx_prod, rx_cons, ret_cons, rx_inflight;
     /* 0: free, 1: descriptor offered, 2: descriptor fetched by NIC */
     uint8_t rx_owner[BCM_RX_BUFFERS];
     uint16_t rx_id[BCM_RX_COUNT];
@@ -54,3 +54,4 @@ int bcm_rings_link(struct bcm_rings *, const uint8_t mac[6], struct network_link
 void bcm_rings_detach(struct bcm_rings *); /* blocks callbacks; NOT a device shutdown */
 int bcm_legacy_status(const volatile uint32_t words[8], struct bcm_snapshot *);
 #endif
+

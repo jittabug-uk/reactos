@@ -46,5 +46,22 @@ int main(void) {
     assert(pmm_free_count()==(PMM_LIMIT-0x100000)/4096);
     pmm_reserve(0,UINT64_MAX);
     assert(!pmm_free_count());
+    pmm_reset();
+    pmm_add_usable(0x100000,0x800000);
+    pmm_reserve(0x300000,4096);
+    unsigned free_before=pmm_free_count();
+    assert(!pmm_alloc_contiguous(0x100000,0x500000,513));
+    assert(!pmm_alloc_contiguous(0,PMM_LOW_LIMIT,0));
+    assert(pmm_free_count()==free_before);
+    uint64_t arena=pmm_alloc_contiguous(0x100000,PMM_LOW_LIMIT,523);
+    assert(arena==0x301000&&pmm_free_count()==free_before-523);
+    assert(pmm_alloc_range(arena,arena+523*PMM_PAGE)==0);
+    assert(!pmm_alloc_contiguous(UINT64_MAX,UINT64_MAX,1));
+    pmm_reset();
+    pmm_add_usable(0xffffe000,0x4000);
+    assert(!pmm_alloc_contiguous(0,PMM_LOW_LIMIT,3));
+    assert(pmm_alloc_contiguous(0,PMM_LOW_LIMIT,2)==0xffffe000);
+    assert(pmm_free_count()==2);
     puts("PASS: PMM low/high allocation, alignment, overlap, reserved pages, 64 GiB limit");
 }
+

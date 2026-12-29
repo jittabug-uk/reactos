@@ -8,6 +8,7 @@ void pmm_reset(void);
 void pmm_add_usable(uint64_t base,uint64_t len);
 void pmm_reserve(uint64_t base,uint64_t len);
 uint64_t pmm_alloc_range(uint64_t min,uint64_t max);
+uint64_t pmm_alloc_contiguous(uint64_t min,uint64_t max,unsigned pages);
 uint64_t pmm_alloc(void); /* zero = allocation failed */
 int pmm_free(uint64_t address);
 uint32_t pmm_free_count(void);
@@ -22,3 +23,4 @@ volatile uint8_t *vm_mmio_map_ar9287(uint64_t base);
 void vm_mmio_unmap(void);
 volatile uint8_t *vm_mmio_map_bcm(uint64_t base);
 #endif
+

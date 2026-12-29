@@ -1079,3 +1079,43 @@ refusal, ignored writes, no selected-data writes, CF8 restoration and
 continued firmware/DMA refusal. This is not proof of physical SRAM
 or PHY operation. Trace revision 54 shows both selector views before
 and after within BCMLINK, keeping the absent-device QEMU output intact.
+
+### Build 56 — BCM57785 physical DMA preparation (not wire traffic)
+
+Build 55's link-only initialization and ownership checks remain unchanged.
+`BCMDMA` reuses a successful isolated link session (or initializes it once
+on a fresh boot), checks the live PCI command, host access, bootcode and
+queue engine isolation, then allocates a contiguous low-32-bit physical
+DMA arena from firmware-approved, identity-mapped RAM. The arena holds
+512 TX, 512 standard RX and 512 return descriptors, 511 RX buffers, TX
+buffers and the aligned legacy status block. It remains pinned for the
+boot. No address is published to the NIC, no engine is enabled and BME
+remains off. It deliberately does not attach network callbacks.
+A queue that is enabled, resetting, unreadable or whose ownership changes
+causes refusal, not an attempt to clear an unknown queue.
+
+Register/geometry cross-checks: Linux TG3
+([tg3.c](https://github.com/torvalds/linux/blob/v6.12/drivers/net/ethernet/broadcom/tg3.c),
+[tg3.h](https://github.com/torvalds/linux/blob/v6.12/drivers/net/ethernet/broadcom/tg3.h),
+GPL-2.0) and OpenBSD BGE
+([if_bge.c](https://github.com/openbsd/src/blob/master/sys/dev/pci/if_bge.c),
+[if_bgereg.h](https://github.com/openbsd/src/blob/master/sys/dev/pci/if_bgereg.h)).
+The new ring and preflight changes are original implementations of
+register/interface facts; no Linux implementation copied. Existing BGE
+attribution retained. TG3 uses 512 TX slots and BGE documents
+128/256/512, not 32. The queue mode checks follow their family-specific
+stop lists, excluding old 5700-only blocks and the SRAM memory arbiter.
+The RCB model disables each ring before changing its addresses and writes
+the final flags last. RX validates return producer against fetched
+buffers, rejects unexpected jumbo/mini returns, error bits and unsupported
+VLANs; regression tests cover geometry, wraps, ownership, error/drop
+paths, invalid status and contiguous allocation across reserved holes.
+
+Physical MAC TX/RX, ARP, DHCP and ping are **not yet enabled** on BCM57785.
+A PHY link and bootcode signature do not certify that firmware-owned
+descriptor addresses and FTQs have been reset. The next activation stage
+must establish complete chip reset/firmware handover, PCI restoration,
+FTQ and buffer management setup, MAC mode, errata and engine start/stop,
+and verify all hardware RCB/status and DMA isolation conditions before
+bus mastering can be enabled. The existing register and Ethernet models
+continue to exercise TX/RX without exposing unverified physical DMA.

@@ -15,4 +15,9 @@ uint32_t pci_usb_read(unsigned,unsigned);
 int pci_usb_write(unsigned,unsigned,uint32_t);
 int pci_usb_enable_master(unsigned);
 int pci_rtl8139_master(unsigned index,int enable);
+enum bcm_dma_stage { BCM_DMA_LINK_REQUIRED, BCM_DMA_ISOLATION, BCM_DMA_QUEUE_BUSY,
+    BCM_DMA_NO_MEMORY, BCM_DMA_REBOOT, BCM_DMA_PREPARED };
+struct bcm_dma_result { enum bcm_dma_stage stage; uint32_t reg,observed,pages; uint64_t base; };
+int bcm_pci_dma_prepare(struct bcm_dma_result *);
 #endif
+
