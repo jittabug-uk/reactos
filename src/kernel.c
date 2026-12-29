@@ -19,6 +19,7 @@
 #include "storage.h"
 #include "network.h"
 #include "rtl8139.h"
+#include "bcm57785-control.h"
 #define MULTIBOOT2_MAGIC 0x36d76289U
 #define MAP_LIMIT 0x100000000ULL
 #define MAX_MBI 0x100000U
@@ -169,6 +170,19 @@ static void shell_netdhcp(void){
     int closed=rtl8139_pci_close();
     logstr(closed?"[OK] RTL8139 DETACHED; DMA DISABLED\n":"[FAIL] RTL8139 DMA SHUTDOWN\n");
     logstr("VIRTUAL NETWORK DIAGNOSTIC ONLY; NO DISK WRITES\n");
+}
+static void shell_bcminfo(void){
+    struct bcm_probe p;
+    if(!bcm_pci_probe(&p)){
+        logstr("BCMINFO REFUSED: NO SAFE BCM57785 MMIO MAPPING\n");return;
+    }
+    logstr("[OK] BCM57785 PASSIVE REGISTER READ\n");
+    field("PCI REVISION: ",p.revision);field("MMIO BAR: ",p.bar);
+    logstr("MAC PROGRAMMED: ");logstr(p.mac_valid?"YES\n":"NO\n");
+    field("MII MODE: ",p.mi_mode);field("MII STATUS: ",p.mi_status);
+    field("TX STATUS: ",p.tx_status);
+    logstr("MAC LINK INDICATION: ");logstr(p.tx_status&8?"UP\n":"DOWN\n");
+    logstr("NO DMA, MDIO TRANSACTIONS OR DISK WRITES\n");
 }
 static void shell_netdevices(void){
     unsigned n=0;
@@ -1236,12 +1250,13 @@ static void command_execute(char *line){
         shell_volumes(disk);return;
     }
     if(next_word(&args)){logstr("UNEXPECTED COMMAND ARGUMENT\n");return;}
-    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP CANCEL ABOUT CLEAR HALT\n");
+    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO CANCEL ABOUT CLEAR HALT\n");
     else if(equal(cmd,"mem"))shell_memory();
     else if(equal(cmd,"ticks")){logstr("PIT TICKS: ");logdec(timer_ticks());emit('\n');}
     else if(equal(cmd,"cpu"))log_cpu();
     else if(equal(cmd,"pci"))shell_pci();
     else if(equal(cmd,"netdevices"))shell_netdevices();
+    else if(equal(cmd,"bcminfo"))shell_bcminfo();
     else if(equal(cmd,"nettest"))shell_nettest();
     else if(equal(cmd,"netdhcp"))shell_netdhcp();
     else if(equal(cmd,"disks"))shell_disks();

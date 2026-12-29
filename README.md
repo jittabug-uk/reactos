@@ -653,3 +653,21 @@ jumbo/RSS/EAV/offload disabled, and hold DMA memory until device shutdown is
 confirmed. Detach only disables the software callbacks, not hardware DMA.
 Do not instantiate or activate this backend until those prerequisites have
 been tested. Existing virtual RTL8139 transport remains unchanged.
+
+### Broadcom management interface and passive hardware probe
+
+The next checkpoint adds bounded Clause 22 MDIO transactions at the documented
+fixed internal PHY address, temporary autopoll suspension, timeout quarantine
+and conservative 10/100/1000 link resolution from PHY status and advertisements.
+These functions have register-model tests but are **not yet invoked on hardware**:
+the active controller reset/firmware handoff and DMA setup remain prerequisites.
+The explicit shell command `BCMINFO` checks the exact Acer PCI ID, existing
+memory decoding, D0 and the standard 64 KiB BAR geometry before mapping only
+the first 4 KiB read-only. It reports PCI revision, BAR, MAC-programmed flag,
+MII mode/status and TX status. A refused probe does not enable PCI resources.
+It neither initiates MDIO nor changes NIC configuration, enables DMA or writes
+to a disk. The MAC link indicator is a passive firmware register sample, not
+proof of operational networking. The next stage is revision-specific ownership
+and reset plus tested register programming and DMA shutdown. See Broadcom
+57785-PG103-R, sections 7, 9 and 10 (MAC address setup, PCI configuration
+and Ethernet link configuration).

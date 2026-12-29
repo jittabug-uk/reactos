@@ -1,0 +1,100 @@
+#include "bcm57785-control.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+struct fixture {
+    uint32_t mode, cmd, a,b, mi,tx;
+    uint16_t phy[32];
+    unsigned busy, writes, transactions, delays, status_reads;
+    int stuck, stuck_after_submit, miss, refuse_mode, bad_read, latch_low, drop_last;
+};
+static int read_mock(void *v,unsigned reg,uint32_t *out){
+    struct fixture *f=v;
+    if(f->bad_read)return 0;
+    switch(reg){
+    case BCM_MI_MODE:*out=f->mode;break;
+    case BCM_MI_COMM:
+        if(f->stuck||f->busy){if(f->busy)f->busy--;*out=f->cmd|BCM_MI_BUSY;}
+        else *out=f->cmd&~BCM_MI_BUSY;
+        break;
+    case 0x410:*out=f->a;break;
+    case 0x414:*out=f->b;break;
+    case 0x450:*out=f->mi;break;
+    case 0x460:*out=f->tx;break;
+    default:return 0;
+    }
+    return 1;
+}
+static int write_mock(void *v,unsigned reg,uint32_t val){
+    struct fixture *f=v;f->writes++;
+    if(reg==BCM_MI_MODE){if(!f->refuse_mode)f->mode=val;return 1;}
+    assert(reg==BCM_MI_COMM&&!(f->mode&BCM_MI_POLL)&&!f->busy&&!f->stuck);
+    assert(((val>>21)&31)==1);
+    unsigned r=(val>>16)&31;
+    f->transactions++;f->busy=2;if(f->stuck_after_submit)f->stuck=1;
+    if((val&0x0c000000u)==0x04000000u){
+        f->phy[r]=(uint16_t)val;f->cmd=val;
+    }else{
+        assert((val&0x0c000000u)==0x08000000u);
+        uint16_t data=f->phy[r];
+        if(r==1){
+            f->status_reads++;
+            if((f->latch_low&&f->status_reads==1)||(f->drop_last&&f->status_reads==3))data&=~4u;
+        }
+        f->cmd=(val&0xffff0000u)|data|(f->miss?BCM_MI_FAILED:0);
+    }
+    return 1;
+}
+static void delay_mock(void *v,unsigned us){
+    struct fixture *f=v;assert(us==10||us==80);f->delays++;
+}
+static struct bcm_control make_control(struct fixture *f){
+    return (struct bcm_control){f,read_mock,write_mock,delay_mock,0};
+}
+static void setup(struct fixture *f){
+    memset(f,0,sizeof(*f));f->mode=0xc0010;f->phy[2]=0x0362;f->phy[3]=0x5d10;
+    f->phy[0]=0x1000;f->phy[1]=0x012c;f->phy[4]=0x01e1;f->phy[5]=0x41e1;
+    f->phy[9]=0x300;f->phy[10]=0xc00;
+}
+int main(void){
+    struct fixture f;setup(&f);struct bcm_control c=make_control(&f);
+    uint16_t n=0;assert(bcm_phy_read(&c,2,&n)&&n==0x362&&f.mode==0xc0010&&f.transactions==1);
+    assert(bcm_phy_write(&c,4,0x101)&&f.phy[4]==0x101&&f.mode==0xc0010);
+    assert(!bcm_phy_read(&c,32,&n)&&f.transactions==2);
+    f.miss=1;n=0x1234;assert(!bcm_phy_read(&c,2,&n)&&n==0x1234&&!c.fault&&f.mode==0xc0010);
+    setup(&f);c=make_control(&f);f.stuck=1;
+    assert(!bcm_phy_read(&c,2,&n)&&c.fault&&f.transactions==0&&!(f.mode&BCM_MI_POLL));
+    unsigned writes=f.writes;assert(!bcm_phy_read(&c,2,&n)&&f.writes==writes&&f.delays<=201);
+    setup(&f);c=make_control(&f);f.stuck_after_submit=1;
+    assert(!bcm_phy_read(&c,2,&n)&&c.fault&&f.transactions==1&&!(f.mode&BCM_MI_POLL));
+    writes=f.writes;assert(!bcm_phy_write(&c,0,0x1000)&&f.writes==writes);
+    setup(&f);c=make_control(&f);f.refuse_mode=1;
+    assert(!bcm_phy_read(&c,2,&n)&&c.fault&&!f.transactions);
+    setup(&f);c=make_control(&f);f.bad_read=1;
+    assert(!bcm_phy_read(&c,2,&n)&&c.fault&&!f.writes);
+    struct bcm_phy_link link;
+    setup(&f);c=make_control(&f);f.latch_low=1;
+    assert(bcm_phy_link_read(&c,&link)&&link.link_up&&link.resolved&&link.mbps==1000&&link.full_duplex);
+    setup(&f);c=make_control(&f);f.phy[9]=0;assert(bcm_phy_link_read(&c,&link)&&link.mbps==100&&link.full_duplex);
+    setup(&f);c=make_control(&f);f.phy[9]=0;f.phy[4]=0x21;
+    assert(bcm_phy_link_read(&c,&link)&&link.mbps==10&&!link.full_duplex);
+    setup(&f);c=make_control(&f);f.phy[1]&=~0x20;assert(bcm_phy_link_read(&c,&link)&&link.link_up&&!link.resolved);
+    setup(&f);c=make_control(&f);f.phy[5]&=~0x4000;assert(bcm_phy_link_read(&c,&link)&&!link.resolved);
+    setup(&f);c=make_control(&f);f.drop_last=1;assert(bcm_phy_link_read(&c,&link)&&!link.link_up&&!link.resolved);
+    setup(&f);c=make_control(&f);f.phy[0]=0x2100;assert(bcm_phy_link_read(&c,&link)&&link.mbps==100&&link.full_duplex);
+    setup(&f);c=make_control(&f);f.phy[0]=0x0800;assert(bcm_phy_link_read(&c,&link)&&!link.link_up);
+    setup(&f);c=make_control(&f);f.phy[2]=0xffff;assert(!bcm_phy_link_read(&c,&link));
+    setup(&f);c=make_control(&f);f.a=0x0012;f.b=0x3456789a;f.mi=2;f.tx=8;
+    struct bcm_probe p={0};assert(bcm_probe_read(&c,&p)&&p.mac_valid&&p.mac[0]==0&&p.mac[5]==0x9a&&!f.writes&&p.tx_status==8);
+    f.a=0x0112;assert(bcm_probe_read(&c,&p)&&!p.mac_valid);
+    f.a=f.b=0;assert(bcm_probe_read(&c,&p)&&!p.mac_valid);
+    uint64_t base=0;
+    assert(bcm_probe_decode(2,0xf0000004,0,&base)&&base==0xf0000000);
+    assert(bcm_probe_decode(2,0xf0000000,0,&base));
+    assert(!bcm_probe_decode(0,0xf0000000,0,&base));
+    assert(!bcm_probe_decode(2,0xf0000004,1,&base));
+    assert(!bcm_probe_decode(2,0xf0001000,0,&base));
+    assert(!bcm_probe_decode(2,0xf0000001,0,&base));
+    puts("BCM57785 CONTROL: MDIO, link resolution, timeout quarantine, passive BAR and MAC checks passed");
+    return 0;
+}

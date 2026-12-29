@@ -1,0 +1,41 @@
+#ifndef NINJA_BCM57785_CONTROL_H
+#define NINJA_BCM57785_CONTROL_H
+#include <stdint.h>
+
+/* Dedicated management interface: caller must already own the MAC and have
+ * initialized its clocks/MMIO. Callbacks are serialized; writes must be
+ * flushed by a subsequent register read. No DMA or PCI writes here. */
+struct bcm_control {
+    void *ctx;
+    int (*read)(void *,unsigned,uint32_t *);
+    int (*write)(void *,unsigned,uint32_t);
+    void (*delay_us)(void *,unsigned);
+    int fault; /* timeout/I/O uncertainty: no more commands until device reset */
+};
+#define BCM_MI_COMM 0x44cu
+#define BCM_MI_MODE 0x454u
+#define BCM_MI_POLL 0x10u
+#define BCM_MI_BUSY 0x20000000u
+#define BCM_MI_FAILED 0x10000000u
+int bcm_phy_read(struct bcm_control *,unsigned,uint16_t *);
+int bcm_phy_write(struct bcm_control *,unsigned,uint16_t);
+struct bcm_phy_link {
+    uint32_t id;
+    unsigned mbps;
+    int full_duplex, link_up, resolved;
+};
+/* Read a stable Clause 22 link advertisement, including latch-low status.
+ * A successful read need not mean link is up or negotiation resolved. */
+int bcm_phy_link_read(struct bcm_control *,struct bcm_phy_link *);
+
+/* Passive probe only: no management transactions or hardware writes. */
+struct bcm_probe {
+    uint8_t mac[6], revision;
+    uint32_t mi_mode, mi_status, tx_status;
+    uint64_t bar;
+    int mac_valid;
+};
+int bcm_probe_decode(uint32_t command,uint32_t bar0,uint32_t bar1,uint64_t *);
+int bcm_probe_read(struct bcm_control *,struct bcm_probe *);
+int bcm_pci_probe(struct bcm_probe *);
+#endif
