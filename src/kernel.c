@@ -230,7 +230,7 @@ static void shell_bcmlink(void){
         logstr(r.stage==BCM_LINK_UP?"[OK] PHY LINK UP ":"PHY LINK NOT RESOLVED ");
         logdec(r.link.mbps);logstr(" Mbps ");logstr(r.link.full_duplex?"FULL DUPLEX\n":"\n");
     }
-    logstr("BCMLINK HOST ACCESS REV 52\n");
+    if(r.stage!=BCM_LINK_REFUSED)logstr("BCMLINK HOST ACCESS REV 52\n");
     if(r.access.sampled){field("HOST CTRL BEFORE: ",r.access.host_before);field("HOST CTRL AFTER: ",r.access.host_after);}
     if(r.access.paths&1u)field("CONFIG SRAM SIG: ",r.access.config_sig);
     if(r.access.paths&2u)field("DIRECT SRAM SIG: ",r.access.direct_sig);
