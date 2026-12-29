@@ -139,6 +139,7 @@ def send_command(io,word):
     for key in [*word,"ret"]:
         if key==" ":key="spc"
         if key==".":key="dot"
+        if key=="/":key="slash"
         qmp_call(io,"send-key",{"keys":[{"type":"qcode","data":key}],"hold-time":50})
         time.sleep(.12)
 with (out/"qemu.log").open("wb") as qlog:
