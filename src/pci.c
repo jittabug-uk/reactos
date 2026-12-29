@@ -447,7 +447,7 @@ struct bcm_link_context {
     uint32_t bar,hi,chip;
     uint16_t cmd;
     uint64_t start;
-    int failed,firmware_verified,indirect,*attempted;
+    int failed,firmware_verified,indirect,selector_prepared,*attempted;
     uint32_t signature,configuration,window_target;
     struct bcm_own_detail detail;
     struct bcm_access_trace access;
@@ -503,8 +503,11 @@ static int bcm_host_stable(struct bcm_link_context *c){
        (actual&~1u)!=(c->access.host_after&~1u)||
        (bcm_mmio(c,0x68)&~1u)!=(actual&~1u)||(actual&0x8au)!=0x8au)
         return bcm_reject(c,BCM_OWN_HOST_ACCESS,0x68,actual);
-    if(!bcm_link_cfg(c,0x78,0,0,0,&base)||base||bcm_mmio(c,0x78))
+    if(!bcm_link_cfg(c,0x78,0,0,0,&base))
         return bcm_reject(c,BCM_OWN_HOST_ACCESS,0x78,base);
+    uint32_t mirror=bcm_mmio(c,0x78);
+    c->access.reg_after=base;c->access.reg_mmio_after=mirror;
+    if(base||mirror)return bcm_reject(c,BCM_OWN_HOST_ACCESS,0x78,base?base:mirror);
     return 1;
 }
 /* Read-only indirect SRAM via PCI configuration space, as in BGE and
@@ -533,6 +536,7 @@ static uint32_t bcm_port_in(void *arg,uint16_t port){(void)arg;return inl(port);
 static void bcm_port_out(void *arg,uint16_t port,uint32_t v){(void)arg;outl(port,v);}
 static int bcm_link_cfg(struct bcm_link_context *c,unsigned reg,int write,
                         uint32_t expected,uint32_t value,uint32_t *observed){
+    if(write&&reg==0x78&&c->chip!=0x57785100u)return 0;
     const struct pci_device *d=c->d;
     struct bcm_cfg_ports ports={0,bcm_port_in,bcm_port_out};
     uint32_t addr=0x80000000u|((uint32_t)d->bus<<16)|
@@ -567,9 +571,27 @@ static void bcm_link_delay(void *,unsigned);
 /* Access-only handoff, before firmware metadata is readable. The existing
  * MAC/DMA/PCIe gates must pass twice; BME is not changed until firmware
  * validation. No reset, arbiter enable, clock or PCI-state writes. */
+static int bcm_reg_selector_read(struct bcm_link_context *c,uint32_t *pci,uint32_t *mmio){
+    *pci=UINT32_MAX;
+    if(!bcm_link_cfg(c,0x78,0,0,0,pci))
+        return bcm_reject(c,BCM_OWN_HOST_ACCESS,0x78,*pci);
+    *mmio=bcm_mmio(c,0x78);
+    if(!c->access.reg_sampled){
+        c->access.reg_sampled=1;c->access.reg_before=*pci;
+        c->access.reg_mmio_before=*mmio;
+    }
+    c->access.reg_after=*pci;c->access.reg_mmio_after=*mmio;
+    if(!bcm_reg_selector_known(*pci,*mmio)||
+       (c->selector_prepared&&(*pci||*mmio)))
+        return bcm_reject(c,BCM_OWN_HOST_ACCESS,0x78,*pci?*pci:*mmio);
+    return 1;
+}
 static int bcm_host_access(struct bcm_link_context *c){
-    uint32_t original=UINT32_MAX,after=UINT32_MAX,state=UINT32_MAX,base=UINT32_MAX,plan,again=UINT32_MAX;
+    uint32_t original=UINT32_MAX,after=UINT32_MAX,state=UINT32_MAX,
+             base=UINT32_MAX,mirror=UINT32_MAX,plan,again=UINT32_MAX;
     if(!bcm_link_cfg(c,0x68,0,0,0,&original))
+        return bcm_reject(c,BCM_OWN_HOST_ACCESS,0x68,original);
+    if(c->selector_prepared&&(original&~1u)!=(c->access.host_after&~1u))
         return bcm_reject(c,BCM_OWN_HOST_ACCESS,0x68,original);
     if(!c->access.sampled){c->access.host_before=original;c->access.sampled=1;}
     c->access.host_after=original;
@@ -577,9 +599,8 @@ static int bcm_host_access(struct bcm_link_context *c){
        (bcm_mmio(c,0x68)&~1u)!=(original&~1u)||
        !bcm_link_cfg(c,0x70,0,0,0,&state)||bcm_mmio(c,0x70)!=state)
         return bcm_reject(c,BCM_OWN_HOST_ACCESS,0x68,original);
-    if(!bcm_link_cfg(c,0x78,0,0,0,&base)||base||bcm_mmio(c,0x78))
-        return bcm_reject(c,BCM_OWN_HOST_ACCESS,0x78,base);
-    if((original&~1u)!=plan){
+    if(!bcm_reg_selector_read(c,&base,&mirror))return 0;
+    if((original&~1u)!=plan||base){
         bcm_link_delay(c,10000);
         if(!bcm_link_platform(c))return 0;
         struct bcm_own_sample s=bcm_sample(c);
@@ -595,21 +616,46 @@ static int bcm_host_access(struct bcm_link_context *c){
         }
         if(s.state!=state||!bcm_link_cfg(c,0x68,0,0,0,&again)||again!=original)
             return bcm_reject(c,BCM_OWN_HOST_ACCESS,0x68,again);
-        *c->attempted=1;
-        if(!bcm_link_cfg(c,0x68,1,original,plan,&after)){
+        uint32_t b2,m2;
+        if(!bcm_reg_selector_read(c,&b2,&m2))return 0;
+        if(b2!=base||m2!=mirror)return bcm_reject(c,BCM_OWN_HOST_ACCESS,0x78,b2);
+        /* Match TG3: host control first, then neutralize the register
+         * selector. This is NOT a write to its selected register data. */
+        if((original&~1u)!=plan){
+            *c->attempted=1;
+            if(!bcm_link_cfg(c,0x68,1,original,plan,&after)){
+                c->access.host_after=after;
+                return bcm_reject(c,BCM_OWN_HOST_ACCESS,0x68,after);
+            }
             c->access.host_after=after;
-            return bcm_reject(c,BCM_OWN_HOST_ACCESS,0x68,after);
         }
-        c->access.host_after=after;
     }
     if(!bcm_link_platform(c))return 0;
     struct bcm_own_sample s=bcm_sample(c);
     if(!bcm_check_sample(c,&s,0,0))return 0;
     if(!bcm_link_cfg(c,0x68,0,0,0,&after)||(after&~1u)!=plan||
-       (bcm_mmio(c,0x68)&~1u)!=plan||s.state!=state)
+       (bcm_mmio(c,0x68)&~1u)!=plan||!bcm_host_state_same(state,s.state))
         return bcm_reject(c,BCM_OWN_HOST_ACCESS,0x68,after);
     c->access.host_after=after;
-    return 1;
+    uint32_t b2,m2;
+    if(!bcm_reg_selector_read(c,&b2,&m2))return 0;
+    if(b2!=base)return bcm_reject(c,BCM_OWN_HOST_ACCESS,0x78,b2);
+    if(base){
+        /* Initial B0 preparation only, exact observed selector, verified
+         * compare-and-clear. No access to 0x80 (selected register data). */
+        *c->attempted=1;
+        uint32_t observed=UINT32_MAX;
+        if(!bcm_link_cfg(c,0x78,1,base,0,&observed)){
+            c->access.reg_after=observed;
+            return bcm_reject(c,BCM_OWN_HOST_ACCESS,0x78,observed);
+        }
+    }
+    if(!bcm_reg_selector_read(c,&b2,&m2))return 0;
+    if(b2||m2)return bcm_reject(c,BCM_OWN_HOST_ACCESS,0x78,b2?b2:m2);
+    c->selector_prepared=1;
+    if(!bcm_link_platform(c)||!bcm_host_stable(c))return 0;
+    s=bcm_sample(c);
+    return bcm_check_sample(c,&s,0,0);
 }
 static int bcm_link_firmware(struct bcm_link_context *c){
     c->firmware_verified=0;
@@ -617,7 +663,11 @@ static int bcm_link_firmware(struct bcm_link_context *c){
     if(!bcm_link_platform(c))return 0;
     struct bcm_own_sample s=bcm_sample(c);
     if(!bcm_check_sample(c,&s,0,0))return 0;
-    if(c->chip==0x57785100u&&!bcm_host_access(c))return 0;
+    if(c->chip==0x57785100u){
+        if(!bcm_host_access(c))return 0;
+        s=bcm_sample(c);
+        if(!bcm_check_sample(c,&s,0,0))return 0;
+    }
     /* On this exact B0 device prefer the config-space path from the
      * outset. Preserve A0's direct read when it is demonstrably valid. */
     if(c->chip!=0x57785100u){
@@ -793,5 +843,6 @@ int bcm_pci_link_start(struct bcm_link_result *r){
     }
     return 0;
 }
+
 
 

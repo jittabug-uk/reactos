@@ -1010,3 +1010,38 @@ reported alias, verified selection, ignored control writes, address
 drift and forbidden writes. Modeled host-control initialization and
 aperture behavior are not physical measurements. No upstream code
 copied. The physical link remains unverified until the Acer is tested.
+
+
+### Acer Aspire 5750 build 53 selector checkpoint
+
+Physical BCMLINK host access revision 52 reported PCI register selector
+0x78 = 0x50, Misc Host Control before and after 0xf1000000. This is a
+pre-write refusal, not a failed host-control write. TG3 v6.12
+TG3PCI_REG_BASE_ADDR (0x78) selects an indirect register address and
+TG3PCI_REG_DATA (0x80) accesses the selected data. Its invariants sequence
+explicitly clears the register selector after host setup to prevent
+hangs. OpenBSD BGE uses the same register/data pair separately from
+SRAM selector 0x7c/data 0x84. Both define 0x8 as register word swap,
+0x80 as indirect-access enable and 0x2 as interrupt mask at host control
+0x68.
+
+On the independently verified BCM57785 B0, permit only the observed
+0x50-to-zero register-selector transition during initial host-access
+preparation. No write to register data 0x80. Reject unknown selectors,
+unexpected changes, inaccessible mirrors, or a nonzero selector after
+preparation. Require two idle/PCIe snapshots, retain management/DMA
+checks and verify host setup before an address-checked PCI config
+compare-and-clear. Check both PCI and MMIO selector views are zero
+afterward and throughout the session. Only documented PCI-state
+INT_NOT_ACTIVE status bit 1 may differ after interrupt masking; APE
+permissions and other PCI-state bits remain checked. BME is unchanged
+until valid firmware metadata is established; no core reset, clock,
+arbiter or SRAM data writes. A0 keeps its existing access path.
+
+Regression fixtures use the exact reported initial host control and
+register selector plus the earlier SRAM alias. The modeled sequence
+requires host control and selector clear, checks readback, wrong-value
+refusal, ignored writes, no selected-data writes, CF8 restoration and
+continued firmware/DMA refusal. This is not proof of physical SRAM
+or PHY operation. Trace revision 54 shows both selector views before
+and after within BCMLINK, keeping the absent-device QEMU output intact.

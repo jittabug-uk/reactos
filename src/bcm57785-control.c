@@ -273,6 +273,18 @@ int bcm_host_access_plan(uint32_t before,uint32_t *after){
     *after=(before&~1u)|0x8au;
     return 1;
 }
+/* Build 53 B0: a firmware-left indirect register selector of 0x50.
+ * Only allow a zero or matching passive mirror before clearing it.
+ * A zero PCI selector with a nonzero MMIO mirror is ambiguous. */
+int bcm_reg_selector_known(uint32_t pci,uint32_t mmio){
+    return (pci==0&&mmio==0)||(pci==0x50u&&(mmio==0||mmio==0x50u));
+}
+/* PCI_STATE_INT_NOT_ACTIVE is a status bit, not a permission. Masking
+ * the device interrupt may change it; all other state bits must agree. */
+int bcm_host_state_same(uint32_t before,uint32_t after){
+    return before!=UINT32_MAX&&after!=UINT32_MAX&&
+           ((before^after)&~2u)==0;
+}
 int bcm_cfg_cycle(const struct bcm_cfg_ports *p,uint32_t address,int write,
                   uint32_t expected,uint32_t value,uint32_t *observed){
     unsigned reg=address&0xfcu;
@@ -283,6 +295,8 @@ int bcm_cfg_cycle(const struct bcm_cfg_ports *p,uint32_t address,int write,
     if(write){
         if(reg==0x68){
             if(!bcm_host_access_plan(expected,&plan)||value!=plan)return 0;
+        }else if(reg==0x78){
+            if(expected!=0x50u||value!=0)return 0;
         }else if(reg==0x7c){
             if(!((expected==0&&(value==0xb54||value==0xb58))||
                  (value==0&&(expected==0||expected==0xb54||expected==0xb58))))return 0;
@@ -310,3 +324,4 @@ int bcm_cfg_cycle(const struct bcm_cfg_ports *p,uint32_t address,int write,
     *observed=actual;
     return ok&&actual!=UINT32_MAX;
 }
+

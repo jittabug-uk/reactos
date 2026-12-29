@@ -65,18 +65,22 @@ int bcm_own_check(const struct bcm_own_sample *,int isolated,
 int bcm_sram_config_read(struct bcm_control *,unsigned,uint32_t *);
 /* Testable mechanism-1 transport: caller serializes the host port pair.
  * Write permissions are restricted to a prevalidated host-access RMW
- * or the two SRAM selectors; no PCI command or SRAM data writes. */
+ * or the observed register-selector clear and two SRAM selectors;
+ * no PCI command or register/SRAM data writes. */
 struct bcm_cfg_ports {
     void *ctx;
     uint32_t (*in)(void *,uint16_t);
     void (*out)(void *,uint16_t,uint32_t);
 };
 int bcm_host_access_plan(uint32_t before,uint32_t *after);
+int bcm_reg_selector_known(uint32_t pci,uint32_t mmio);
+int bcm_host_state_same(uint32_t before,uint32_t after);
 int bcm_cfg_cycle(const struct bcm_cfg_ports *,uint32_t address,int write,
                   uint32_t expected,uint32_t value,uint32_t *observed);
 struct bcm_access_trace {
     uint32_t host_before,host_after,config_sig,direct_sig;
-    unsigned sampled,paths;
+    uint32_t reg_before,reg_after,reg_mmio_before,reg_mmio_after;
+    unsigned sampled,paths,reg_sampled;
 };
 struct bcm_link_result {
     enum bcm_link_stage stage;
@@ -89,4 +93,5 @@ struct bcm_link_result {
 int bcm_phy_start(struct bcm_control *,struct bcm_link_result *);
 int bcm_pci_link_start(struct bcm_link_result *);
 #endif
+
 

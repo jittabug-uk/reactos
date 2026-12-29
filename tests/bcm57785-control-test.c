@@ -152,9 +152,9 @@ static void ownership_build50_tests(void){
  * callback returning a known-good word. Fixture BDF 02:00.0 and the
  * observed PCI-state alias; initial host control is modeled. */
 struct cfg_fixture {
-    uint32_t cf8,host,selector,state;
-    unsigned data_writes,selector_writes;
-    int bad_address,drift,ignore_host,force_alias;
+    uint32_t cf8,host,selector,state,reg_selector;
+    unsigned data_writes,selector_writes,reg_writes;
+    int bad_address,drift,ignore_host,force_alias,ignore_reg;
 };
 static uint32_t cfg_in(void *arg,uint16_t port){
     struct cfg_fixture *f=arg;
@@ -164,11 +164,11 @@ static uint32_t cfg_in(void *arg,uint16_t port){
     switch(f->cf8&0xfcu){
     case 0x68:return f->host;
     case 0x70:return f->state;
-    case 0x78:return 0;
+    case 0x78:return f->reg_selector;
     case 0x7c:return f->selector;
     case 0x84:
         if(f->drift)f->cf8=0x80020070;
-        return (f->host&0x8a)!=0x8a||f->force_alias?f->state:
+        return (f->host&0x8a)!=0x8a||f->reg_selector||f->force_alias?f->state:
             (f->selector==0xb54?0x4b657654u:0x10u);
     default:assert(0);return UINT32_MAX;
     }
@@ -183,6 +183,7 @@ static void cfg_out(void *arg,uint16_t port,uint32_t v){
     f->data_writes++;
     switch(f->cf8&0xfcu){
     case 0x68:if(!f->ignore_host)f->host=v;break;
+    case 0x78:assert((f->host&0x8a)==0x8a&&v==0);f->reg_writes++;if(!f->ignore_reg)f->reg_selector=v;break;
     case 0x7c:f->selector=v;f->selector_writes++;break;
     default:assert(0);
     }
@@ -216,6 +217,51 @@ static void ownership_build52_tests(void){
     assert(bcm_cfg_cycle(&p,0x80020084,0,0,0,&v)&&v==0xf002ff04u);
     assert(bcm_cfg_cycle(&p,0x8002007c,1,0xb54,0,&v)&&f.selector==0);
     assert(f.selector_writes==4);
+}
+/* Physical build 53 provided these initial register values, not the
+ * subsequent behavior. Exercise the actual config transaction helper
+ * with a model that needs both host initialization and selector clear. */
+static void ownership_build54_tests(void){
+    struct cfg_fixture f={.cf8=0x80000000u,.host=0xf1000000u,
+        .state=0xf002ff04u,.reg_selector=0x50u};
+    struct bcm_cfg_ports p={&f,cfg_in,cfg_out};
+    uint32_t v,plan;
+    assert(bcm_cfg_cycle(&p,0x80020068,0,0,0,&v)&&v==0xf1000000u);
+    assert(bcm_host_access_plan(v,&plan)&&plan==0xf100008au);
+    assert(bcm_cfg_cycle(&p,0x80020078,0,0,0,&v)&&v==0x50u);
+    assert(bcm_reg_selector_known(v,0x50u)&&bcm_reg_selector_known(v,0));
+    assert(bcm_reg_selector_known(0,0));
+    assert(!bcm_reg_selector_known(0,0x50u));
+    assert(!bcm_reg_selector_known(0x50u,UINT32_MAX));
+    assert(!bcm_reg_selector_known(0x54u,0x54u));
+    assert(bcm_host_state_same(0xf002ff04u,0xf002ff06u));
+    assert(!bcm_host_state_same(0xf002ff04u,0xf006ff04u));
+    assert(!bcm_host_state_same(UINT32_MAX,UINT32_MAX));
+    assert(bcm_cfg_cycle(&p,0x80020068,1,0xf1000000u,plan,&v)&&v==plan);
+    assert(bcm_cfg_cycle(&p,0x8002007c,1,0,0xb54,&v));
+    assert(bcm_cfg_cycle(&p,0x80020084,0,0,0,&v)&&v==0xf002ff04u);
+    assert(bcm_cfg_cycle(&p,0x8002007c,1,0xb54,0,&v));
+    unsigned n=f.data_writes;
+    assert(!bcm_cfg_cycle(&p,0x80020078,1,0x54,0,&v)&&f.data_writes==n);
+    assert(!bcm_cfg_cycle(&p,0x80020078,1,0x50,0x54,&v)&&f.data_writes==n);
+    assert(!bcm_cfg_cycle(&p,0x80020080,1,0,0,&v)&&f.data_writes==n);
+    f.reg_selector=0x54;
+    assert(!bcm_cfg_cycle(&p,0x80020078,1,0x50,0,&v)&&f.data_writes==n);
+    f.reg_selector=0x50;f.ignore_reg=1;
+    assert(!bcm_cfg_cycle(&p,0x80020078,1,0x50,0,&v)&&v==0x50);
+    f.ignore_reg=0;
+    assert(bcm_cfg_cycle(&p,0x80020078,1,0x50,0,&v)&&v==0&&f.reg_selector==0);
+    assert(f.reg_writes==2&&f.cf8==0x80000000u);
+    assert(bcm_cfg_cycle(&p,0x8002007c,1,0,0xb54,&v));
+    assert(bcm_cfg_cycle(&p,0x80020084,0,0,0,&v)&&v==0x4b657654u);
+    assert(bcm_cfg_cycle(&p,0x8002007c,1,0xb54,0,&v));
+    /* A model that still aliases state must not be accepted as bootcode. */
+    struct bcm_own_sample own={.state=0xf002ff04u,.asic=0x57785100u,
+        .signature=0xf002ff04u,.config=0x10u};
+    struct bcm_own_detail detail;
+    assert(!bcm_own_check(&own,0,1,&detail)&&detail.reason==BCM_OWN_SRAM);
+    own.signature=0x4b657654u;own.read_dma=2;
+    assert(!bcm_own_check(&own,0,1,&detail)&&detail.reason==BCM_OWN_READ_DMA);
 }
 static void ownership_tests(void){
     struct bcm_own_sample s={.signature=0x4b657654u,.config=0x10};
@@ -266,6 +312,7 @@ int main(void){
     ownership_build49_tests();
     ownership_build50_tests();
     ownership_build52_tests();
+    ownership_build54_tests();
     struct fixture f;setup(&f);struct bcm_control c=make_control(&f);
     uint16_t n=0;assert(bcm_phy_read(&c,2,&n)&&n==0x362&&f.mode==0xc0010&&f.transactions==1);
     assert(bcm_phy_write(&c,4,0x101)&&f.phy[4]==0x101&&f.mode==0xc0010);
@@ -341,5 +388,6 @@ int main(void){
     puts("BCM57785 CONTROL: MDIO, link resolution, timeout quarantine, passive BAR, MAC, ownership and SRAM-window checks passed");
     return 0;
 }
+
 
 
