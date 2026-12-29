@@ -307,7 +307,44 @@ static void ownership_tests(void){
     c.fault=0;f.fail_data=0;f.fail_restore=1;
     assert(!bcm_sram_config_read(&c,0xb54,&word)&&c.fault&&f.selected==0xb54&&f.writes==8);
 }
+/* Build 54: actual reported refusal 0x1003 occurs only in the
+ * alternate word-order check; 0x10030000 is inferred from that code.
+ * Test the inference and the strict canonical guard independently. */
+static void test_build54_access_ambiguity(void){
+    struct bcm_own_sample s={.asic=0x57785100u,.state=0xf002ff04u,
+        .read_dma=0x10030000u,.signature=0x4b657654u};
+    struct bcm_own_detail d;
+    const uint32_t host=0xf1000000u;
+    assert(bcm_own_check(&s,0,0,&d));
+    assert(bcm_pre_access_check(&s,host,0x50,0x50,&d)==2);
+    assert(bcm_pre_access_check(&s,host,0x50,0,&d)==2);
+    s.state|=2u;assert(bcm_pre_access_check(&s,host,0x50,0,&d)==2);
+    s.state^=2u;
+    assert(!bcm_pre_access_check(&s,host,0,0,&d)&&d.reason==BCM_OWN_READ_DMA);
+    assert(!bcm_pre_access_check(&s,host,0x54,0x54,&d));
+    assert(!bcm_pre_access_check(&s,host,0x50,0x54,&d));
+    assert(!bcm_pre_access_check(&s,0xf0000000u,0x50,0,&d));
+    s.asic=0x57785000u;s.state=0xf000ff04u;
+    assert(!bcm_pre_access_check(&s,host,0x50,0,&d));
+    s.asic=0x57785100u;s.state=0xf002ff04u;
+    s.write_dma=0x20000;assert(!bcm_pre_access_check(&s,host,0x50,0,&d)&&d.reason==BCM_OWN_WRITE_DMA);
+    s.write_dma=2;assert(!bcm_pre_access_check(&s,host,0x50,0,&d)&&d.reason==BCM_OWN_WRITE_DMA);
+    s.write_dma=0;s.coal=0x10000;assert(!bcm_pre_access_check(&s,host,0x50,0,&d)&&d.reason==BCM_OWN_COAL);
+    s.coal=0;s.mac=0x10;assert(!bcm_pre_access_check(&s,host,0x50,0,&d)&&d.reason==BCM_OWN_MAC);
+    s.mac=0;s.pci_window=0xb54;assert(!bcm_pre_access_check(&s,host,0x50,0,&d)&&d.reason==BCM_OWN_WINDOW);
+    s.pci_window=0;s.state|=0x10000;assert(!bcm_pre_access_check(&s,host,0x50,0,&d)&&d.reason==BCM_OWN_APE);
+    s.state=0xf002ff04u;s.read_dma=0x1003;
+    assert(!bcm_pre_access_check(&s,host,0x50,0,&d)&&d.reason==BCM_OWN_READ_DMA);
+    assert(!bcm_own_check(&s,1,1,&d)&&d.reason==BCM_OWN_READ_DMA);
+    s.read_dma=0x1002;assert(!bcm_own_check(&s,1,1,&d));
+    s.read_dma=0x1001;assert(!bcm_own_check(&s,1,1,&d));
+    s.read_dma=UINT32_MAX;assert(!bcm_own_check(&s,1,1,&d));
+    s.read_dma=0x10030000;assert(bcm_own_check(&s,1,1,&d));
+    s.config=0x80;assert(!bcm_own_check(&s,1,1,&d)&&d.reason==BCM_OWN_CONFIG);
+    s.config=0;s.signature=0xf002ff04;assert(!bcm_own_check(&s,1,1,&d)&&d.reason==BCM_OWN_SRAM);
+}
 int main(void){
+    test_build54_access_ambiguity();
     ownership_tests();
     ownership_build49_tests();
     ownership_build50_tests();

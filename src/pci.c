@@ -494,6 +494,8 @@ static int bcm_check_sample(struct bcm_link_context *c,struct bcm_own_sample *s,
     }
     return 1;
 }
+static int bcm_link_isolate_command(struct bcm_link_context *);
+static int bcm_link_command_isolated(struct bcm_link_context *);
 static int bcm_link_cfg(struct bcm_link_context *,unsigned,int,uint32_t,uint32_t,uint32_t *);
 static int bcm_host_stable(struct bcm_link_context *c){
     if(c->chip!=0x57785100u)return 1;
@@ -569,8 +571,10 @@ static int bcm_window_write(void *arg,unsigned reg,uint32_t value){
 }
 static void bcm_link_delay(void *,unsigned);
 /* Access-only handoff, before firmware metadata is readable. The existing
- * MAC/DMA/PCIe gates must pass twice; BME is not changed until firmware
- * validation. No reset, arbiter enable, clock or PCI-state writes. */
+ * MAC/DMA/PCIe gates must pass twice. The exact build 54 ambiguity
+ * is isolated at PCI before changing register byte order, then strict
+ * DMA gates must pass in the established order before SRAM access.
+ * No reset, arbiter enable, clock, PCI-state or DMA register writes. */
 static int bcm_reg_selector_read(struct bcm_link_context *c,uint32_t *pci,uint32_t *mmio){
     *pci=UINT32_MAX;
     if(!bcm_link_cfg(c,0x78,0,0,0,pci))
@@ -604,21 +608,34 @@ static int bcm_host_access(struct bcm_link_context *c){
         bcm_link_delay(c,10000);
         if(!bcm_link_platform(c))return 0;
         struct bcm_own_sample s=bcm_sample(c);
-        if(!bcm_check_sample(c,&s,0,0))return 0;
-        /* If register word swapping is not yet established, also check
-         * the alternative 16-bit word ordering before changing it. */
-        if(!(original&8u)){
-            struct bcm_own_sample alternate=s;
-            uint32_t *mode[]={&alternate.mac,&alternate.rx,&alternate.tx,
-                &alternate.coal,&alternate.read_dma,&alternate.write_dma};
-            for(unsigned i=0;i<6;i++)*mode[i]=(*mode[i]<<16)|(*mode[i]>>16);
-            if(!bcm_check_sample(c,&alternate,0,0))return 0;
-        }
+        c->access.dma_raw=s.read_dma;
+        c->access.dma_alternate=(s.read_dma<<16)|(s.read_dma>>16);
+        c->access.dma_sampled=1;
+        int pre=bcm_pre_access_check(&s,original,base,mirror,&c->detail);
+        if(!pre)return 0;
         if(s.state!=state||!bcm_link_cfg(c,0x68,0,0,0,&again)||again!=original)
             return bcm_reject(c,BCM_OWN_HOST_ACCESS,0x68,again);
         uint32_t b2,m2;
         if(!bcm_reg_selector_read(c,&b2,&m2))return 0;
         if(b2!=base||m2!=mirror)return bcm_reject(c,BCM_OWN_HOST_ACCESS,0x78,b2);
+        if(pre==2){
+            /* The only exception is a synthetic alternate-order value.
+             * Do not write any engine register or access SRAM yet.
+             * Verify PCI isolation, pending transactions, and the same
+             * raw/alternate guards again before modifying host control. */
+            if(!bcm_link_isolate_command(c))return 0;
+            bcm_link_delay(c,10000);
+            if(!bcm_link_platform(c)||!bcm_link_command_isolated(c))return 0;
+            struct bcm_own_sample repeat=bcm_sample(c);
+            if(!bcm_link_cfg(c,0x68,0,0,0,&again)||again!=original||
+               !bcm_reg_selector_read(c,&b2,&m2)||b2!=base||m2!=mirror)
+                return bcm_reject(c,BCM_OWN_HOST_ACCESS,0x68,again);
+            if(bcm_pre_access_check(&repeat,original,b2,m2,&c->detail)!=2)
+                return c->detail.reason?0:bcm_reject(c,BCM_OWN_READ_DMA,0x4800,repeat.read_dma);
+            if(!bcm_host_state_same(state,repeat.state)||repeat.mac!=s.mac||repeat.rx!=s.rx||
+               repeat.tx!=s.tx||repeat.coal!=s.coal||repeat.write_dma!=s.write_dma)
+                return bcm_reject(c,BCM_OWN_HOST_ACCESS,0x68,again);
+        }
         /* Match TG3: host control first, then neutralize the register
          * selector. This is NOT a write to its selected register data. */
         if((original&~1u)!=plan){
@@ -632,11 +649,12 @@ static int bcm_host_access(struct bcm_link_context *c){
     }
     if(!bcm_link_platform(c))return 0;
     struct bcm_own_sample s=bcm_sample(c);
-    if(!bcm_check_sample(c,&s,0,0))return 0;
     if(!bcm_link_cfg(c,0x68,0,0,0,&after)||(after&~1u)!=plan||
        (bcm_mmio(c,0x68)&~1u)!=plan||!bcm_host_state_same(state,s.state))
         return bcm_reject(c,BCM_OWN_HOST_ACCESS,0x68,after);
     c->access.host_after=after;
+    c->access.dma_canonical=s.read_dma;c->access.dma_canonical_sampled=1;
+    if(!bcm_check_sample(c,&s,0,0))return 0;
     uint32_t b2,m2;
     if(!bcm_reg_selector_read(c,&b2,&m2))return 0;
     if(b2!=base)return bcm_reject(c,BCM_OWN_HOST_ACCESS,0x78,b2);
@@ -733,6 +751,36 @@ static int bcm_link_command_isolated(struct bcm_link_context *c){
         return bcm_reject(c,BCM_OWN_COMMAND,4,c->cmd);
     return 1;
 }
+/* Isolate PCI bus mastering without replaying status W1C bits. The
+ * caller must have validated both access interpretations or firmware.
+ * Keep isolation on failure; never re-enable BME in this link test. */
+static int bcm_link_isolate_command(struct bcm_link_context *c){
+    if(!bcm_link_platform(c))return 0;
+    uint64_t flags=bcm_cfg_irq_save();
+    uint32_t old=inl(0xcf8);select_config(c->d,4);
+    uint32_t selected=inl(0xcf8);
+    uint32_t target=0x80000000u|((uint32_t)c->d->bus<<16)|
+        ((uint32_t)c->d->slot<<11)|((uint32_t)c->d->function<<8)|4u;
+    uint16_t before=(uint16_t)inl(0xcfc),observed=before;
+    uint16_t next=(uint16_t)((c->cmd&~4u)|0x400u);
+    int ok=selected==target&&before==c->cmd&&inl(0xcf8)==target;
+    if(!c->access.command_sampled){
+        c->access.command_sampled=1;c->access.command_before=before;
+    }
+    if(ok&&before!=next){
+        *c->attempted=1;
+        __asm__ volatile("outw %0,%1"::"a"(next),"Nd"((uint16_t)0xcfc));
+        observed=(uint16_t)inl(0xcfc);
+        ok=observed==next&&inl(0xcf8)==target;
+    }
+    outl(0xcf8,old);
+    ok=ok&&inl(0xcf8)==old;
+    bcm_cfg_irq_restore(flags);
+    c->access.command_after=observed;
+    if(!ok)return bcm_reject(c,BCM_OWN_COMMAND,4,observed);
+    c->cmd=next;
+    return bcm_link_command_isolated(c)&&bcm_link_platform(c);
+}
 static int bcm_link_safe(struct bcm_link_context *c){
     return bcm_link_command_isolated(c)&&bcm_link_idle(c,1);
 }
@@ -813,19 +861,7 @@ int bcm_pci_link_start(struct bcm_link_result *r){
         if(bcm_link_firmware(&c)&&bcm_link_idle(&c,0)){
             bcm_link_delay(&c,10000);
             if(bcm_link_idle(&c,0)){
-                /* Compare-and-update only the 16-bit command, leaving
-                 * adjacent PCI status W1C flags untouched. */
-                uint32_t old=inl(0xcf8);select_config(d,4);
-                uint16_t before=(uint16_t)inl(0xcfc);
-                if(before==c.cmd){
-                    uint16_t next=(uint16_t)((c.cmd&~4u)|0x400u);
-                    attempted=1;
-                    __asm__ volatile("outw %0,%1"::"a"(next),"Nd"((uint16_t)0xcfc));
-                    uint16_t observed=(uint16_t)inl(0xcfc);
-                    if(observed==next)c.cmd=next;
-                    else bcm_reject(&c,BCM_OWN_COMMAND,4,observed);
-                }else bcm_reject(&c,BCM_OWN_COMMAND,4,before);
-                outl(0xcf8,old);
+                if(!bcm_link_isolate_command(&c))goto link_done;
                 bcm_link_delay(&c,10000);
                 if(bcm_link_quiesce(&c)&&bcm_link_firmware(&c)&&bcm_link_safe(&c)){
                     attempted=1;
@@ -837,6 +873,7 @@ int bcm_pci_link_start(struct bcm_link_result *r){
                 }
             }
         }
+        link_done:
         r->ownership=c.detail;r->access=c.access;
         vm_mmio_unmap();
         return ok;

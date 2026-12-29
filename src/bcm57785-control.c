@@ -244,6 +244,32 @@ int bcm_own_check(const struct bcm_own_sample *s,int isolated,
     }
     return 1;
 }
+/* Before enabling standard register word order, evaluate both snapshots.
+ * Build 54 reported 0x1003 only after the original DMA gate passed, i.e.
+ * the alternate interpretation of 0x10030000. TG3 defines the latter
+ * high bits as IPv6 LSO and FIFO burst configuration, not engine enable.
+ * This narrow result authorizes PCI isolation and ACCESS SETUP ONLY;
+ * it is never an ownership or DMA-idle result. All later gates are strict. */
+int bcm_pre_access_check(const struct bcm_own_sample *s,uint32_t host,
+                         uint32_t selector,uint32_t mirror,struct bcm_own_detail *d){
+    if(!bcm_own_check(s,0,0,d))return 0;
+    if(host&8u)return 1;
+    struct bcm_own_sample alt=*s;
+    uint32_t *mode[]={&alt.mac,&alt.rx,&alt.tx,&alt.coal,
+                     &alt.read_dma,&alt.write_dma};
+    for(unsigned i=0;i<6;i++)*mode[i]=(*mode[i]<<16)|(*mode[i]>>16);
+    if(bcm_own_check(&alt,0,0,d))return 1;
+    if(d->reason!=BCM_OWN_READ_DMA||s->asic!=0x57785100u||
+       (s->state&~2u)!=0xf002ff04u||host!=0xf1000000u||
+       selector!=0x50u||!bcm_reg_selector_known(selector,mirror)||
+       s->read_dma!=0x10030000u||alt.read_dma!=0x1003u)return 0;
+    /* Re-evaluate every other alternate-order gate, especially WDMA,
+     * which appears after RDMA in the original predicate. */
+    alt.read_dma=0;
+    if(!bcm_own_check(&alt,0,0,d))return 0;
+    return 2;
+}
+
 /* Read two allowed bootcode SRAM words via the host memory-window
  * selector. Never write SRAM data. The caller serializes access and
  * validates DMA/management conditions before attempting the selector.

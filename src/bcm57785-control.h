@@ -62,6 +62,10 @@ struct bcm_own_sample {
 struct bcm_own_detail { enum bcm_own_reason reason; uint32_t reg,value; };
 int bcm_own_check(const struct bcm_own_sample *,int isolated,
                   int check_firmware,struct bcm_own_detail *);
+/* Return 1 for fully idle, 2 for the exact B0 alternate-order ambiguity
+ * (PCI isolation and canonical recheck mandatory), 0 for refusal. */
+int bcm_pre_access_check(const struct bcm_own_sample *,uint32_t host,
+                         uint32_t selector,uint32_t mirror,struct bcm_own_detail *);
 int bcm_sram_config_read(struct bcm_control *,unsigned,uint32_t *);
 /* Testable mechanism-1 transport: caller serializes the host port pair.
  * Write permissions are restricted to a prevalidated host-access RMW
@@ -80,7 +84,8 @@ int bcm_cfg_cycle(const struct bcm_cfg_ports *,uint32_t address,int write,
 struct bcm_access_trace {
     uint32_t host_before,host_after,config_sig,direct_sig;
     uint32_t reg_before,reg_after,reg_mmio_before,reg_mmio_after;
-    unsigned sampled,paths,reg_sampled;
+    uint32_t dma_raw,dma_alternate,dma_canonical,command_before,command_after;
+    unsigned sampled,paths,reg_sampled,dma_sampled,dma_canonical_sampled,command_sampled;
 };
 struct bcm_link_result {
     enum bcm_link_stage stage;

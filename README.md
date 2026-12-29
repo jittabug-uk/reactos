@@ -1,3 +1,37 @@
+## BCM57785 B0 build 55: register order and DMA isolation
+
+Build 54 reported READ DMA 0x4800 = 0x1003 while host control and register
+selector remained 0xf1000000 and 0x50. In the source this failure follows a
+successful raw ownership gate: the alternate 16-bit half-word reading is
+the likely source of the refusal (raw 0x10030000 inferred, not measured).
+TG3 defines low bits 0/1 as DMA reset/enable and high bits 0x10000000
+and 0x00030000 as IPv6 LSO and FIFO burst configuration.
+
+Only that exact B0 alternate ambiguity may enter an access-only phase:
+check both interpretations of all other ownership registers, isolate PCI
+BME and mask INTx with a checked 16-bit command transaction, verify no
+pending PCIe transactions and repeat the snapshots. Establish host
+register word order using the existing guarded 0x68 operation. Require
+a strict fresh canonical snapshot before clearing the selector or reading
+firmware SRAM. A real active/reset DMA engine still refuses; never write
+RDMA/WDMA registers or make those MMIO pages writable. Firmware signature,
+configuration, APE/management and copper PHY guards remain mandatory.
+No global reset, EEPROM, DMA start, packet transmission or restoration of
+bus mastering. BCMLINK prints raw, hypothetical and canonical RDMA
+values plus PCI command before/after to discriminate the two cases.
+
+Sources for register facts and stop ordering: Linux TG3 (tg3.h,
+tg3_stop_block, tg3_abort_hw, host register word-swap initialization)
+and OpenBSD/FreeBSD BGE (if_bgereg.h, bge_stop). Their full drivers stop
+owned engines in a defined order and poll readback; this link-only path
+does not own their rings and does not force an engine stop. Independently
+written implementation, no imported driver or firmware code. Host tests
+model the reported value and inferred raw form, reject true reset/enable,
+other active DMA, management, bad selectors and firmware metadata.
+Physical hardware confirmation remains necessary.
+
+---
+
 ## BCM57785 physical ownership checkpoint
 
 Build #48 advanced past BAR validation but reported an ownership/DMA
