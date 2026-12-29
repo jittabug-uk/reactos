@@ -57,7 +57,67 @@ static void setup(struct fixture *f){
     f->phy[0]=0x1000;f->phy[1]=0x012c;f->phy[4]=0x01e1;f->phy[5]=0x41e1;
     f->phy[9]=0x300;f->phy[10]=0xc00;
 }
+struct window_fixture {uint32_t selected;unsigned writes;int fail_data,fail_restore;};
+static int window_read(void *arg,unsigned reg,uint32_t *value){
+    struct window_fixture *f=arg;
+    if(reg==0x7c){*value=f->selected;return 1;}
+    assert(reg==0x84);
+    if(f->fail_data)return 0;
+    *value=f->selected==0xb54?0x4b657654u:0x10u;return 1;
+}
+static int window_write(void *arg,unsigned reg,uint32_t value){
+    struct window_fixture *f=arg;
+    assert(reg==0x7c&&(value==0||value==0xb54||value==0xb58));
+    f->writes++;
+    if(!value&&f->fail_restore)return 0;
+    f->selected=value;return 1;
+}
+static void ownership_tests(void){
+    struct bcm_own_sample s={.signature=0x4b657654u,.config=0x10};
+    struct bcm_own_detail d;
+    assert(bcm_own_check(&s,1,1,&d)&&!d.reason);
+    s.config=0; /* unspecified PHY media is not fiber */
+    assert(bcm_own_check(&s,1,1,&d));
+    s.config=0x20;assert(!bcm_own_check(&s,1,1,&d)&&d.reason==BCM_OWN_CONFIG);
+    s.config=0x80;assert(!bcm_own_check(&s,1,1,&d)&&d.reason==BCM_OWN_CONFIG);
+    s.config=0x200000;assert(!bcm_own_check(&s,1,1,&d)&&d.reason==BCM_OWN_CONFIG);
+    s.config=UINT32_MAX;assert(!bcm_own_check(&s,1,1,&d)&&d.reason==BCM_OWN_CONFIG);
+    s.config=0x10;s.signature=0;
+    assert(!bcm_own_check(&s,1,1,&d)&&d.reason==BCM_OWN_SRAM&&d.reg==0xb54);
+    s.signature=0x4b657654;s.state=0x10000;
+    assert(!bcm_own_check(&s,0,1,&d)&&d.reason==BCM_OWN_APE);
+    s.state=0;s.pci_window=0xb54;
+    assert(!bcm_own_check(&s,0,1,&d)&&d.reason==BCM_OWN_WINDOW);
+    s.pci_window=0;s.mmio_window=0xb58;
+    assert(!bcm_own_check(&s,0,1,&d)&&d.reason==BCM_OWN_WINDOW);
+    s.mmio_window=0;s.mac=0x200000;
+    assert(!bcm_own_check(&s,0,1,&d)&&d.reason==BCM_OWN_MAC);
+    s.mac=0x100000;assert(!bcm_own_check(&s,0,1,&d)&&d.reason==BCM_OWN_MAC);
+    s.mac=0x40000;s.rx=2;s.tx=2;
+    assert(bcm_own_check(&s,0,1,&d)); /* quiesce only after PCI isolation */
+    assert(!bcm_own_check(&s,1,1,&d)&&d.reason==BCM_OWN_RX);
+    s.rx=0;assert(!bcm_own_check(&s,1,1,&d)&&d.reason==BCM_OWN_TX);
+    s.tx=0;assert(!bcm_own_check(&s,1,1,&d)&&d.reason==BCM_OWN_MAC);
+    s.mac=0;s.coal=2;assert(!bcm_own_check(&s,0,1,&d)&&d.reason==BCM_OWN_COAL);
+    s.coal=0;s.read_dma=2;assert(!bcm_own_check(&s,0,1,&d)&&d.reason==BCM_OWN_READ_DMA);
+    s.read_dma=0;s.write_dma=UINT32_MAX;
+    assert(!bcm_own_check(&s,0,1,&d)&&d.reason==BCM_OWN_WRITE_DMA);
+    s.write_dma=0;s.rx=1;assert(!bcm_own_check(&s,0,1,&d)&&d.reason==BCM_OWN_RX);
+    s.rx=0;s.tx=1;assert(!bcm_own_check(&s,0,1,&d)&&d.reason==BCM_OWN_TX);
+    struct window_fixture f={0};
+    struct bcm_control c={&f,window_read,window_write,0,0};
+    uint32_t word=0;
+    assert(bcm_sram_config_read(&c,0xb54,&word)&&word==0x4b657654&&f.selected==0&&f.writes==2);
+    assert(bcm_sram_config_read(&c,0xb58,&word)&&word==0x10&&f.selected==0&&f.writes==4);
+    assert(!bcm_sram_config_read(&c,0xb50,&word)&&f.writes==4);
+    f.selected=0x100;assert(!bcm_sram_config_read(&c,0xb54,&word)&&f.writes==4);
+    f.selected=0;f.fail_data=1;
+    assert(!bcm_sram_config_read(&c,0xb54,&word)&&c.fault&&f.selected==0&&f.writes==6);
+    c.fault=0;f.fail_data=0;f.fail_restore=1;
+    assert(!bcm_sram_config_read(&c,0xb54,&word)&&c.fault&&f.selected==0xb54&&f.writes==8);
+}
 int main(void){
+    ownership_tests();
     struct fixture f;setup(&f);struct bcm_control c=make_control(&f);
     uint16_t n=0;assert(bcm_phy_read(&c,2,&n)&&n==0x362&&f.mode==0xc0010&&f.transactions==1);
     assert(bcm_phy_write(&c,4,0x101)&&f.phy[4]==0x101&&f.mode==0xc0010);
@@ -130,6 +190,6 @@ int main(void){
     setup(&f);c=make_control(&f);f.phy[3]=0x5e41;f.auto_reset=1;
     f.phy[1]=0x7908;f.phy[15]=0x2000;
     assert(bcm_phy_start(&c,&lr)&&lr.stage==BCM_LINK_DOWN&&!lr.link.link_up);
-    puts("BCM57785 CONTROL: MDIO, link resolution, timeout quarantine, passive BAR and MAC checks passed");
+    puts("BCM57785 CONTROL: MDIO, link resolution, timeout quarantine, passive BAR, MAC, ownership and SRAM-window checks passed");
     return 0;
 }

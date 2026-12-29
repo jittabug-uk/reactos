@@ -215,6 +215,17 @@ static void shell_bcmlink(void){
             "PCI ID OR CONFIGURATION CHANGED","PCI MEMORY DECODE OR BAR GEOMETRY REFUSED",
             "PCI POWER STATE OR CAPABILITIES REFUSED","ASIC REVISION REFUSED","MMIO MAPPING REFUSED"};
         logstr("BCMLINK FAILED: ");logstr(stages[r.stage]);emit('\n');
+        if(r.ownership.reason){
+            static const char * const reasons[]={"NONE","PIT OR SESSION TIMEOUT",
+                "PCI CONFIGURATION CHANGED","PCIE CAPABILITY OR INTERRUPT STATE",
+                "PCIE TRANSACTIONS PENDING","APE ACCESS ENABLED OR UNREADABLE",
+                "SRAM WINDOW SELECTOR","BOOTCODE SRAM SIGNATURE",
+                "BOOTCODE MANAGEMENT OR PHY TYPE","MAC DATA OR MANAGEMENT MODE",
+                "RX MODE","TX MODE","HOST COALESCING","READ DMA","WRITE DMA",
+                "PCI COMMAND ISOLATION","MAC STOP READBACK","SRAM MEMORY ARBITER","MSI OR MSI-X ENABLED"};
+            logstr("OWNERSHIP REASON: ");logstr(reasons[r.ownership.reason]);emit('\n');
+            field("REGISTER: ",r.ownership.reg);field("OBSERVED: ",r.ownership.value);
+        }
     }else{
         logstr(r.stage==BCM_LINK_UP?"[OK] PHY LINK UP ":"PHY LINK NOT RESOLVED ");
         logdec(r.link.mbps);logstr(" Mbps ");logstr(r.link.full_duplex?"FULL DUPLEX\n":"\n");

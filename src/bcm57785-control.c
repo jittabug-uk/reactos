@@ -190,3 +190,64 @@ int bcm_phy_start(struct bcm_control *c,struct bcm_link_result *r){
     }
     r->stage=BCM_LINK_DOWN;return 1;
 }
+
+/* Register facts: Linux v6.12 tg3.h MAC_MODE and NIC_SRAM_DATA_CFG.
+ * The original Ninja gate required the explicit copper bit, but zero
+ * means unspecified, not fiber. Actual copper ID is still checked
+ * before any PHY register is written. Never permit ASF/APE, active DMA,
+ * active MAC data engines or resets. RX/TX wake-only activity may be
+ * stopped after the PCI command register is isolated. */
+static int own_refuse(struct bcm_own_detail *d,enum bcm_own_reason reason,
+                      uint32_t reg,uint32_t value){
+    *d=(struct bcm_own_detail){reason,reg,value};return 0;
+}
+int bcm_own_check(const struct bcm_own_sample *s,int isolated,
+                  int check_firmware,struct bcm_own_detail *d){
+    if(!s||!d)return 0;
+    *d=(struct bcm_own_detail){0};
+    if(s->state==UINT32_MAX||(s->state&0x70000u))
+        return own_refuse(d,BCM_OWN_APE,0x70,s->state);
+    if(s->pci_window)return own_refuse(d,BCM_OWN_WINDOW,0x7c,s->pci_window);
+    if(s->mmio_window)return own_refuse(d,BCM_OWN_WINDOW,0x7c,s->mmio_window);
+    /* Host DMA, coalescing, delivery engines and resets are never cleared
+     * forcibly. Refuse any ambiguous register read before side effects. */
+    if(s->mac==UINT32_MAX||(s->mac&0x18f00001u))
+        return own_refuse(d,BCM_OWN_MAC,0x400,s->mac);
+    if(s->rx==UINT32_MAX||(s->rx&(isolated?3u:1u)))
+        return own_refuse(d,BCM_OWN_RX,0x468,s->rx);
+    if(s->tx==UINT32_MAX||(s->tx&(isolated?3u:1u)))
+        return own_refuse(d,BCM_OWN_TX,0x45c,s->tx);
+    if(s->coal==UINT32_MAX||(s->coal&3u))
+        return own_refuse(d,BCM_OWN_COAL,0x3c00,s->coal);
+    if(s->read_dma==UINT32_MAX||(s->read_dma&3u))
+        return own_refuse(d,BCM_OWN_READ_DMA,0x4800,s->read_dma);
+    if(s->write_dma==UINT32_MAX||(s->write_dma&3u))
+        return own_refuse(d,BCM_OWN_WRITE_DMA,0x4c00,s->write_dma);
+    if(isolated&&(s->mac&0x010c0000u))
+        return own_refuse(d,BCM_OWN_MAC,0x400,s->mac);
+    if(check_firmware){
+        if(s->signature!=0x4b657654u)
+            return own_refuse(d,BCM_OWN_SRAM,0xb54,s->signature);
+        if(s->config==UINT32_MAX||(s->config&0x200080u)||
+           (s->config&0x30u)>=0x20u)
+            return own_refuse(d,BCM_OWN_CONFIG,0xb58,s->config);
+    }
+    return 1;
+}
+/* Read two allowed bootcode SRAM words via the host memory-window
+ * selector. Never write SRAM data. The caller serializes access and
+ * validates DMA/management conditions before attempting the selector.
+ * A failed transaction still attempts to restore the zero selector. */
+int bcm_sram_config_read(struct bcm_control *c,unsigned reg,uint32_t *v){
+    uint32_t initial,observed;
+    if(!c||!v||c->fault||!c->read||!c->write||
+       (reg!=0xb54u&&reg!=0xb58u)||
+       !c->read(c->ctx,0x7c,&initial)||initial!=0)return 0;
+    int ok=c->write(c->ctx,0x7c,reg)&&
+           c->read(c->ctx,0x7c,&observed)&&observed==reg&&
+           c->read(c->ctx,0x84,v)&&*v!=UINT32_MAX;
+    int restored=c->write(c->ctx,0x7c,0)&&
+                 c->read(c->ctx,0x7c,&observed)&&observed==0;
+    if(!ok||!restored){c->fault=1;return 0;}
+    return 1;
+}

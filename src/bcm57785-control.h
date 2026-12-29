@@ -47,11 +47,27 @@ enum bcm_link_stage { BCM_LINK_REFUSED, BCM_LINK_ISOLATION, BCM_LINK_MDIO,
     BCM_LINK_PHY_ID, BCM_LINK_RESET, BCM_LINK_ADVERTISE, BCM_LINK_WAIT,
     BCM_LINK_UP, BCM_LINK_DOWN, BCM_LINK_REBOOT, BCM_LINK_ID_CHANGED,
     BCM_LINK_BAR, BCM_LINK_POWER, BCM_LINK_ASIC, BCM_LINK_MAP };
+/* Snapshot-based gate: host DMA must already be stopped; only
+ * non-DMA MAC receive/transmit and wake filters may be quiesced. */
+enum bcm_own_reason { BCM_OWN_NONE, BCM_OWN_TIMEOUT, BCM_OWN_PCI,
+    BCM_OWN_PCIE, BCM_OWN_PENDING, BCM_OWN_APE, BCM_OWN_WINDOW,
+    BCM_OWN_SRAM, BCM_OWN_CONFIG, BCM_OWN_MAC, BCM_OWN_RX,
+    BCM_OWN_TX, BCM_OWN_COAL, BCM_OWN_READ_DMA, BCM_OWN_WRITE_DMA,
+    BCM_OWN_COMMAND, BCM_OWN_STOP, BCM_OWN_ARBITER, BCM_OWN_MSI };
+struct bcm_own_sample {
+    uint32_t state, pci_window, mmio_window, signature, config;
+    uint32_t mac, rx, tx, coal, read_dma, write_dma;
+};
+struct bcm_own_detail { enum bcm_own_reason reason; uint32_t reg,value; };
+int bcm_own_check(const struct bcm_own_sample *,int isolated,
+                  int check_firmware,struct bcm_own_detail *);
+int bcm_sram_config_read(struct bcm_control *,unsigned,uint32_t *);
 struct bcm_link_result {
     enum bcm_link_stage stage;
     struct bcm_phy_link link;
     uint32_t raw_phy;
     uint16_t initial_bmcr;
+    struct bcm_own_detail ownership;
 };
 int bcm_phy_start(struct bcm_control *,struct bcm_link_result *);
 int bcm_pci_link_start(struct bcm_link_result *);

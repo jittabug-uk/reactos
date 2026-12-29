@@ -1,3 +1,33 @@
+## BCM57785 physical ownership checkpoint
+
+Build #48 advanced past BAR validation but reported an ownership/DMA
+refusal; its single generic status cannot establish the failing register.
+The source had two unnecessary assumptions: bootcode PHY type must be
+explicitly copper (the defined zero value only means unspecified), and
+bootcode metadata is available exclusively through the direct SRAM aperture.
+The new snapshot gate distinguishes each PCI, management, window, MAC,
+RX/TX, coalescing, DMA and command isolation condition. BCMLINK prints
+the reason, register and observed value without requiring BCMINFO again.
+The original verified BAR, PCI D0, exact ASIC, MMIO and host DMA guards
+remain in force. Active DMA, MAC delivery/management engines, pending PCIe
+transactions and enabled MSI/MSI-X are still refused; no global reset.
+When the direct bootcode aperture is unreadable, a guarded host selector
+read of only SRAM words 0xb54/0xb58 is allowed with the memory arbiter
+already enabled. The selector must start and finish at zero; the SRAM
+data register is never written. Unknown/invalid signature, ASF/APE,
+fiber or reserved media type still fails; unspecified media requires the
+existing exact actual copper PHY ID before any PHY write. After confirmed
+PCI BME-off and INTx masked, only non-DMA MAC RX/TX enable and wake
+filters may be cleared with bounded readback. No DMA or MAC enable.
+Reference for hardware register facts: Linux v6.12 tg3_read_mem,
+tg3_get_eeprom_hw_cfg, tg3_abort_hw and tg3.h. No Linux driver or
+firmware source copied. Model tests cover every engine/management gate
+and selector restoration including error paths. Further physical
+testing is required; the generic build #48 message cannot prove which
+guard actually failed. Use BCMLINK once on the new build.
+
+---
+
 ## BCM57785 B0 physical BAR correction
 
 Physical build #47 on the Acer Aspire 5750 reported ASIC 0x57785100,
