@@ -20,6 +20,7 @@
 #include "network.h"
 #include "rtl8139.h"
 #include "bcm57785-control.h"
+#include "ar9287-eeprom.h"
 #define MULTIBOOT2_MAGIC 0x36d76289U
 #define MAP_LIMIT 0x100000000ULL
 #define MAX_MBI 0x100000U
@@ -178,11 +179,25 @@ static void shell_bcminfo(void){
     }
     logstr("[OK] BCM57785 PASSIVE REGISTER READ\n");
     field("PCI REVISION: ",p.revision);field("MMIO BAR: ",p.bar);
+    field("PCI SUBSYSTEM: ",p.subsystem);field("ASIC RAW ID: ",p.asic_raw);
+    logstr(p.asic_known?"ASIC REVISION VERIFIED\n":"ASIC REVISION UNSUPPORTED OR UNVERIFIED\n");
     logstr("MAC PROGRAMMED: ");logstr(p.mac_valid?"YES\n":"NO\n");
     field("MII MODE: ",p.mi_mode);field("MII STATUS: ",p.mi_status);
     field("TX STATUS: ",p.tx_status);
     logstr("MAC LINK INDICATION: ");logstr(p.tx_status&8?"UP\n":"DOWN\n");
     logstr("NO DMA, MDIO TRANSACTIONS OR DISK WRITES\n");
+}
+static void shell_wifiinfo(void){
+    struct ar9287_probe p;
+    if(!ar9287_pci_probe(&p)){
+        logstr("WIFIINFO REFUSED: NO SAFE AR9287 MMIO MAPPING\n");return;
+    }
+    logstr("[OK] AR9287 PASSIVE REGISTER READ\n");
+    field("PCI SUBSYSTEM: ",p.subsystem);field("MMIO BAR: ",p.bar);
+    field("SILICON REVISION REGISTER: ",p.srev);
+    if(p.known)field("AR9287 REVISION: ",p.revision);
+    else logstr("AR9287 REVISION UNSUPPORTED OR UNVERIFIED\n");
+    logstr("NO EEPROM TRANSACTIONS, RADIO, DMA OR DISK WRITES\n");
 }
 static void shell_netdevices(void){
     unsigned n=0;
@@ -1250,13 +1265,14 @@ static void command_execute(char *line){
         shell_volumes(disk);return;
     }
     if(next_word(&args)){logstr("UNEXPECTED COMMAND ARGUMENT\n");return;}
-    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO CANCEL ABOUT CLEAR HALT\n");
+    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO WIFIINFO CANCEL ABOUT CLEAR HALT\n");
     else if(equal(cmd,"mem"))shell_memory();
     else if(equal(cmd,"ticks")){logstr("PIT TICKS: ");logdec(timer_ticks());emit('\n');}
     else if(equal(cmd,"cpu"))log_cpu();
     else if(equal(cmd,"pci"))shell_pci();
     else if(equal(cmd,"netdevices"))shell_netdevices();
     else if(equal(cmd,"bcminfo"))shell_bcminfo();
+    else if(equal(cmd,"wifiinfo"))shell_wifiinfo();
     else if(equal(cmd,"nettest"))shell_nettest();
     else if(equal(cmd,"netdhcp"))shell_netdhcp();
     else if(equal(cmd,"disks"))shell_disks();

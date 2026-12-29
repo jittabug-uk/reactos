@@ -10,6 +10,7 @@ with tempfile.TemporaryDirectory() as temp:
     (root/"boot/grub").mkdir(parents=True)
     shutil.copyfile(kernel,root/"boot/kernel.elf")
     shutil.copyfile(pathlib.Path(__file__).resolve().parents[1]/"third_party/lwip/NOTICES.txt",root/"LWIP-NOTICES.TXT")
+    shutil.copyfile(pathlib.Path(__file__).resolve().parents[1]/"third_party/openbsd/NOTICES.txt",root/"OPENBSD-NOTICES.TXT")
     modules=""
     for recipe in recipes:
         source=pathlib.Path(recipe)

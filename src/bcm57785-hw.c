@@ -1,3 +1,40 @@
+/*	$OpenBSD: if_bge.c,v 1.409 2026/09/18 17:15:51 bluhm Exp $	*/
+
+/*
+ * Copyright (c) 2001 Wind River Systems
+ * Copyright (c) 1997, 1998, 1999, 2001
+ *	Bill Paul <wpaul@windriver.com>.  All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. All advertising materials mentioning features or use of this software
+ *    must display the following acknowledgement:
+ *	This product includes software developed by Bill Paul.
+ * 4. Neither the name of the author nor the names of any co-contributors
+ *    may be used to endorse or promote products derived from this software
+ *    without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY Bill Paul AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL Bill Paul OR THE VOICES IN HIS HEAD
+ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+ * THE POSSIBILITY OF SUCH DAMAGE.
+ *
+ * $FreeBSD: if_bge.c,v 1.25 2002/11/14 23:54:49 sam Exp $
+ */
+
 #include "bcm57785-hw.h"
 #include <stddef.h>
 
@@ -21,6 +58,8 @@
 #define TX_MB 0x304u
 #define RETURN_MB 0x284u
 #define RX_MAX_STEP 8u
+#define SEND_RINGS 2u
+#define RETURN_RINGS 4u
 _Static_assert(sizeof(((struct bcm_dma *)0)->status)>=80,"reserve full legacy status capacity");
 
 void bcm_hw_quarantine(struct bcm_hw *h){
@@ -75,9 +114,10 @@ static int snapshot(void *ctx,struct bcm_snapshot *out){
     return 1;
 }
 int bcm_hw_stage(struct bcm_hw *h,const struct bcm_hw_io *io,
-                 volatile struct bcm_dma *d,uint64_t phys){
+                 volatile struct bcm_dma *d,uint64_t phys,uint32_t chip_id){
     if(!h||h->state!=BCM_HW_NEW||!io||!io->read||!io->write||
        !io->quiescent||!io->ready||!io->snapshot)return 0;
+    if(chip_id!=0x57785000u&&chip_id!=0x57785100u)return fail(h);
     h->io=*io;
     uint32_t mode,hc,jumbo;
     if(!io->quiescent(io->ctx)||
@@ -88,12 +128,27 @@ int bcm_hw_stage(struct bcm_hw *h,const struct bcm_hw_io *io,
     struct bcm_ring_io ringio={h,snapshot,notify};
     if(!bcm_rings_prepare(&h->rings,d,phys,&ringio))return fail(h);
     uint32_t base=h->rings.phys;
-    /* No engine-enable bits, PCI command writes or resets in this step.
-     * Extra send/return RCBs must already have been disabled by reset owner. */
-    if(!stage_write(h,BCM_MMIO,RX_JUMBO_FLAGS,jumbo|DISABLED)||
+    /* Adapted from OpenBSD bge_blockinit, BCM57765-family (57785 ASIC).
+     * Explicitly disable every supported ring before configuring ring 0.
+     * No engine-enable bits, PCI command writes or resets in this step. */
+    for(unsigned i=0;i<SEND_RINGS;i++)
+        if(!rcb(h,BCM_SRAM,TX_RCB+16*i,0,DISABLED,0))return fail(h);
+    for(unsigned i=0;i<RETURN_RINGS;i++)
+        if(!rcb(h,BCM_SRAM,RETURN_RCB+16*i,0,(BCM_RX_COUNT<<16)|DISABLED,0)||
+           !stage_write(h,BCM_MMIO,RETURN_MB+8*i,0))return fail(h);
+    if(!stage_write(h,BCM_MMIO,RX_JUMBO_FLAGS,jumbo|DISABLED|1u)||
        !rcb(h,BCM_MMIO,RX_STD_RCB,base+offsetof(struct bcm_dma,rx),(BCM_RX_COUNT<<16)|(1518u<<2),0x6000)||
        !rcb(h,BCM_SRAM,TX_RCB,base+offsetof(struct bcm_dma,tx),BCM_TX_COUNT<<16,0x4000)||
-       !rcb(h,BCM_SRAM,RETURN_RCB,base+offsetof(struct bcm_dma,ret),BCM_RX_COUNT<<16,0x6000)||
+       !rcb(h,BCM_SRAM,RETURN_RCB,base+offsetof(struct bcm_dma,ret),BCM_RX_COUNT<<16,0)||
+       !stage_write(h,BCM_MMIO,0x2c18,8)||
+       !stage_write(h,BCM_MMIO,0x2d00,4)||
+       !stage_write(h,BCM_MMIO,0x2d04,4)||
+       !stage_write(h,BCM_MMIO,0x3c08,150)||
+       !stage_write(h,BCM_MMIO,0x3c0c,300)||
+       !stage_write(h,BCM_MMIO,0x3c10,64)||
+       !stage_write(h,BCM_MMIO,0x3c14,8)||
+       !stage_write(h,BCM_MMIO,0x3c20,0)||
+       !stage_write(h,BCM_MMIO,0x3c24,0)||
        !stage_write(h,BCM_MMIO,HC_MODE,(hc&~HC_STATUS_MASK)|HC_STATUS_32)||
        !stage_write(h,BCM_MMIO,0x3c38,0)||
        !stage_write(h,BCM_MMIO,0x3c3c,base+offsetof(struct bcm_dma,status))||

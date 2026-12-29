@@ -691,3 +691,51 @@ coalescing timers, DMA engine startup/shutdown and coherent status
 sampling are still required before hardware testing. See 57785-PG103-R,
 initialization sequence and host coalescing/mailbox register descriptions;
 verify revision-specific details against PG106-R before enabling hardware.
+
+### OpenBSD network driver adaptation checkpoint
+
+The independent kernel now includes narrowly adapted routines from OpenBSD
+bge and athn/ar5008, with original copyright notices and license conditions
+in the source and `third_party/openbsd/NOTICES.txt` (also copied into the
+ISO and the boot disk). This product includes software developed by Bill Paul.
+
+* Broadcom PCI product 14e4:16b5: `BCMINFO` reports the PCI subsystem and
+  the ASIC product ID from PCI configuration 0xfc, verified against the
+  0x68 ASIC selector. Only 0x57785000 (A0) and 0x57785100 (B0) are accepted
+  for the modeled active sequence. Unknown silicon remains unbound.
+* The Broadcom reset transaction now models NVRAM request/grant, fastboot
+  disable, SRAM firmware magic, PCIe core reset, PCI state restoration,
+  memory arbiter and endian setup, the complement firmware handshake and
+  A0 delay. It deliberately requires externally verified PCI ownership,
+  inactive DMA, no APE management, EEPROM, CPMU and PCIe state; no physical
+  reset adapter is attached yet. Timeout or uncertainty quarantines the
+  transaction. Host-send mode is separate from reset endian setup.
+* The queue model disables both transmit and all four return queues before
+  configuring queue zero. The return ring NIC address is zero, unused
+  return mailboxes are cleared, jumbo is disabled, and standard replenish
+  and coalescing controls are initialized. The small Ninja TX ring uses a
+  lower TX coalescing threshold (8) than OpenBSD's larger ring.
+* Atheros PCI product 168c:002e: `WIFIINFO` explicitly samples only the
+  silicon ID register on already enabled D0 hardware through a read-only
+  mapping. The modeled EEPROM engine reads 363 complete ROM words from
+  the AR9287 layout, handles both ROM byte orders, verifies XOR checksum,
+  version, MAC and chain masks, and refuses on timeout, protection,
+  absence or lost ownership. It does not activate the RF, set calibration
+  values, scan SSIDs or associate. The EEPROM transaction itself is not
+  bound to physical hardware yet.
+
+Upstream source provenance (OpenBSD src blob SHA):
+* sys/dev/pci/if_bge.c 5ca8a5fd6135f002fba134ff61a1bb719d080dce
+* sys/dev/pci/if_bgereg.h 795f526f7f6e50e57ae7237fcb33a27274dc7dd3
+* sys/dev/ic/ar5008.c eeadd6eb20daf5f3d94eb51e6025e05e7524ff0b
+* sys/dev/ic/ar5008reg.h 817e90df478224963a7c2ce06e962846791dce11
+* sys/dev/ic/athn.c ea15ca9618cb1108d916da8f7f4ae848152b9d79
+* sys/dev/ic/athnreg.h a5dff33f5024b6a9ba139fc99ae343144a514b5f
+* sys/dev/ic/ar9287reg.h bd683eaf2b26620d646346a8b1b30af2e51a9ba2
+
+Neither physical adapter is network-ready. The existing QEMU RTL8139 DHCP
+path is unchanged. Both new drivers have deterministic host register
+fixtures and the QEMU smoke tests verify rejection when the exact device
+is absent. Physical testing of the passive commands is the next checkpoint;
+actual ownership/reset, DMA engine lifecycle, packet transfer, and Wi-Fi
+RF/calibration/association remain separate gates.

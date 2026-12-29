@@ -11,7 +11,7 @@ struct bcm_hw_io {
     int (*read)(void *,enum bcm_space,unsigned,uint32_t *);
     int (*write)(void *,enum bcm_space,unsigned,uint32_t);
     /* Certify reset/quiescent state, PCI bus mastering OFF, correct
-     * register endian and host descriptor mode; unused queues disabled. */
+     * register endian and host descriptor mode. */
     int (*quiescent)(void *);
     /* Certify correct engine start, same arena and settings, legacy
      * 32-byte status mode, FCS-inclusive RX, no jumbo/RSS/EAV/offloads. */
@@ -30,7 +30,7 @@ struct bcm_hw {
 /* Fresh zero-initialized state and dedicated DMA arena. A failed or
  * detached instance cannot be reused until external shutdown/reset. */
 int bcm_hw_stage(struct bcm_hw *,const struct bcm_hw_io *,
-                 volatile struct bcm_dma *,uint64_t phys);
+                 volatile struct bcm_dma *,uint64_t phys,uint32_t chip_id);
 int bcm_hw_attach(struct bcm_hw *,const uint8_t mac[6],struct network_link *);
 void bcm_hw_quarantine(struct bcm_hw *);
 #endif

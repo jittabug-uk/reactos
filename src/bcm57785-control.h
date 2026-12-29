@@ -31,9 +31,9 @@ int bcm_phy_link_read(struct bcm_control *,struct bcm_phy_link *);
 /* Passive probe only: no management transactions or hardware writes. */
 struct bcm_probe {
     uint8_t mac[6], revision;
-    uint32_t mi_mode, mi_status, tx_status;
+    uint32_t mi_mode, mi_status, tx_status, subsystem, asic_raw, asic_id;
     uint64_t bar;
-    int mac_valid;
+    int mac_valid, asic_known;
 };
 int bcm_probe_decode(uint32_t command,uint32_t bar0,uint32_t bar1,uint64_t *);
 int bcm_probe_read(struct bcm_control *,struct bcm_probe *);

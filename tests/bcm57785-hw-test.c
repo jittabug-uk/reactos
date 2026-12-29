@@ -46,16 +46,27 @@ static const struct bcm_hw_io ops={&m,rd,wr,idle,ready,sample};
 static void reset(void){
     memset(&h,0,sizeof(h));memset(&m,0,sizeof(m));
     m.mmio[0x6800/4]=0x20034;
+    /* Poison unused queues and mailboxes to catch reliance on zero reset values. */
+    for(unsigned i=1;i<2;i++)m.sram[(0x100+16*i+8)/4]=0x12340000;
+    for(unsigned i=1;i<4;i++){m.sram[(0x200+16*i+8)/4]=0x12340000;m.mmio[(0x284+8*i)/4]=7;}
 }
 static void stage(void){
-    reset();assert(bcm_hw_stage(&h,&ops,&dma,base));assert(h.state==BCM_HW_STAGED);
+    reset();assert(bcm_hw_stage(&h,&ops,&dma,base,0x57785000u));assert(h.state==BCM_HW_STAGED);
     assert(m.mmio[0x2450/4]==0&&m.mmio[0x2454/4]==base+offsetof(struct bcm_dma,rx));
     assert(m.mmio[0x2458/4]==((512u<<16)|(1518u<<2))&&m.mmio[0x245c/4]==0x6000);
-    assert(m.mmio[0x2448/4]==2);
+    assert(m.mmio[0x2448/4]==3);
     assert(m.sram[0x104/4]==base+offsetof(struct bcm_dma,tx)&&m.sram[0x108/4]==32u<<16);
     assert(m.sram[0x10c/4]==0x4000);
     assert(m.sram[0x204/4]==base+offsetof(struct bcm_dma,ret)&&m.sram[0x208/4]==512u<<16);
-    assert(m.sram[0x20c/4]==0x6000);
+    assert(m.sram[0x20c/4]==0);
+    assert(m.sram[0x118/4]==2&&m.sram[0x11c/4]==0);
+    for(unsigned i=1;i<4;i++){
+        assert(m.sram[(0x200+16*i+4)/4]==0);
+        assert(m.sram[(0x200+16*i+8)/4]==((512u<<16)|2));
+        assert(m.sram[(0x200+16*i+12)/4]==0&&!m.mmio[(0x284+8*i)/4]);
+    }
+    assert(m.mmio[0x2c18/4]==8&&m.mmio[0x2d00/4]==4);
+    assert(m.mmio[0x3c08/4]==150&&m.mmio[0x3c14/4]==8);
     assert(m.mmio[0x3c00/4]==0x100&&m.mmio[0x3c38/4]==0);
     assert(m.mmio[0x3c3c/4]==base+offsetof(struct bcm_dma,status));
     assert(!m.mmio[0x26c/4]&&!m.mmio[0x304/4]&&!m.mmio[0x284/4]);
@@ -66,14 +77,15 @@ static void activate(void){
 }
 int main(void){
     uint8_t frame[64]={0},out[64];
+    reset();assert(!bcm_hw_stage(&h,&ops,&dma,base,0x57780000u)&&!m.writes);
     stage();assert(!bcm_hw_attach(&h,mac,&link)&&h.state==BCM_HW_FAULT);
-    reset();m.live=1;assert(!bcm_hw_stage(&h,&ops,&dma,base)&&!m.writes);
-    reset();m.mmio[0x6800/4]=0;assert(!bcm_hw_stage(&h,&ops,&dma,base)&&!m.writes);
-    reset();m.mmio[0x3c00/4]=2;assert(!bcm_hw_stage(&h,&ops,&dma,base)&&!m.writes);
-    reset();assert(!bcm_hw_stage(&h,&ops,&dma,0xfffff000)&&!m.writes);
-    reset();m.stop_after=4;assert(!bcm_hw_stage(&h,&ops,&dma,base)&&m.writes==4);
-    reset();m.drop_write=1;assert(!bcm_hw_stage(&h,&ops,&dma,base)&&m.writes==1);
-    assert(!bcm_hw_stage(&h,&ops,&dma,base));
+    reset();m.live=1;assert(!bcm_hw_stage(&h,&ops,&dma,base,0x57785000u)&&!m.writes);
+    reset();m.mmio[0x6800/4]=0;assert(!bcm_hw_stage(&h,&ops,&dma,base,0x57785000u)&&!m.writes);
+    reset();m.mmio[0x3c00/4]=2;assert(!bcm_hw_stage(&h,&ops,&dma,base,0x57785000u)&&!m.writes);
+    reset();assert(!bcm_hw_stage(&h,&ops,&dma,0xfffff000,0x57785000u)&&!m.writes);
+    reset();m.stop_after=4;assert(!bcm_hw_stage(&h,&ops,&dma,base,0x57785000u)&&m.writes==4);
+    reset();m.sram[0x100/4]=1;m.drop_write=1;assert(!bcm_hw_stage(&h,&ops,&dma,base,0x57785000u)&&m.writes==1);
+    assert(!bcm_hw_stage(&h,&ops,&dma,base,0x57785000u));
     stage();m.live=1;m.status[2]=1u<<16;assert(!bcm_hw_attach(&h,mac,&link));
     activate();
     for(unsigned i=0;i<1100;i++){

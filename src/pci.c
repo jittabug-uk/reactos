@@ -1,5 +1,7 @@
 #include "pci.h"
 #include "bcm57785-control.h"
+#include "bcm57785-reset.h"
+#include "ar9287-eeprom.h"
 #include "memory.h"
 #include <stddef.h>
 #define MAX_DEVICES 256
@@ -99,19 +101,8 @@ static int bcm_passive_reg(void *ctx,unsigned reg,uint32_t *value){
     *value=*(volatile uint32_t *)((uintptr_t)ctx+reg);
     return 1;
 }
-int bcm_pci_probe(struct bcm_probe *out){
-    if(!out)return 0;
-    for(unsigned i=0;i<count;i++){
-        const struct pci_device *d=&devices[i];
-        if(d->vendor!=0x14e4||d->device_id!=0x16b5||d->class_code!=2||
-           d->subclass||d->header)continue;
-        unsigned b=d->bus,s=d->slot,f=d->function;
-        uint32_t id=config(b,s,f,0),cmd=config(b,s,f,4),cls=config(b,s,f,8);
-        uint32_t bar0=config(b,s,f,0x10),bar1=config(b,s,f,0x14);
-        uint64_t base;
-        if(id!=0x16b514e4u||cls>>16!=0x0200u||bar0!=d->bar0||
-           !bcm_probe_decode(cmd,bar0,bar1,&base))return 0;
-        /* Verify D0 if PM capability is present; reject malformed chains. */
+/* Passive probes may only inspect an already decoded D0 BAR. */
+static int passive_d0(unsigned b,unsigned s,unsigned f,uint32_t cmd){
         if(cmd&(1u<<20)){
             unsigned cap=config(b,s,f,0x34)&255u,steps=0;
             while(cap){
@@ -124,14 +115,60 @@ int bcm_pci_probe(struct bcm_probe *out){
                 cap=(value>>8)&255u;
             }
         }
+    return 1;
+}
+int bcm_pci_probe(struct bcm_probe *out){
+    if(!out)return 0;
+    for(unsigned i=0;i<count;i++){
+        const struct pci_device *d=&devices[i];
+        if(d->vendor!=0x14e4||d->device_id!=0x16b5||d->class_code!=2||
+           d->subclass||d->header)continue;
+        unsigned b=d->bus,s=d->slot,f=d->function;
+        uint32_t id=config(b,s,f,0),cmd=config(b,s,f,4),cls=config(b,s,f,8);
+        uint32_t bar0=config(b,s,f,0x10),bar1=config(b,s,f,0x14);
+        uint64_t base;
+        if(id!=0x16b514e4u||cls>>16!=0x0200u||bar0!=d->bar0||
+           !bcm_probe_decode(cmd,bar0,bar1,&base))return 0;
+        if(!passive_d0(b,s,f,cmd))return 0;
         volatile uint8_t *mmio=vm_mmio_map(base,4096);
         if(!mmio)return 0;
-        struct bcm_probe p={.bar=base,.revision=(uint8_t)cls};
+        struct bcm_probe p={.bar=base,.revision=(uint8_t)cls,
+            .subsystem=config(b,s,f,0x2c),.asic_raw=config(b,s,f,0xfc)};
+        p.asic_known=bcm57785_chip_id(config(b,s,f,0x68),p.asic_raw,&p.asic_id);
         struct bcm_control c={.ctx=(void *)(uintptr_t)mmio,.read=bcm_passive_reg};
         int ok=bcm_probe_read(&c,&p);
         vm_mmio_unmap();
         if(ok)*out=p;
         return ok;
+    }
+    return 0;
+}
+
+/* Explicit diagnostic. Only AR_SREV is read, not the EEPROM aperture or
+ * RF registers. The BAR is not resized or enabled. Map just its ID page. */
+int ar9287_pci_probe(struct ar9287_probe *out){
+    if(!out)return 0;
+    for(unsigned i=0;i<count;i++){
+        const struct pci_device *d=&devices[i];
+        if(d->vendor!=0x168c||d->device_id!=0x002e||d->class_code!=2||
+           d->subclass!=0x80||d->header)continue;
+        unsigned b=d->bus,s=d->slot,f=d->function;
+        uint32_t id=config(b,s,f,0),cmd=config(b,s,f,4),cls=config(b,s,f,8);
+        uint32_t bar=config(b,s,f,0x10),hi=config(b,s,f,0x14);
+        if(id!=0x002e168cu||cls>>16!=0x0280u||bar!=d->bar0||
+           cmd==UINT32_MAX||!(cmd&2u)||bar==UINT32_MAX||
+           ((bar&15u)!=0&&(bar&15u)!=4u)||((bar&4u)&&hi)||
+           !passive_d0(b,s,f,cmd))return 0;
+        uint64_t base=bar&~15u;
+        if(base<0x80000000u||(base&0xffffu)||base>0xffff0000u)return 0;
+        volatile uint8_t *page=vm_mmio_map(base+0x4000,4096);
+        if(!page)return 0;
+        uint32_t srev=*(volatile uint32_t *)(page+0x20);
+        vm_mmio_unmap();
+        if(srev==UINT32_MAX)return 0;
+        struct ar9287_probe p={.bar=base,.srev=srev,.subsystem=config(b,s,f,0x2c)};
+        p.known=ar9287_revision(srev,&p.revision);
+        *out=p;return 1;
     }
     return 0;
 }
