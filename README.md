@@ -915,3 +915,34 @@ The future physical scan executor must check both radio policy and
 regulatory channel permissions and stop safely on state changes.
 Host models exercise both polarities, endianness, unstable input,
 direction violations, ownership loss and an unwired board.
+
+
+### Acer Aspire 5750 build 49 Ethernet ownership checkpoint
+
+The physical BCM57785 B0 (ASIC 0x57785100) reported PCI state 0xf002ff04
+at configuration offset 0x70. Linux TG3 v6.12 (tg3.h TG3PCI_PCISTATE,
+tg3.c tg3_init_one and tg3_get_eeprom_hw_cfg) and OpenBSD BGE
+(if_bgereg.h BGE_PCI_PCISTATE, if_bge.c APE hardware identification)
+agree: bits 16, 17 and 18 grant host writes to APE control, shared and
+program space, respectively. Bit 17 is set in this sample; it is not
+evidence of firmware ownership. Neither upstream APE hardware list
+includes BCM57785. No BAR2 APE mapping or APE write is justified.
+
+The independent link-only gate now accepts shared-memory permission
+alone on verified B0 silicon. It still rejects control/program
+permissions, invalid reads, unknown ASICs with permissions, nonzero
+host selectors, management-enabled SRAM configuration or MAC mode,
+and unsafe DMA/interrupt/PCIe state. Before PHY access the existing
+firmware validation, PCI isolation, readback and quiescence sequence
+must all pass. PCI state and APE registers remain untouched.
+The regression fixture uses the exact observed PCI state and ASIC;
+other register words are modeled, not claimed as physical measurements.
+TG3 and BGE were consulted for register semantics only; no Linux code
+was incorporated. Existing OpenBSD notices remain unchanged.
+Physical link and DMA networking remain unverified.
+
+References:
+* https://github.com/torvalds/linux/blob/v6.12/drivers/net/ethernet/broadcom/tg3.h
+* https://github.com/torvalds/linux/blob/v6.12/drivers/net/ethernet/broadcom/tg3.c
+* https://github.com/openbsd/src/blob/master/sys/dev/pci/if_bgereg.h
+* https://github.com/openbsd/src/blob/master/sys/dev/pci/if_bge.c

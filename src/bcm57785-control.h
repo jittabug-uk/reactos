@@ -57,6 +57,7 @@ enum bcm_own_reason { BCM_OWN_NONE, BCM_OWN_TIMEOUT, BCM_OWN_PCI,
 struct bcm_own_sample {
     uint32_t state, pci_window, mmio_window, signature, config;
     uint32_t mac, rx, tx, coal, read_dma, write_dma;
+    uint32_t asic; /* independently verified live ASIC ID */
 };
 struct bcm_own_detail { enum bcm_own_reason reason; uint32_t reg,value; };
 int bcm_own_check(const struct bcm_own_sample *,int isolated,

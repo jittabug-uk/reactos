@@ -479,7 +479,7 @@ static struct bcm_own_sample bcm_sample(struct bcm_link_context *c){
     const struct pci_device *d=c->d;
     unsigned b=d->bus,s=d->slot,f=d->function;
     return (struct bcm_own_sample){
-        .state=config(b,s,f,0x70),.pci_window=config(b,s,f,0x7c),
+        .asic=c->chip,.state=config(b,s,f,0x70),.pci_window=config(b,s,f,0x7c),
         .mmio_window=bcm_mmio(c,0x7c),.mac=bcm_mmio(c,0x400),
         .rx=bcm_mmio(c,0x468),.tx=bcm_mmio(c,0x45c),
         .coal=bcm_mmio(c,0x3c00),.read_dma=bcm_mmio(c,0x4800),

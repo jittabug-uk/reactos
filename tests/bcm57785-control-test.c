@@ -72,6 +72,45 @@ static int window_write(void *arg,unsigned reg,uint32_t value){
     if(!value&&f->fail_restore)return 0;
     f->selected=value;return 1;
 }
+/* Physical build 49 supplied PCI state and ASIC ID. Other words model
+ * safe or intentionally unsafe conditions; no physical state is inferred. */
+static void ownership_build49_tests(void){
+    struct bcm_own_sample s={.state=0xf002ff04u,.asic=0x57785100u,
+        .signature=0x4b657654u,.config=0x10};
+    struct bcm_own_detail d;
+    assert(bcm_own_check(&s,0,0,&d));
+    assert(bcm_own_check(&s,0,1,&d));
+    assert(bcm_own_check(&s,1,1,&d));
+    for(unsigned i=0;i<3;i++){
+        s.asic=(uint32_t[]){0,0x57785000u,0x57787100u}[i];
+        assert(!bcm_own_check(&s,0,0,&d)&&d.reason==BCM_OWN_APE&&d.reg==0x70);
+    }
+    s.asic=0x57785100u;
+    s.state|=0x10000u;assert(!bcm_own_check(&s,0,0,&d)&&d.reason==BCM_OWN_APE);
+    s.state=0xf006ff04u;assert(!bcm_own_check(&s,0,1,&d)&&d.reason==BCM_OWN_APE);
+    s.state=UINT32_MAX;assert(!bcm_own_check(&s,0,0,&d)&&d.reason==BCM_OWN_APE);
+    s.state=0xf002ff04u;s.config=0x200000;
+    assert(!bcm_own_check(&s,0,1,&d)&&d.reason==BCM_OWN_CONFIG);
+    s.config=0x80;assert(!bcm_own_check(&s,0,1,&d)&&d.reason==BCM_OWN_CONFIG);
+    s.config=UINT32_MAX;assert(!bcm_own_check(&s,1,1,&d)&&d.reason==BCM_OWN_CONFIG);
+    s.config=0x10;s.signature=0;
+    assert(!bcm_own_check(&s,0,1,&d)&&d.reason==BCM_OWN_SRAM);
+    s.signature=0x4b657654u;
+    for(unsigned i=0;i<3;i++){
+        s.mac=(uint32_t[]){0x08000000u,0x10000000u,0x00100000u}[i];
+        assert(!bcm_own_check(&s,0,0,&d)&&d.reason==BCM_OWN_MAC);
+    }
+    s.mac=0;s.read_dma=2;
+    assert(!bcm_own_check(&s,0,0,&d)&&d.reason==BCM_OWN_READ_DMA);
+    s.read_dma=0;s.write_dma=2;
+    assert(!bcm_own_check(&s,1,1,&d)&&d.reason==BCM_OWN_WRITE_DMA);
+    s.write_dma=0;s.coal=2;
+    assert(!bcm_own_check(&s,0,0,&d)&&d.reason==BCM_OWN_COAL);
+    s.coal=0;s.pci_window=0xb54;
+    assert(!bcm_own_check(&s,0,0,&d)&&d.reason==BCM_OWN_WINDOW);
+    s.pci_window=0;s.rx=2;
+    assert(!bcm_own_check(&s,1,1,&d)&&d.reason==BCM_OWN_RX);
+}
 static void ownership_tests(void){
     struct bcm_own_sample s={.signature=0x4b657654u,.config=0x10};
     struct bcm_own_detail d;
@@ -118,6 +157,7 @@ static void ownership_tests(void){
 }
 int main(void){
     ownership_tests();
+    ownership_build49_tests();
     struct fixture f;setup(&f);struct bcm_control c=make_control(&f);
     uint16_t n=0;assert(bcm_phy_read(&c,2,&n)&&n==0x362&&f.mode==0xc0010&&f.transactions==1);
     assert(bcm_phy_write(&c,4,0x101)&&f.phy[4]==0x101&&f.mode==0xc0010);

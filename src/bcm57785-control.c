@@ -205,7 +205,17 @@ int bcm_own_check(const struct bcm_own_sample *s,int isolated,
                   int check_firmware,struct bcm_own_detail *d){
     if(!s||!d)return 0;
     *d=(struct bcm_own_detail){0};
-    if(s->state==UINT32_MAX||(s->state&0x70000u))
+    /* TG3 and BGE define these as host APE write permissions, not
+     * firmware ownership. Both exclude BCM57785 from their APE BAR2
+     * hardware lists. On the verified B0 ASIC, SHMEM alone is harmless
+     * to this host-only path: no APE address is accessed or permission
+     * granted. Keep the other permissions and unknown ASICs fail-closed.
+     * Firmware metadata, MAC management and DMA checks below still apply. */
+    const uint32_t ape_control=0x00010000u,ape_shared=0x00020000u,
+                   ape_program=0x00040000u;
+    uint32_t permissions=s->state&(ape_control|ape_shared|ape_program);
+    if(s->state==UINT32_MAX||
+       (permissions&&!(s->asic==0x57785100u&&permissions==ape_shared)))
         return own_refuse(d,BCM_OWN_APE,0x70,s->state);
     if(s->pci_window)return own_refuse(d,BCM_OWN_WINDOW,0x7c,s->pci_window);
     if(s->mmio_window)return own_refuse(d,BCM_OWN_WINDOW,0x7c,s->mmio_window);
