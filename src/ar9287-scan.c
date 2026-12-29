@@ -237,3 +237,36 @@ int ar9287_ini_setting(unsigned i,struct ar9287_reg_setting *out){
     else return 0;
     *out=(struct ar9287_reg_setting){reg,(reg>=0x7800&&reg<=0x78b4)?100:0,UINT32_MAX,value};return 1;
 }
+
+/* OpenBSD ar5008/athn: AR9287 has 11 GPIOs. The input bit is in
+ * GPIO_IN_OUT[11 + pin], with polarity specified by EEPROM rfSilent.
+ * Do not change GPIO direction (or radio state) merely to inspect it. */
+static int radio_read(const struct ar9287_radio_io *o,unsigned reg,uint32_t *v){
+    return o->safe(o->ctx)&&o->read(o->ctx,reg,v)&&*v!=UINT32_MAX;
+}
+enum ar9287_radio_state ar9287_radio_sample(const struct ar9287_rom *r,
+    const struct ar9287_radio_io *o,struct ar9287_radio_status *out){
+    if(!out)return AR_RADIO_UNKNOWN;
+    struct ar9287_radio_status result={0};
+    if(!r||!r->valid||r->fault||r->revision>3||r->length<64||(r->version>>12)!=0xe)goto done;
+    result.config=r16(r,20);
+    if(result.config==UINT16_MAX)goto done;
+    if(!(result.config&1u)){result.state=AR_RADIO_UNWIRED;goto done;}
+    result.pin=(result.config>>2)&7u;
+    result.active_low=!!(result.config&2u);
+    if(!o||!o->safe||!o->read||!o->wait)goto done;
+    unsigned seen=0,shift=2u*result.pin;
+    for(unsigned i=0;i<3;i++){
+        uint32_t oe,v,after;
+        if(!radio_read(o,0x404c,&oe)||(oe&(3u<<shift))||
+           !radio_read(o,0x4048,&v)||!radio_read(o,0x404c,&after)||
+           (after&(3u<<shift))||!o->safe(o->ctx))goto done;
+        unsigned level=(v>>(11u+result.pin))&1u;
+        if(i&&level!=seen)goto done;
+        seen=level;
+        if(i<2&&!o->wait(o->ctx))goto done;
+    }
+    result.state=(seen^result.active_low)?AR_RADIO_ON:AR_RADIO_OFF;
+done:
+    *out=result;return result.state;
+}

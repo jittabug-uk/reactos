@@ -52,4 +52,17 @@ int ar9287_board_decode(const struct ar9287_rom *,struct ar9287_board *);
  * No radio or DMA actions are performed by these functions. */
 unsigned ar9287_ini_count(void);
 int ar9287_ini_setting(unsigned,struct ar9287_reg_setting *);
+/* Read the board's RF-silent pin without changing GPIO configuration.
+ * UNKNOWN and UNWIRED must never be interpreted as confirmation that
+ * the Acer platform/firmware radio switch is enabled.
+ * The callback must verify awake, idle ownership and no bus mastering.
+ * A later scan executor must recheck radio state before/during RX. */
+struct ar9287_radio_io {
+    void *ctx;
+    int (*safe)(void *);
+    int (*read)(void *,unsigned,uint32_t *);
+    int (*wait)(void *);
+};
+enum ar9287_radio_state ar9287_radio_sample(const struct ar9287_rom *,
+    const struct ar9287_radio_io *,struct ar9287_radio_status *);
 #endif

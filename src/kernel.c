@@ -255,6 +255,13 @@ static void shell_wifirom(void){
         logstr("[OK] AR9287 BOARD CALIBRATION PLAN READY (NOT APPLIED)\n");
         field("BOARD SETTINGS: ",board.count);field("INI SETTINGS: ",ar9287_ini_count());
     }else logstr("BOARD CALIBRATION PLAN REFUSED; NO RF INITIALIZATION\n");
+    field("RF SILENT CONFIG: ",rom.radio.config);
+    if(rom.radio.state==AR_RADIO_UNWIRED)logstr("NO EEPROM RF SWITCH; PLATFORM SWITCH UNVERIFIED\n");
+    else if(rom.radio.state==AR_RADIO_ON||rom.radio.state==AR_RADIO_OFF){
+        field("RF SWITCH GPIO: ",rom.radio.pin);
+        logstr(rom.radio.state==AR_RADIO_ON?"GPIO RADIO SWITCH ON\n":"GPIO RADIO SWITCH OFF\n");
+        logstr("PLATFORM RADIO STATE NOT VERIFIED\n");
+    }else logstr("RF SWITCH STATE UNKNOWN; SCAN NOT ENABLED\n");
     logstr("MAC VALIDATED; NO RX/TX START, DMA ENABLE OR DISK WRITES\n");
 }
 static void shell_netdevices(void){

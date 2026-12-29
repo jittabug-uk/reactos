@@ -112,4 +112,40 @@ static void board(void){
     assert(!ar9287_ini_setting(n,&s));
     printf("AR9287: %u upstream INI values; board plan and endian fixtures passed\n",n);
 }
-int main(void){beacons();rings();board();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}
+struct gpio_fixture { unsigned pin,reads,waits,flip,power_loss,output,level,invalid; };
+static int gpio_safe(void *ctx){
+    struct gpio_fixture *g=ctx;return !g->power_loss||g->waits<1;
+}
+static int gpio_read(void *ctx,unsigned reg,uint32_t *v){
+    struct gpio_fixture *g=ctx;g->reads++;
+    if(g->invalid){*v=UINT32_MAX;return 1;}
+    if(reg==0x404c)*v=g->output?(3u<<(2*g->pin)):0;
+    else if(reg==0x4048)*v=(g->level^(g->flip&&g->waits>0))<<(11+g->pin);
+    else return 0;
+    return 1;
+}
+static int gpio_wait(void *ctx){struct gpio_fixture *g=ctx;g->waits++;return 1;}
+static void radio(void){
+    struct ar9287_rom r;struct ar9287_radio_status result;
+    seed(&r,0);
+    struct gpio_fixture g={.pin=5,.level=1};
+    struct ar9287_radio_io io={&g,gpio_safe,gpio_read,gpio_wait};
+    word(&r,20,1|(5<<2),2);
+    assert(ar9287_radio_sample(&r,&io,&result)==AR_RADIO_ON);
+    assert(result.pin==5&&!result.active_low&&g.reads==9&&g.waits==2);
+    g.level=0;g.waits=0;assert(ar9287_radio_sample(&r,&io,&result)==AR_RADIO_OFF);
+    word(&r,20,3|(5<<2),2);g.waits=0;
+    assert(ar9287_radio_sample(&r,&io,&result)==AR_RADIO_ON&&result.active_low);
+    g.flip=1;g.waits=0;assert(ar9287_radio_sample(&r,&io,&result)==AR_RADIO_UNKNOWN);g.flip=0;
+    g.power_loss=1;g.waits=0;assert(ar9287_radio_sample(&r,&io,&result)==AR_RADIO_UNKNOWN);g.power_loss=0;
+    g.output=1;g.waits=0;assert(ar9287_radio_sample(&r,&io,&result)==AR_RADIO_UNKNOWN);g.output=0;
+    g.invalid=1;assert(ar9287_radio_sample(&r,&io,&result)==AR_RADIO_UNKNOWN);g.invalid=0;
+    unsigned old=g.reads;word(&r,20,0,2);
+    assert(ar9287_radio_sample(&r,&io,&result)==AR_RADIO_UNWIRED&&g.reads==old);
+    word(&r,20,0xffff,2);assert(ar9287_radio_sample(&r,&io,&result)==AR_RADIO_UNKNOWN&&g.reads==old);
+    seed(&r,1);word(&r,20,1|(5<<2),2);g.level=1;g.waits=0;
+    assert(ar9287_radio_sample(&r,&io,&result)==AR_RADIO_ON);
+    r.valid=0;old=g.reads;assert(ar9287_radio_sample(&r,&io,&result)==AR_RADIO_UNKNOWN&&g.reads==old);
+    puts("AR9287 RF switch: native/swapped polarity, unstable level, output pin, inaccessible device and unwired board cases passed");
+}
+int main(void){beacons();rings();board();radio();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}

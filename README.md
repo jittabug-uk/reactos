@@ -813,3 +813,22 @@ receive-only calibration, regulatory/radio-switch enforcement, exclusive
 DMA lifecycle with verified stop/quarantine, and a scan command/UI.
 Association, WPA authentication, TX and IP connectivity are later steps.
 No new physical scan is claimed by this checkpoint.
+
+### Radio-switch handling (Acer Fn+F3)
+
+The Acer owner reports Fn+F3 as the wireless on/off hotkey. The
+AR9287 EEPROM RF-silent word selects a GPIO and polarity if enabled
+(OpenBSD ar5008/athn GPIO logic; notices already retained). After the
+existing successful WIFIROM ownership and ROM checks, the driver
+samples that input three times only if the configured pin is not
+driven as output, the device stays awake/idle and bus mastering stays
+disabled, and PCIe transactions are drained. Unstable or inaccessible
+inputs are reported as unknown; absent RF-silent configuration is
+reported separately. This is observation only, not a radio enable
+or firmware hotkey implementation. The GPIO result alone does not
+prove the Acer platform/ACPI switch is enabled. Neither GPIO nor
+PHY control registers are written by the new sample operation.
+The future physical scan executor must check both radio policy and
+regulatory channel permissions and stop safely on state changes.
+Host models exercise both polarities, endianness, unstable input,
+direction violations, ownership loss and an unwired board.

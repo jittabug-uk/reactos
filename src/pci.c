@@ -2,6 +2,7 @@
 #include "bcm57785-control.h"
 #include "bcm57785-reset.h"
 #include "ar9287-eeprom.h"
+#include "ar9287-scan.h"
 #include "memory.h"
 #include "devices.h"
 #include <stddef.h>
@@ -352,6 +353,17 @@ static void wifi_rom_delay(void *arg,unsigned us){
     struct wifi_rom_context *c=arg;
     if(us!=10||!wifi_wait(arg))c->failed=1;
 }
+/* Only after validated EEPROM and the existing exclusive idle handoff.
+ * No GPIO configuration writes; the input may legitimately be unknown. */
+static int wifi_radio_safe(void *arg){
+    struct wifi_rom_context *c=arg;
+    return !(c->cmd&4u)&&wifi_idle(c)==AR_GATE_OK&&wifi_pending(c)==0;
+}
+static int wifi_radio_read(void *arg,unsigned reg,uint32_t *v){
+    struct wifi_rom_context *c=arg;
+    if(!v||(reg!=0x4048u&&reg!=0x404cu))return 0;
+    *v=wifi_reg(c,reg);return 1;
+}
 enum ar9287_gate ar9287_pci_rom(struct ar9287_rom *rom){
     static int attempted;
     struct ar9287_probe p;
@@ -398,6 +410,10 @@ enum ar9287_gate ar9287_pci_rom(struct ar9287_rom *rom){
                 if(!ar9287_read_rom(rom,&io,0x002e168cu)&&c.gate==AR_GATE_OK)
                     c.gate=AR_GATE_ROM_INVALID;
             }
+        }
+        if(c.gate==AR_GATE_OK&&rom->valid){
+            struct ar9287_radio_io radio={&c,wifi_radio_safe,wifi_radio_read,wifi_wait};
+            ar9287_radio_sample(rom,&radio,&rom->radio);
         }
         vm_mmio_unmap();
         return c.gate;

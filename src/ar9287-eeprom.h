@@ -12,6 +12,12 @@ struct ar9287_rom_io {
      * Reads of the EEPROM aperture initiate an internal read transaction. */
     int (*safe)(void *);
 };
+enum ar9287_radio_state { AR_RADIO_UNKNOWN, AR_RADIO_UNWIRED, AR_RADIO_OFF, AR_RADIO_ON };
+struct ar9287_radio_status {
+    enum ar9287_radio_state state;
+    uint16_t config;
+    uint8_t pin,active_low;
+};
 struct ar9287_rom {
     uint16_t words[AR9287_ROM_WORDS];
     uint16_t version,length,regulatory[2];
@@ -19,6 +25,7 @@ struct ar9287_rom {
     int valid,fault,master_disabled,awakened,rtc_sampled;
     uint32_t rtc_initial;
     unsigned wake_stage;
+    struct ar9287_radio_status radio;
 };
 enum ar9287_gate { AR_GATE_OK, AR_GATE_PCI, AR_GATE_MASTER, AR_GATE_ASLEEP,
     AR_GATE_ACTIVE, AR_GATE_MAP, AR_GATE_ROM_BUSY, AR_GATE_ROM_INVALID,
