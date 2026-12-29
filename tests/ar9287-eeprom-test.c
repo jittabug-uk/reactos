@@ -105,8 +105,66 @@ static void handoff_tests(void){
     assert(ar9287_idle_gate(6,2,0,0,0,1)==AR_GATE_ACTIVE);
     puts("PASS: AR9287 idle-only bus master handoff, stable PCIe drain, refusal and readback fault cases");
 }
+/* Model the reset register order, ownership loss and timeout paths. */
+struct wake_model {
+    uint32_t rtc,rc,cause,srev;
+    unsigned writes,waits,fail_at,lose_at;
+    int stuck_rtc,stuck_rc,fail_wait;
+};
+static const unsigned wake_regs[]={0x704c,0x4000,0x7040,0x4000,0x7040,0x704c,0x4000,0x7000,0x7000,0x4000,0x7014,0x7048,0x704c};
+static const uint32_t wake_vals[]={3,1,0,0,1,3,1,1,0,0,0x142c,2,3};
+static int w_safe(void *ctx){
+    struct wake_model *m=ctx;return !m->lose_at||m->writes<m->lose_at;
+}
+static int w_read(void *ctx,unsigned off,uint32_t *v){
+    struct wake_model *m=ctx;assert(w_safe(m));
+    switch(off){
+    case 0x4020:*v=m->srev;break;
+    case 0x7044:*v=m->rtc;break;
+    case 0x4028:*v=m->cause;break;
+    case 0x7000:*v=m->rc;break;
+    default:assert(0);
+    }
+    return 1;
+}
+static int w_write(void *ctx,unsigned off,uint32_t v){
+    struct wake_model *m=ctx;assert(w_safe(m));
+    unsigned i=m->writes++;
+    assert(i<sizeof(wake_regs)/sizeof(*wake_regs)&&wake_regs[i]==off&&wake_vals[i]==v);
+    if(m->fail_at==m->writes)return 0;
+    if(off==0x7040&&v&&!m->stuck_rtc)m->rtc=2;
+    if(off==0x7000)m->rc=m->stuck_rc?1:v;
+    return 1;
+}
+static int w_wait(void *ctx){struct wake_model *m=ctx;m->waits++;return !m->fail_wait;}
+static void wake_tests(void){
+    struct wake_model m;unsigned stage;
+    const struct ar9287_wake_io o={&m,w_safe,w_read,w_write,w_wait};
+    const struct wake_model seed={.srev=0x1812ff,.rtc=1};
+    for(unsigned i=1;i<=8;i*=2){
+        m=seed;m.rtc=i;
+        assert(ar9287_rtc_known(i));
+        if(i==2)assert(!ar9287_power_on(&o,&stage)&&!m.writes);
+        else assert(ar9287_power_on(&o,&stage)&&stage==5&&m.writes==13&&m.rtc==2);
+    }
+    for(unsigned i=1;i<=13;i++){
+        m=seed;m.fail_at=i;
+        assert(!ar9287_power_on(&o,&stage)&&m.writes==i);
+        m=seed;m.lose_at=i;
+        assert(!ar9287_power_on(&o,&stage)&&m.writes==i);
+    }
+    m=seed;m.rtc=0;assert(!ar9287_power_on(&o,&stage)&&!m.writes);
+    m=seed;m.rtc=UINT32_MAX;assert(!ar9287_power_on(&o,&stage)&&!m.writes);
+    m=seed;m.srev=0;assert(!ar9287_power_on(&o,&stage)&&!m.writes);
+    m=seed;m.stuck_rtc=1;assert(!ar9287_power_on(&o,&stage)&&stage==2&&m.writes==5&&m.waits==51);
+    m=seed;m.cause=0x1000;assert(!ar9287_power_on(&o,&stage)&&stage==3&&m.writes==6);
+    m=seed;m.stuck_rc=1;assert(!ar9287_power_on(&o,&stage)&&stage==3&&m.writes==9);
+    m=seed;m.fail_wait=1;assert(!ar9287_power_on(&o,&stage)&&stage==1&&m.writes==3);
+    puts("PASS: AR9287 RTC reset/wake order, ownership-loss and timeout cases");
+}
 int main(void){
     handoff_tests();
+    wake_tests();
     uint8_t rev;
     assert(ar9287_revision(0x1812ff,&rev)&&rev==2);
     assert(ar9287_rom_gate(2,2,0,0,0,0)==AR_GATE_OK);

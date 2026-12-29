@@ -721,16 +721,19 @@ ISO and the boot disk). This product includes software developed by Bill Paul.
   the AR9287 layout, handles both ROM byte orders, verifies XOR checksum,
   version, MAC and chain masks, and refuses on timeout, protection,
   absence or lost ownership. It does not activate the RF, set calibration
-  values, scan SSIDs or associate. The EEPROM transaction is exposed through explicit `WIFIROM` only
-  on the exact already-decoded D0 device, with the PHY inactive, RX/TX and IRQs off, valid silicon ID and a bounded
-  read-only mapping. If firmware left PCI bus mastering enabled, the
-  explicit command now attempts a guarded idle-only ownership handoff:
-  verify PCIe endpoint capability and two separated no-pending samples,
-  clear only PCI command bit 2 by 16-bit write, verify command readback,
-  then verify idle PCIe again. Bus mastering remains off; no register
-  programming, reset or radio activation. Refuse on active/unknown state,
-  lost configuration, pending transactions or timeout. One attempted transaction per boot. No reset/wake or
-  radio activation is attempted. Physical EEPROM operation is unverified.
+  values, scan SSIDs or associate. Explicit `WIFIROM` requires the exact
+  D0 device, stable BAR and silicon ID. Verify PCIe endpoint capability,
+  disabled MSI/MSI-X and two separated no-pending samples before and
+  after clearing only PCI command BME by 16-bit write/readback. An awake
+  device must pass the existing idle checks. If the RTC reports a known
+  non-awake state, isolate DMA and mask INTx before the bounded
+  OpenBSD-derived RTC/MAC reset and PLL initialization. Only the host
+  and RTC pages are writable; reset writes are explicitly allowlisted.
+  Recheck ownership throughout and verify idle RX/TX/PHY/IRQ before
+  reading EEPROM. Unknown state, host-interface timeout, config changes
+  or pending transactions stop the sequence, leaving isolation in place.
+  No DMA enable, RX/TX start, channel programming or disk writes.
+  One attempted transaction per boot; physical wake/EEPROM unverified.
 
 Upstream source provenance (OpenBSD src blob SHA):
 * sys/dev/pci/if_bge.c 5ca8a5fd6135f002fba134ff61a1bb719d080dce
@@ -771,3 +774,12 @@ after the isolated PCI command change. Unexpected or uncertain state
 still fails closed. The existing OpenBSD-derived EEPROM reader remains
 unchanged; handoff sequencing is covered by host models. Real EEPROM
 validation and network link/association are not yet verified.
+
+
+### Acer Aspire 5750 build 43 follow-up
+
+Physical `WIFIROM` refused because the chip was not awake. The guarded
+wake/reset sequence above addresses that distinct initialization step,
+with raw initial RTC status and wake stage printed for hardware testing.
+The host model checks write order, boundaries, ownership loss and timeout.
+The physical Wi-Fi radio and Ethernet link are not yet enabled.

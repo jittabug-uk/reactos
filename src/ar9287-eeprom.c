@@ -107,6 +107,58 @@ enum ar9287_gate ar9287_dma_handoff(const struct ar9287_handoff_io *o,int *disab
     }
     return AR_GATE_OK;
 }
+/* AR9287 reset/RTC sequence adapted from OpenBSD athn_reset_power_on,
+ * athn_reset and athn_init_pll (see athn.c notice above). Registers from
+ * athnreg.h. No descriptor, RX/TX enable or RF/association programming.
+ * Do not issue a PCIe/host-interface reset on a timeout indication. */
+int ar9287_rtc_known(uint32_t rtc){
+    unsigned state=rtc&15u;
+    return rtc!=UINT32_MAX&&(state==1||state==2||state==4||state==8);
+}
+static int wake_rd(const struct ar9287_wake_io *o,unsigned addr,uint32_t *v){
+    return o->safe(o->ctx)&&o->read(o->ctx,addr,v)&&*v!=UINT32_MAX;
+}
+static int wake_wr(const struct ar9287_wake_io *o,unsigned addr,uint32_t v){
+    return o->safe(o->ctx)&&o->write(o->ctx,addr,v);
+}
+static int wake_poll(const struct ar9287_wake_io *o,unsigned addr,uint32_t mask,uint32_t expected){
+    for(unsigned i=0;i<50;i++){
+        uint32_t v;
+        if(!wake_rd(o,addr,&v))return 0;
+        if((v&mask)==expected)return 1;
+        if(!o->wait(o->ctx))return 0;
+    }
+    return 0;
+}
+int ar9287_power_on(const struct ar9287_wake_io *o,unsigned *stage){
+    uint32_t srev,rtc,cause;uint8_t rev;
+    if(!stage)return 0;
+    *stage=0;
+    if(!o||!o->safe||!o->read||!o->write||!o->wait||
+       !wake_rd(o,0x4020,&srev)||!ar9287_revision(srev,&rev)||
+       !wake_rd(o,0x7044,&rtc)||!ar9287_rtc_known(rtc))return 0;
+    /* If awake, this cold-start path is unnecessary. */
+    if((rtc&15u)==2)return 0;
+    *stage=1;
+    if(!wake_wr(o,0x704c,3)||!wake_wr(o,0x4000,1)||
+       !wake_wr(o,0x7040,0)||!o->wait(o->ctx)||
+       !wake_wr(o,0x4000,0)||!wake_wr(o,0x7040,1))return 0;
+    *stage=2;
+    if(!wake_poll(o,0x7044,15,2))return 0;
+    *stage=3;
+    if(!wake_wr(o,0x704c,3)||!wake_rd(o,0x4028,&cause)||
+       (cause&0x3000u)||!wake_wr(o,0x4000,1)||
+       !wake_wr(o,0x7000,1)||!o->wait(o->ctx)||
+       !wake_wr(o,0x7000,0)||!wake_poll(o,0x7000,3,0)||
+       !wake_wr(o,0x4000,0))return 0;
+    *stage=4;
+    /* AR9287 2.4 GHz clock: refdiv 5, divisor 0x2c.
+     * No channel or PHY activation. */
+    if(!wake_wr(o,0x7014,0x142c)||!o->wait(o->ctx)||
+       !wake_wr(o,0x7048,2)||!wake_wr(o,0x704c,3)||
+       !wake_poll(o,0x7044,15,2))return 0;
+    *stage=5;return 1;
+}
 static int rd(const struct ar9287_rom_io *o,unsigned r,uint32_t *v){
     return o->safe(o->ctx)&&o->read(o->ctx,r,v)&&*v!=UINT32_MAX;
 }

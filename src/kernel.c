@@ -219,6 +219,9 @@ static void shell_wifiinfo(void){
 static void shell_wifirom(void){
     struct ar9287_rom rom={0};
     enum ar9287_gate g=ar9287_pci_rom(&rom);
+    if(rom.rtc_sampled)field("AR9287 INITIAL RTC STATUS: ",rom.rtc_initial);
+    if(rom.wake_stage)field("AR9287 WAKE STAGE: ",rom.wake_stage);
+    if(rom.awakened)logstr("[OK] AR9287 RTC AWAKE AFTER RESET\n");
     if(rom.master_disabled)logstr("[OK] AR9287 PCI BUS MASTER DISABLED; LEFT DISABLED\n");
     if(g!=AR_GATE_OK||!rom.valid){
         logstr("WIFIROM REFUSED: ");
@@ -233,6 +236,9 @@ static void shell_wifirom(void){
         case AR_GATE_PCIE: logstr("PCI EXPRESS CAPABILITY UNREADABLE OR UNSUPPORTED");break;
         case AR_GATE_DRAIN: logstr("PCI EXPRESS TRANSACTIONS STILL PENDING");break;
         case AR_GATE_DMA_DISABLE: logstr("PCI BUS MASTER DISABLE NOT VERIFIED");break;
+        case AR_GATE_WAKE_UNKNOWN: logstr("UNKNOWN RTC STATE");break;
+        case AR_GATE_WAKE_IRQ: logstr("WAKE INTERRUPT ISOLATION REFUSED");break;
+        case AR_GATE_WAKE_FAILED: logstr("RTC WAKE OR RESET FAILED; REBOOT REQUIRED");break;
         case AR_GATE_REBOOT: logstr("ONE EEPROM ATTEMPT PER BOOT");break;
         default: logstr("EEPROM READ OR VALIDATION FAILED");break;
         }
@@ -243,7 +249,7 @@ static void shell_wifirom(void){
     field("REGULATORY DOMAIN: ",rom.regulatory[0]);
     field("REGULATORY DOMAIN 2: ",rom.regulatory[1]);
     field("RX CHAIN MASK: ",rom.rx_mask);field("TX CHAIN MASK: ",rom.tx_mask);
-    logstr("MAC VALIDATED; NO RADIO ACTIVATION, DMA OR DISK WRITES\n");
+    logstr("MAC VALIDATED; NO RX/TX START, DMA ENABLE OR DISK WRITES\n");
 }
 static void shell_netdevices(void){
     unsigned n=0;

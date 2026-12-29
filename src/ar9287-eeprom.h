@@ -16,12 +16,15 @@ struct ar9287_rom {
     uint16_t words[AR9287_ROM_WORDS];
     uint16_t version,length,regulatory[2];
     uint8_t mac[6],rx_mask,tx_mask,revision,swapped;
-    int valid,fault,master_disabled;
+    int valid,fault,master_disabled,awakened,rtc_sampled;
+    uint32_t rtc_initial;
+    unsigned wake_stage;
 };
 enum ar9287_gate { AR_GATE_OK, AR_GATE_PCI, AR_GATE_MASTER, AR_GATE_ASLEEP,
     AR_GATE_ACTIVE, AR_GATE_MAP, AR_GATE_ROM_BUSY, AR_GATE_ROM_INVALID,
     AR_GATE_TIMEOUT, AR_GATE_REBOOT, AR_GATE_PCIE, AR_GATE_DRAIN,
-    AR_GATE_DMA_DISABLE };
+    AR_GATE_DMA_DISABLE, AR_GATE_WAKE_UNKNOWN, AR_GATE_WAKE_IRQ,
+    AR_GATE_WAKE_FAILED };
 /* Explicit ownership handoff: idle() verifies hardware state without
  * requiring BME=0. clear_master() must compare the live command and
  * change only BME, then verify readback. pending() returns -1 on error,
@@ -34,6 +37,18 @@ struct ar9287_handoff_io {
     int (*pending)(void *);
     int (*wait)(void *);
 };
+/* Power-on sequence for a known, unbound AR9287 only. safe() must
+ * certify PCI ownership, BME=0, interrupts masked, stable BAR and SREV.
+ * read/write are limited to the dedicated MAC/RTC reset registers. */
+struct ar9287_wake_io {
+    void *ctx;
+    int (*safe)(void *);
+    int (*read)(void *,unsigned,uint32_t *);
+    int (*write)(void *,unsigned,uint32_t);
+    int (*wait)(void *);
+};
+int ar9287_power_on(const struct ar9287_wake_io *,unsigned *stage);
+int ar9287_rtc_known(uint32_t rtc);
 enum ar9287_gate ar9287_idle_gate(uint32_t cmd,uint32_t rtc,uint32_t cr,
     uint32_t ier,uint32_t txe,uint32_t phy);
 enum ar9287_gate ar9287_dma_handoff(const struct ar9287_handoff_io *,int *disabled);

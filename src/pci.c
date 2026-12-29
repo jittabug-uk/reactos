@@ -182,8 +182,8 @@ int ar9287_pci_probe(struct ar9287_probe *out){
 
 /* EEPROM reads can initiate a device transaction even with a read-only
  * mapping. Only the explicit WIFIROM command may do this, once per boot.
- * The exact device may have PCI bus mastering disabled after idle checks;
- * no wake/reset, DMA enable, or radio activation here. */
+ * For the unbound exact device, isolate DMA and interrupts before a
+ * controlled RTC/MAC reset if asleep. Never enable DMA or start RX/TX. */
 struct wifi_rom_context {
     const struct pci_device *d;
     volatile uint8_t *mmio;
@@ -195,22 +195,39 @@ struct wifi_rom_context {
 static uint32_t wifi_reg(struct wifi_rom_context *c,unsigned off){
     return *(volatile uint32_t *)(c->mmio+off);
 }
-static enum ar9287_gate wifi_idle(void *arg){
+static enum ar9287_gate wifi_pci_valid(void *arg){
     struct wifi_rom_context *c=arg;
     const struct pci_device *d=c->d;
     unsigned b=d->bus,s=d->slot,f=d->function;
     if(c->failed||timer_ticks()-c->start>=2500)return AR_GATE_TIMEOUT;
-    if(config(b,s,f,0)!=0x002e168cu||config(b,s,f,8)>>16!=0x0280u||
+    uint32_t cmd=config(b,s,f,4);
+    if(cmd==UINT32_MAX||config(b,s,f,0)!=0x002e168cu||config(b,s,f,8)>>16!=0x0280u||
+       (config(b,s,f,0x0c)&0x007f0000u)||
        config(b,s,f,0x10)!=c->bar||config(b,s,f,0x14)!=c->hi||
-       (config(b,s,f,4)&0xffffu)!=(c->cmd&0xffffu)||
-       !passive_d0(b,s,f,c->cmd)){
+       (cmd&0xffffu)!=(c->cmd&0xffffu)||
+       !passive_d0(b,s,f,cmd)){
         return AR_GATE_PCI;
     }
-    uint32_t rtc=wifi_reg(c,0x7044),srev=wifi_reg(c,0x4020);
-    if(srev!=c->srev)return AR_GATE_PCI;
+    return wifi_reg(c,0x4020)==c->srev?AR_GATE_OK:AR_GATE_PCI;
+}
+static enum ar9287_gate wifi_idle(void *arg){
+    struct wifi_rom_context *c=arg;
+    enum ar9287_gate g=wifi_pci_valid(c);
+    if(g!=AR_GATE_OK)return g;
+    uint32_t rtc=wifi_reg(c,0x7044);
     if(rtc==UINT32_MAX||(rtc&15u)!=2u)return AR_GATE_ASLEEP;
     return ar9287_idle_gate(c->cmd,rtc,wifi_reg(c,0x0008),wifi_reg(c,0x0024),
                           wifi_reg(c,0x0840),wifi_reg(c,0x981c));
+}
+/* Don't touch gated MAC registers when the RTC is asleep. Only a recognized
+ * inactive RTC state permits isolation; PCIe transactions must still drain. */
+static enum ar9287_gate wifi_handoff_idle(void *arg){
+    struct wifi_rom_context *c=arg;
+    enum ar9287_gate g=wifi_pci_valid(c);
+    if(g!=AR_GATE_OK)return g;
+    uint32_t rtc=wifi_reg(c,0x7044);
+    if(!ar9287_rtc_known(rtc))return AR_GATE_WAKE_UNKNOWN;
+    return (rtc&15u)==2u?wifi_idle(c):AR_GATE_OK;
 }
 static int wifi_read_command(void *arg,uint16_t *cmd){
     struct wifi_rom_context *c=arg;
@@ -238,6 +255,9 @@ static int wifi_pending(void *arg){
         seen|=bit;
         uint32_t v=config(b,s,f,cap);
         if(v==UINT32_MAX)return -1;
+        /* Reject enabled message-signalled interrupts before isolation. */
+        if(((v&255u)==5u&&(v&(1u<<16)))||
+           ((v&255u)==0x11u&&(v&(1u<<31))))return -1;
         if((v&255u)==0x10u){
             /* Capabilities version 1/2; endpoint or legacy endpoint. */
             unsigned version=(v>>16)&15u,type=(v>>20)&15u;
@@ -254,7 +274,7 @@ static int wifi_pending(void *arg){
 static int wifi_clear_master(void *arg,uint16_t expected){
     struct wifi_rom_context *c=arg;
     const struct pci_device *d=c->d;
-    if(!(expected&4u)||wifi_idle(c)!=AR_GATE_OK||wifi_pending(c)!=0)return 0;
+    if(!(expected&4u)||wifi_handoff_idle(c)!=AR_GATE_OK||wifi_pending(c)!=0)return 0;
     /* Only the proven idle AR9287. Never replay PCI status W1C bits.
      * Compare command again while holding the config selector. */
     uint32_t old=inl(0xcf8);select_config(d,4);
@@ -268,6 +288,42 @@ static int wifi_clear_master(void *arg,uint16_t expected){
     if(observed!=next)return 0;
     c->cmd=(c->cmd&0xffff0000u)|next;
     return 1;
+}
+static int wifi_mask_intx(struct wifi_rom_context *c){
+    const struct pci_device *d=c->d;
+    uint32_t rtc=wifi_reg(c,0x7044);
+    if(wifi_pci_valid(c)!=AR_GATE_OK||(c->cmd&4u)||wifi_pending(c)!=0||
+       !ar9287_rtc_known(rtc)||(rtc&15u)==2u)return 0;
+    uint32_t old=inl(0xcf8);select_config(d,4);
+    uint16_t cmd=(uint16_t)inl(0xcfc);
+    if(cmd!=(uint16_t)c->cmd){outl(0xcf8,old);return 0;}
+    uint16_t next=(uint16_t)(cmd|0x400u);
+    c->write_attempted=1;
+    __asm__ volatile("outw %0,%1"::"a"(next),"Nd"((uint16_t)0xcfc));
+    uint16_t observed=(uint16_t)inl(0xcfc);
+    outl(0xcf8,old);
+    if(observed!=next)return 0;
+    c->cmd=(c->cmd&0xffff0000u)|next;
+    return 1;
+}
+static int wifi_wake_safe(void *arg){
+    struct wifi_rom_context *c=arg;
+    return wifi_pci_valid(c)==AR_GATE_OK&&(c->cmd&0x404u)==0x400u&&
+           wifi_pending(c)==0;
+}
+static int wifi_wake_read(void *arg,unsigned off,uint32_t *v){
+    struct wifi_rom_context *c=arg;
+    if(!v||(off!=0x4020&&off!=0x4028&&off!=0x7044&&off!=0x7000))return 0;
+    *v=wifi_reg(c,off);return 1;
+}
+static int wifi_wake_write(void *arg,unsigned off,uint32_t v){
+    struct wifi_rom_context *c=arg;
+    if(!((off==0x704c&&v==3)||
+         ((off==0x4000||off==0x7040||off==0x7000)&&v<=1)||
+         (off==0x7014&&v==0x142c)||(off==0x7048&&v==2)))return 0;
+    *(volatile uint32_t *)(c->mmio+off)=v;
+    __asm__ volatile("":::"memory");
+    return wifi_reg(c,0x4020)==c->srev;
 }
 static int wifi_rom_safe(void *arg){
     struct wifi_rom_context *c=arg;
@@ -309,14 +365,30 @@ enum ar9287_gate ar9287_pci_rom(struct ar9287_rom *rom){
         uint32_t cmd=config(b,s,f,4),bar=config(b,s,f,0x10),hi=config(b,s,f,0x14);
         if(cmd==UINT32_MAX||!(cmd&2u)||bar!=d->bar0||(bar&~15u)!=p.bar||
            ((bar&4u)&&hi)||!passive_d0(b,s,f,cmd))return AR_GATE_PCI;
-        volatile uint8_t *mmio=vm_mmio_map(p.bar,0xa000);
+        volatile uint8_t *mmio=vm_mmio_map_ar9287(p.bar);
         if(!mmio)return AR_GATE_MAP;
         struct wifi_rom_context c={.d=d,.mmio=mmio,.cmd=cmd,.bar=bar,.hi=hi,
             .srev=p.srev,.start=timer_ticks(),.gate=AR_GATE_OK};
-        struct ar9287_handoff_io handoff={&c,wifi_idle,wifi_read_command,
+        rom->rtc_initial=wifi_reg(&c,0x7044);rom->rtc_sampled=1;
+        struct ar9287_handoff_io handoff={&c,wifi_handoff_idle,wifi_read_command,
             wifi_clear_master,wifi_pending,wifi_wait};
         c.gate=ar9287_dma_handoff(&handoff,&rom->master_disabled);
         if(c.write_attempted)attempted=1;
+        if(c.gate==AR_GATE_OK){
+            uint32_t rtc=wifi_reg(&c,0x7044);
+            if(!ar9287_rtc_known(rtc))c.gate=AR_GATE_WAKE_UNKNOWN;
+            else if((rtc&15u)!=2u){
+                if(!wifi_mask_intx(&c))c.gate=AR_GATE_WAKE_IRQ;
+                else{
+                    attempted=1;
+                    struct ar9287_wake_io wake={&c,wifi_wake_safe,wifi_wake_read,
+                        wifi_wake_write,wifi_wait};
+                    if(ar9287_power_on(&wake,&rom->wake_stage))rom->awakened=1;
+                    else c.gate=AR_GATE_WAKE_FAILED;
+                }
+                if(c.write_attempted)attempted=1;
+            }
+        }
         if(c.gate==AR_GATE_OK&&wifi_rom_safe(&c)){
             uint32_t status=wifi_reg(&c,0x407c);
             if(status==UINT32_MAX||(status&0xf0000u))c.gate=AR_GATE_ROM_BUSY;

@@ -89,8 +89,9 @@ void vm_mmio_unmap(void){
     for(unsigned n=0;n<mmio_count;n++)pmm_free(mmio_split[n].frame);
     mmio_count=0;
 }
-static volatile uint8_t *map_mmio(uint64_t base,uint32_t length,int writable){
-    if(!length||length>(writable?8192u:0xa000u)||base<UINT64_C(0x80000000)||base>=PMM_LOW_LIMIT||
+static volatile uint8_t *map_mmio(uint64_t base,uint32_t length,int writable,int ar9287){
+    if(!length||length>(writable?8192u:0xa000u)||
+       (ar9287&&((base&0xffffu)||length!=0xa000u||writable))||base<UINT64_C(0x80000000)||base>=PMM_LOW_LIMIT||
        length>PMM_LOW_LIMIT-base||mmio_count||!pat_uc_confirmed())return NULL;
     uint64_t start=base&~UINT64_C(4095),end=(base+length+4095)&~UINT64_C(4095);
     for(uint64_t a=start;a<end;a+=4096)if(pmm_was_usable(a))return NULL;
@@ -105,7 +106,8 @@ static volatile uint8_t *map_mmio(uint64_t base,uint32_t length,int writable){
         uint64_t *t=(uint64_t *)(uintptr_t)frame;
         for(unsigned n=0;n<512;n++){
             uint64_t a=block+(uint64_t)n*4096;
-            t[n]=a|((a>=start&&a<end)?(UINT64_C(0x19)|(writable?2u:0u)):UINT64_C(3));
+            int page_write=writable||(ar9287&&(a==base+0x4000||a==base+0x7000));
+            t[n]=a|((a>=start&&a<end)?(UINT64_C(0x19)|(page_write?2u:0u)):UINT64_C(3));
         }
         mmio_split[mmio_count].entry=entry;
         mmio_split[mmio_count].old=old;
@@ -119,5 +121,7 @@ static volatile uint8_t *map_mmio(uint64_t base,uint32_t length,int writable){
     return (volatile uint8_t *)(uintptr_t)base;
 }
 
-volatile uint8_t *vm_mmio_map(uint64_t base,uint32_t length){return map_mmio(base,length,0);}
-volatile uint8_t *vm_mmio_map_rw(uint64_t base,uint32_t length){return map_mmio(base,length,1);}
+volatile uint8_t *vm_mmio_map(uint64_t base,uint32_t length){return map_mmio(base,length,0,0);}
+volatile uint8_t *vm_mmio_map_rw(uint64_t base,uint32_t length){return map_mmio(base,length,1,0);}
+
+volatile uint8_t *vm_mmio_map_ar9287(uint64_t base){return map_mmio(base,0xa000,0,1);}
