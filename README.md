@@ -1164,3 +1164,31 @@ RCB staging, TX/RX completion, failure after BME activation and shutdown.
 QEMU without matching hardware must refuse BCMNET. QEMU cannot verify
 actual BCM57785 transactions, reset or wire traffic; hardware behavior
 is pending. ARP/ICMP against a real network remain subsequent work.
+
+### Build 58: BCM57785 pre-reset control readback
+
+Physical Acer BCM57785 B0 (ASIC 0x57785100), build 57: BCMNET refused
+at GRC_MISC_CFG (0x6804), reading 0x20080000 with PCI bus mastering off.
+The previous reset helper required exact equality with 0x20000000.
+Linux TG3 v6.12 (tg3_chip_reset, tg3.h) and OpenBSD BGE (bge_reset,
+if_bgereg.h) both pre-arm bit 29 before global reset to prevent PCIe
+retraining; neither requires whole-register equality. Bit 19 is not
+classified by those reference definitions. Build 58 checks the named
+reset, prescaler, PHY power and retrain controls (mask 0x242000ff),
+retaining invalid-read and ownership refusals. The reset command remains
+exactly 0x20000083; unclassified readback bits are never replayed.
+PCI restoration, NVRAM arbitration, firmware mailbox complement, PHY and
+DMA safety gates remain in place. BCMNET now identifies the failed reset
+phase in addition to the register readback.
+
+References:
+- https://github.com/torvalds/linux/blob/v6.12/drivers/net/ethernet/broadcom/tg3.c
+- https://github.com/torvalds/linux/blob/v6.12/drivers/net/ethernet/broadcom/tg3.h
+- https://github.com/openbsd/src/blob/master/sys/dev/pci/if_bge.c
+- https://github.com/openbsd/src/blob/master/sys/dev/pci/if_bgereg.h
+
+The register-model regression includes the exact physical readback, lost
+bit 29, unexpected reset/prescaler/PHY-control bits, invalid/failed reads,
+lost writes and post-reset restoration/handshake refusal. Actual physical
+reset and packet traffic must still be validated on the Acer. No Linux
+implementation code was copied; existing BGE licence notice is retained.

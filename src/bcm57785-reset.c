@@ -47,6 +47,12 @@
 #define FW_MAGIC 0x4b657654u
 #define FASTBOOT_PC 0x6894u
 #define MISC_CFG 0x6804u
+#define MISC_CFG_CORE_RESET 0x00000001u
+#define MISC_CFG_PRESCALER 0x000000feu
+#define MISC_CFG_EPHY_IDDQ 0x00200000u
+#define MISC_CFG_KEEP_GPHY_POWER 0x04000000u
+#define MISC_CFG_NO_PCIE_RETRAIN 0x20000000u
+#define MISC_CFG_66MHZ 0x82u
 #define MARB_MODE 0x4000u
 #define MODE_CTL 0x6800u
 
@@ -65,15 +71,47 @@ static int checked(const struct bcm_reset_io *o,enum bcm_space s,unsigned r,uint
     uint32_t observed;
     return wr(o,s,r,v)&&rd(o,s,r,&observed)&&observed==v;
 }
+/* TG3 v6.12 tg3_chip_reset and OpenBSD bge_reset both arm bit 29
+ * before the global reset command. The full register contains other
+ * fields; its readback is not a mirror of the write. Validate the named
+ * control fields, including reset deasserted, and never copy unclassified
+ * readback bits into the reset command. Build 57 B0 returned 0x20080000,
+ * with unclassified bit 19 set; neither reference defines that bit here.
+ * Do not infer its meaning or require it to be clear. */
+static int arm_reset(const struct bcm_reset_io *o){
+    const uint32_t control=MISC_CFG_NO_PCIE_RETRAIN|MISC_CFG_CORE_RESET|
+        MISC_CFG_PRESCALER|MISC_CFG_EPHY_IDDQ|MISC_CFG_KEEP_GPHY_POWER;
+    uint32_t observed;
+    return wr(o,BCM_MMIO,MISC_CFG,MISC_CFG_NO_PCIE_RETRAIN)&&
+        rd(o,BCM_MMIO,MISC_CFG,&observed)&&
+        (observed&control)==MISC_CFG_NO_PCIE_RETRAIN;
+}
+const char *bcm_reset_phase_name(enum bcm_reset_phase phase){
+    switch(phase){
+    case BCM_RESET_PREFLIGHT:return "PREFLIGHT";
+    case BCM_RESET_NVRAM:return "NVRAM ARBITRATION";
+    case BCM_RESET_FASTBOOT:return "FASTBOOT CLEAR";
+    case BCM_RESET_MAILBOX:return "FIRMWARE MAILBOX WRITE";
+    case BCM_RESET_ARM:return "PRE-RESET CONTROL READBACK";
+    case BCM_RESET_COMMAND:return "GLOBAL RESET COMMAND";
+    case BCM_RESET_RESTORE:return "PCI RESTORATION";
+    case BCM_RESET_ARBITER:return "MEMORY ARBITER ENABLE";
+    case BCM_RESET_ENDIAN:return "ENDIAN MODE";
+    case BCM_RESET_HANDSHAKE:return "FIRMWARE COMPLEMENT HANDSHAKE";
+    case BCM_RESET_COMPLETE:return "RESET COMPLETE";
+    default:return "UNKNOWN";
+    }
+}
 int bcm57785_reset(struct bcm_reset *h,const struct bcm_reset_io *o,uint32_t chip){
     if(!h||h->state!=BCM_RESET_NEW)return 0;
-    h->state=BCM_RESET_FAULT;
+    h->state=BCM_RESET_FAULT;h->phase=BCM_RESET_PREFLIGHT;
     if(!o||!o->read||!o->write||!o->delay_us||!o->prepared||
        !o->restore||!o->safe||(chip!=0x57785000u&&chip!=0x57785100u)||
        !o->prepared(o->ctx)||!o->safe(o->ctx))return 0;
     uint32_t v;unsigned i;
     /* Request NVRAM semaphore, fail closed rather than resetting without it.
      * The platform owns cleanup if the transaction fails or reset is uncertain. */
+    h->phase=BCM_RESET_NVRAM;
     if(!rd(o,BCM_MMIO,NVRAM_ARB,&v)||(v&0x2200u)||
        !wr(o,BCM_MMIO,NVRAM_ARB,NVRAM_SET1))return 0;
     for(i=0;i<8000;i++){
@@ -82,16 +120,24 @@ int bcm57785_reset(struct bcm_reset *h,const struct bcm_reset_io *o,uint32_t chi
         o->delay_us(o->ctx,20);
     }
     if(i==8000)return 0;
-    if(!checked(o,BCM_MMIO,FASTBOOT_PC,0)||
-       !checked(o,BCM_SRAM,FW_MAILBOX,FW_MAGIC)||
-       !checked(o,BCM_MMIO,MISC_CFG,1u<<29))return 0;
+    h->phase=BCM_RESET_FASTBOOT;
+    if(!checked(o,BCM_MMIO,FASTBOOT_PC,0))return 0;
+    h->phase=BCM_RESET_MAILBOX;
+    if(!checked(o,BCM_SRAM,FW_MAILBOX,FW_MAGIC))return 0;
+    h->phase=BCM_RESET_ARM;
+    if(!arm_reset(o))return 0;
     /* Global reset may invalidate PCI state and MMIO; do NOT read back
      * this write. Wait 100 ms before attempting PCI restoration. */
-    if(!wr(o,BCM_MMIO,MISC_CFG,(1u<<29)|0x83u))return 0;
+    h->phase=BCM_RESET_COMMAND;
+    if(!wr(o,BCM_MMIO,MISC_CFG,MISC_CFG_NO_PCIE_RETRAIN|MISC_CFG_66MHZ|MISC_CFG_CORE_RESET))return 0;
     o->delay_us(o->ctx,100000);
-    if(!o->restore(o->ctx)||!o->safe(o->ctx)||
-       !checked(o,BCM_MMIO,MARB_MODE,2)||
-       !checked(o,BCM_MMIO,MODE_CTL,0x34u))return 0;
+    h->phase=BCM_RESET_RESTORE;
+    if(!o->restore(o->ctx)||!o->safe(o->ctx))return 0;
+    h->phase=BCM_RESET_ARBITER;
+    if(!checked(o,BCM_MMIO,MARB_MODE,2))return 0;
+    h->phase=BCM_RESET_ENDIAN;
+    if(!checked(o,BCM_MMIO,MODE_CTL,0x34u))return 0;
+    h->phase=BCM_RESET_HANDSHAKE;
     for(i=0;i<1000000;i++){
         if(!rd(o,BCM_SRAM,FW_MAILBOX,&v))return 0;
         if(v==~FW_MAGIC)break;
@@ -100,5 +146,6 @@ int bcm57785_reset(struct bcm_reset *h,const struct bcm_reset_io *o,uint32_t chi
     if(i==1000000)return 0;
     if(chip==0x57785000u)o->delay_us(o->ctx,10000);
     if(!o->safe(o->ctx))return 0;
-    h->state=BCM_RESET_READY;return 1;
+    h->state=BCM_RESET_READY;h->phase=BCM_RESET_COMPLETE;return 1;
 }
+

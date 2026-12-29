@@ -6,6 +6,8 @@
 struct model {
     uint32_t mmio[0x7030/4],sram[0xc00/4];
     unsigned writes,delays,restores,grant_reads,fw_reads;
+    uint32_t arm_extra,arm_clear;
+    int arm_unreadable,arm_io_fail;
     int owned,reset,restored,no_grant,no_fw,fail_restore,drop_write;
 };
 static struct model m;
@@ -20,13 +22,20 @@ static int rd(void *x,enum bcm_space s,unsigned r,uint32_t *v){
     struct model *p=x;assert(safe(p));
     if(s==BCM_MMIO&&r==0x7020&&*reg(p,s,r)==2&&++p->grant_reads>=3&&!p->no_grant)*reg(p,s,r)=0x2200;
     if(s==BCM_SRAM&&r==0xb50&&p->restored&&++p->fw_reads>=3&&!p->no_fw)*reg(p,s,r)=~0x4b657654u;
-    *v=*reg(p,s,r);return 1;
+    *v=*reg(p,s,r);
+    if(s==BCM_MMIO&&r==0x6804&&!p->reset){
+        if(p->arm_io_fail)return 0;
+        if(p->arm_unreadable)*v=UINT32_MAX;
+        else *v=(*v|p->arm_extra)&~p->arm_clear;
+    }
+    return 1;
 }
 static int wr(void *x,enum bcm_space s,unsigned r,uint32_t v){
     struct model *p=x;assert(safe(p));p->writes++;
     if(p->drop_write==(int)p->writes)return 1;
     if(s==BCM_MMIO&&r==0x6804&&v==0x20000083){
         assert(p->mmio[0x6804/4]==0x20000000&&p->mmio[0x7020/4]&0x200);
+        assert((v&0x00080000u)==0); /* never replay unknown readback bits */
         assert(p->sram[0xb50/4]==0x4b657654);
         p->reset=1;
     }
@@ -58,5 +67,30 @@ int main(void){
     init();m.drop_write=3;assert(!bcm57785_reset(&h,&io,0x57785000)&&m.writes==3&&!m.reset);
     init();m.fail_restore=1;assert(!bcm57785_reset(&h,&io,0x57785000)&&m.writes==5&&m.reset);
     init();m.no_fw=1;assert(!bcm57785_reset(&h,&io,0x57785000)&&h.state==BCM_RESET_FAULT&&m.writes==7);
+    /* Exact physical Acer build 57 B0 fixture: requested bit 29 sticks
+     * while bit 19 reads one. Only the host model's readback changes. */
+    init();m.arm_extra=0x00080000u;
+    assert(bcm57785_reset(&h,&io,0x57785100u)&&h.state==BCM_RESET_READY);
+    assert(h.phase==BCM_RESET_COMPLETE&&m.writes==7&&m.reset&&m.restores==1);
+    assert(m.mmio[0x6804/4]==0x20000083u);
+    /* Arm gate remains strict for the controls actually documented. */
+    init();m.arm_extra=0x00080000u;m.arm_clear=0x20000000u;
+    assert(!bcm57785_reset(&h,&io,0x57785100u)&&h.phase==BCM_RESET_ARM&&!m.reset&&!m.restores&&m.writes==4);
+    const uint32_t invalid[]={1u,2u,0x00200000u,0x04000000u};
+    for(unsigned k=0;k<sizeof(invalid)/sizeof(invalid[0]);k++){
+        init();m.arm_extra=0x00080000u|invalid[k];
+        assert(!bcm57785_reset(&h,&io,0x57785100u)&&h.phase==BCM_RESET_ARM&&!m.reset&&!m.restores&&m.writes==4);
+    }
+    init();m.arm_unreadable=1;
+    assert(!bcm57785_reset(&h,&io,0x57785100u)&&h.phase==BCM_RESET_ARM&&!m.reset);
+    init();m.arm_io_fail=1;
+    assert(!bcm57785_reset(&h,&io,0x57785100u)&&h.phase==BCM_RESET_ARM&&!m.reset);
+    init();m.drop_write=4;
+    assert(!bcm57785_reset(&h,&io,0x57785100u)&&h.phase==BCM_RESET_ARM&&!m.reset);
+    init();m.arm_extra=0x00080000u;m.fail_restore=1;
+    assert(!bcm57785_reset(&h,&io,0x57785100u)&&h.phase==BCM_RESET_RESTORE&&m.reset);
+    init();m.arm_extra=0x00080000u;m.no_fw=1;
+    assert(!bcm57785_reset(&h,&io,0x57785100u)&&h.phase==BCM_RESET_HANDSHAKE&&h.state==BCM_RESET_FAULT);
     puts("PASS: BCM57785 revision decode, NVRAM arbitration, reset/PCI restoration ordering, firmware handshake, timeout and quarantine (register model)");
 }
+

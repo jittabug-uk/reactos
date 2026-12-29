@@ -1200,8 +1200,12 @@ int bcm_pci_net_open(struct network_link *link,struct bcm_net_result *r){
     if(!any||(mac[0]&1u)||hi==UINT32_MAX||lo==UINT32_MAX)goto bad;
     r->stage=BCM_NET_RESET;
     struct bcm_reset_io resetio={n,bcm_net_rd,bcm_net_wr,bcm_net_delay,bcm_net_prepared,bcm_net_restore,bcm_net_reset_guard};
-    if(!bcm57785_reset(&n->reset,&resetio,n->c.chip)||!bcm_link_firmware(&n->c)||
-       !bcm_link_safe(&n->c))goto bad;
+    if(!bcm57785_reset(&n->reset,&resetio,n->c.chip)){
+        r->reset_phase=bcm_reset_phase_name(n->reset.phase);goto bad;
+    }
+    r->reset_phase="POST-RESET FIRMWARE AND OWNERSHIP";
+    if(!bcm_link_firmware(&n->c)||!bcm_link_safe(&n->c))goto bad;
+    r->reset_phase=NULL;
     /* Core reset invalidates link configuration; initialize once on the
      * freshly reset controller, rather than doing repeated diagnostics. */
     r->stage=BCM_NET_LINK;
