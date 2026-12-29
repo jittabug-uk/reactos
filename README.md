@@ -783,3 +783,33 @@ wake/reset sequence above addresses that distinct initialization step,
 with raw initial RTC status and wake stage printed for hardware testing.
 The host model checks write order, boundaries, ownership loss and timeout.
 The physical Wi-Fi radio and Ethernet link are not yet enabled.
+
+### Acer Aspire 5750 build 44 physical result and receive-path foundations
+
+The hardware photo confirms the existing WIFIROM wake/EEPROM gates passed:
+RTC initial 0x31, wake stage 5, awake after reset, bus mastering disabled
+and left disabled, EEPROM checksum and MAC validated, EEPROM version
+0xe004, length 727, regulatory values 0x65/0x1f, RX/TX masks 3/3.
+No RX/TX, DMA enable or disk writes were performed. This is a completed
+hardware checkpoint, not a working network connection. It need not be
+repeated on the same unchanged hardware/build.
+
+The next code adds OpenBSD-derived AR9287 1.1 2G20/common/RX-gain
+initialization tables (666 values) and a data-only board settings plan.
+The board plan decodes native/swapped calibration fields, validates pier
+ordering and analog fields; it does not apply register settings. The
+finite RX burst builder uses aligned, disjoint 32-bit DMA pages and a
+non-recycled chain of up to 32 descriptors. Collection requires a
+verified DMA stop supplied by a future hardware owner. The bounded
+beacon parser validates FCS, frame structure, BSSID, channel and SSID
+and extracts privacy/RSN/WPA indicators without claiming association
+or authenticated security. Host tests cover these paths and failures.
+
+The OpenBSD ar9287.c source blob is ad2082cd3f753142c5e568e4d220f929a50bad15;
+ar9287reg.h is bd683eaf2b26620d646346a8b1b30af2e51a9ba2.
+The ISC-style license is retained in the implementation and distribution.
+The hardware still needs a complete PHY/channel initialization and
+receive-only calibration, regulatory/radio-switch enforcement, exclusive
+DMA lifecycle with verified stop/quarantine, and a scan command/UI.
+Association, WPA authentication, TX and IP connectivity are later steps.
+No new physical scan is claimed by this checkpoint.

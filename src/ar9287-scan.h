@@ -1,0 +1,55 @@
+#ifndef NINJA_AR9287_SCAN_H
+#define NINJA_AR9287_SCAN_H
+#include <stdint.h>
+#include "ar9287-eeprom.h"
+
+#define AR9287_RX_MAX 32u
+#define AR9287_RX_BYTES 3872u
+#define AR9287_AP_MAX 32u
+#define AR9287_SSID_MAX 32u
+/* AR9002 hardware descriptor, padded to 64 bytes to avoid 4K crossings.
+ * Prepare while DMA disabled, consume only after verified DMA stop.
+ * No recycling or hardware register access in this module. */
+struct ar9287_rx_desc {
+    uint32_t link,data,ctl0,ctl1,status[9],pad[3];
+};
+struct ar9287_rx_burst {
+    uint32_t desc_phys,buf_phys[AR9287_RX_MAX];
+    unsigned count;
+};
+struct ar9287_ap {
+    uint8_t bssid[6],ssid[AR9287_SSID_MAX],ssid_len,channel,rssi,security;
+};
+enum { AR9287_PRIVACY=1, AR9287_RSN=2, AR9287_WPA=4 };
+struct ar9287_scan_result {
+    struct ar9287_ap aps[AR9287_AP_MAX];
+    unsigned count,accepted,dropped,full;
+};
+int ar9287_rx_prepare(struct ar9287_rx_burst *,struct ar9287_rx_desc *,
+                     uint64_t desc_phys,const uint64_t *,unsigned count);
+/* Frame contains its trailing FCS. No string interpretation of SSID bytes. */
+int ar9287_beacon_parse(const uint8_t *,unsigned bytes,unsigned channel,
+                        unsigned rssi,struct ar9287_ap *);
+int ar9287_rx_collect(const struct ar9287_rx_burst *,const struct ar9287_rx_desc *,
+                     const uint8_t *const *,unsigned channel,
+                     struct ar9287_scan_result *);
+
+/* Board-specific 20MHz calibration plan. Full values or masked read/modify/
+ * write; data only until a future isolated hardware executor validates it.
+ * Analog register writes require settling after write, not before. */
+struct ar9287_reg_setting { uint16_t reg,delay_us; uint32_t mask,value; };
+#define AR9287_BOARD_SETTINGS 24u
+struct ar9287_board {
+    unsigned valid,flags,rf_silent,rx_mask,tx_mask,open_loop,modal_version;
+    uint16_t reg_domain[2];
+    uint8_t pier[3];
+    int8_t noise[2];
+    struct ar9287_reg_setting settings[AR9287_BOARD_SETTINGS];
+    unsigned count;
+};
+int ar9287_board_decode(const struct ar9287_rom *,struct ar9287_board *);
+/* Sequence access for imported OpenBSD 2G20/common/RX gain tables.
+ * No radio or DMA actions are performed by these functions. */
+unsigned ar9287_ini_count(void);
+int ar9287_ini_setting(unsigned,struct ar9287_reg_setting *);
+#endif

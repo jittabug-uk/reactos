@@ -21,6 +21,7 @@
 #include "rtl8139.h"
 #include "bcm57785-control.h"
 #include "ar9287-eeprom.h"
+#include "ar9287-scan.h"
 #define MULTIBOOT2_MAGIC 0x36d76289U
 #define MAP_LIMIT 0x100000000ULL
 #define MAX_MBI 0x100000U
@@ -249,6 +250,11 @@ static void shell_wifirom(void){
     field("REGULATORY DOMAIN: ",rom.regulatory[0]);
     field("REGULATORY DOMAIN 2: ",rom.regulatory[1]);
     field("RX CHAIN MASK: ",rom.rx_mask);field("TX CHAIN MASK: ",rom.tx_mask);
+    struct ar9287_board board;
+    if(ar9287_board_decode(&rom,&board)){
+        logstr("[OK] AR9287 BOARD CALIBRATION PLAN READY (NOT APPLIED)\n");
+        field("BOARD SETTINGS: ",board.count);field("INI SETTINGS: ",ar9287_ini_count());
+    }else logstr("BOARD CALIBRATION PLAN REFUSED; NO RF INITIALIZATION\n");
     logstr("MAC VALIDATED; NO RX/TX START, DMA ENABLE OR DISK WRITES\n");
 }
 static void shell_netdevices(void){
