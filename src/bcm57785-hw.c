@@ -296,6 +296,47 @@ static int run_bits(struct bcm_hw *h,const struct bcm_run_io *r,unsigned reg,uin
 static int pre_dma_owned(struct bcm_hw *h,const struct bcm_run_io *r){
     return r->owned(r->ctx)&&h->io.quiescent(h->io.ctx);
 }
+/* TG3 __tg3_set_mac_addr and BGE bge_blockinit use the sum of
+ * the MAC octets masked to ten bits, without comparing its echo.
+ * Build 62 B0 returned exactly 0x3f. Do not infer a six-bit mask
+ * or accept arbitrary non-address readback: only on that revision,
+ * retry with the known legal seed 0x3f and require an exact echo.
+ * The seed affects collision backoff, not DMA addressing. */
+#define MAC_BACKOFF 0x438u
+static int mac_backoff(struct bcm_hw *h,const struct bcm_run_io *r,
+                       uint32_t chip,uint32_t *seed){
+    uint32_t v;
+    if(!pre_dma_owned(h,r)||!h->io.write(h->io.ctx,BCM_MMIO,MAC_BACKOFF,*seed)||
+       !pre_dma_owned(h,r)||!read_reg(h,BCM_MMIO,MAC_BACKOFF,&v))return 0;
+    if(v==*seed)return 1;
+    if(chip!=0x57785100u||v!=0x3fu)return 0;
+    *seed=0x3fu;
+    return pre_dma_owned(h,r)&&checked(h,BCM_MMIO,MAC_BACKOFF,*seed)&&
+           pre_dma_owned(h,r);
+}
+/* BGE and TG3 flush and settle the MAC/DMA controls before advancing;
+ * an immediate read is a posted-write flush, not proof of enable.
+ * Compare the full expected word after delay (no new masked mode
+ * exceptions). Queue/HC modes may need bounded enable settling. */
+static int run_settle(struct bcm_hw *h,const struct bcm_run_io *r,
+                      unsigned reg,uint32_t value,int wait_enable){
+    uint32_t v;
+    if(!r->owned(r->ctx)||!h->io.write(h->io.ctx,BCM_MMIO,reg,value)||
+       !r->owned(r->ctx)||!read_reg(h,BCM_MMIO,reg,&v)||(v&1u))return 0;
+    for(unsigned i=0;i<(wait_enable?200u:1u);i++){
+        r->delay_us(r->ctx,100);
+        if(!r->owned(r->ctx)||!read_reg(h,BCM_MMIO,reg,&v))return 0;
+        if(v==value)return 1;
+        /* No tolerance for unexpected controls or an asserted reset.
+         * Only the requested enable bit may lag before it becomes set. */
+        if(!wait_enable||v!=(value&~2u))return 0;
+    }
+    return 0;
+}
+static const struct {unsigned reg;uint32_t v;} mac_config[]={
+    {0x43c,1518},{0x464,0x2620},{0x500,8},{0x2010,0x181},
+    {0x2018,0x007bffff},{0x2014,1},{0xc0c,0x007bffff},{0xc08,3},{0x504,1}
+};
 static int resource_watermark(struct bcm_hw *h,const struct bcm_run_io *r,
                               uint32_t chip,unsigned reg,uint32_t value){
     uint32_t observed;
@@ -436,21 +477,29 @@ int bcm_hw_start(struct bcm_hw *h,const struct bcm_hw_io *io,const struct bcm_ru
     if(!run_bits(h,r,0x4900,4))goto bad; /* RDMA FIFO overrun workaround */
     h->phase="RCB AND HOST STATUS STAGING";
     if(!bcm_hw_stage(h,io,d,phys,chip))goto bad;
-    h->phase="MAC ADDRESS AND CLASSIFIER";
-    /* MAC address, standard MTU, default receive classifier. */
-    if(!run_write(h,r,0x410,((uint32_t)mac[0]<<8)|mac[1])||
-       !run_write(h,r,0x414,((uint32_t)mac[2]<<24)|((uint32_t)mac[3]<<16)|
-                            ((uint32_t)mac[4]<<8)|mac[5])||
-       !run_write(h,r,0x438,seed&0x3ffu)||!run_write(h,r,0x43c,1518)||
-       !run_write(h,r,0x464,0x2620)||!run_write(h,r,0x500,8)||
-       !run_write(h,r,0x2010,0x181)||!run_write(h,r,0x2018,0x007bffff)||
-       !run_write(h,r,0x2014,1)||!run_write(h,r,0xc0c,0x007bffff)||
-       !run_write(h,r,0xc08,3)||!run_write(h,r,0x504,1))goto bad;
+    h->phase="MAC STATION ADDRESS";
+    uint32_t mac_hi=((uint32_t)mac[0]<<8)|mac[1];
+    uint32_t mac_lo=((uint32_t)mac[2]<<24)|((uint32_t)mac[3]<<16)|
+                    ((uint32_t)mac[4]<<8)|mac[5];
+    if(!stage_write(h,BCM_MMIO,0x410,mac_hi)||
+       !stage_write(h,BCM_MMIO,0x414,mac_lo))goto bad;
+    h->phase="MAC BACKOFF SEED";
+    uint32_t backoff=seed&0x3ffu;
+    if(!mac_backoff(h,r,chip,&backoff))goto bad;
+    h->phase="MAC MTU AND CLASSIFIER";
+    for(unsigned i=0;i<sizeof(mac_config)/sizeof(mac_config[0]);i++)
+        if(!stage_write(h,BCM_MMIO,mac_config[i].reg,mac_config[i].v))goto bad;
     /* The platform must certify the completed reset, all mapped RCBs,
      * disabled unused queues, mode and PCI configuration. Master enable
      * is deliberately after the complete staging and config readbacks. */
     h->phase="RCB AND STATUS FINAL VERIFICATION";
     if(!verify_staged(h,chip))goto bad;
+    h->phase="MAC CONFIG FINAL VERIFICATION";
+    if(!stage_expect(h,BCM_MMIO,0x410,mac_hi)||
+       !stage_expect(h,BCM_MMIO,0x414,mac_lo)||
+       !stage_expect(h,BCM_MMIO,MAC_BACKOFF,backoff))goto bad;
+    for(unsigned i=0;i<sizeof(mac_config)/sizeof(mac_config[0]);i++)
+        if(!stage_expect(h,BCM_MMIO,mac_config[i].reg,mac_config[i].v))goto bad;
     h->phase="PCI BUS MASTER ENABLE";
     uint32_t ftq;
     if(!buffer_manager_ready(h,r)||
@@ -458,28 +507,22 @@ int bcm_hw_start(struct bcm_hw *h,const struct bcm_hw_io *io,const struct bcm_ru
        !bcm_dma_queues_idle(io->ctx,io->quiescent,io->read,&bad_reg,&bad_value)||
        !r->set_master(r->ctx,1))goto bad;
     h->phase="HOST COALESCING AND RX PLACEMENT";
-    if(!run_write(h,r,0x3c00,0x102))goto bad;
-    r->delay_us(r->ctx,100);
+    if(!run_settle(h,r,0x3c00,0x102,1))goto bad;
     uint32_t hc_status;
     if(!r->owned(r->ctx)||!read_reg(h,BCM_MMIO,HC_STATUS,&hc_status)||(hc_status&HC_ERROR))goto bad;
-    if(!run_write(h,r,0x3000,6))goto bad;
-    r->delay_us(r->ctx,100);
-    if(!run_write(h,r,0x2000,2))goto bad;
-    r->delay_us(r->ctx,100);
+    if(!run_settle(h,r,0x3000,6,1)||!run_settle(h,r,0x2000,2,1))goto bad;
     /* TG3 and BGE program MAC DMA/header paths before WDMA/RDMA.
      * TX/RX MAC mode enables and producer publication stay last. */
     uint32_t mode=0x00e04800u|(mbps==1000?8u:4u)|(full_duplex?0u:2u);
     h->phase="MAC DMA INTERFACE";
-    if(!run_write(h,r,0x400,mode))goto bad;
-    r->delay_us(r->ctx,100);
+    if(!run_settle(h,r,0x400,mode,0))goto bad;
     h->phase="WRITE DMA MODE AND STATUS";
     if(!dma_start(h,r,WDMA_MODE,WDMA_START))goto bad;
     h->phase="READ DMA MODE AND STATUS";
     if(!dma_start(h,r,RDMA_MODE,RDMA_START))goto bad;
     h->phase="QUEUE ENGINES";
     for(unsigned i=0;i<sizeof(start_modes)/sizeof(start_modes[0]);i++){
-        if(!run_write(h,r,start_modes[i].reg,start_modes[i].mode))goto bad;
-        r->delay_us(r->ctx,100);
+        if(!run_settle(h,r,start_modes[i].reg,start_modes[i].mode,1))goto bad;
     }
     /* Documented RCB/invalid-size and receive completion attentions
      * must remain clear before the first producer publication. Do not
@@ -491,8 +534,17 @@ int bcm_hw_start(struct bcm_hw *h,const struct bcm_hw_io *io,const struct bcm_ru
     for(unsigned i=0;i<sizeof(rx_faults)/sizeof(rx_faults[0]);i++)
         if(!r->owned(r->ctx)||!read_reg(h,BCM_MMIO,rx_faults[i].reg,&hc_status)||
            (hc_status&rx_faults[i].fault))goto bad;
+    /* BGE/TG3 also define send BD selector and initiator error status,
+     * and receive-list map-out-of-range. Check these before publication. */
+    h->phase="TX AND CLASSIFIER QUEUE STATUS";
+    static const struct {unsigned reg;uint32_t fault;} more_faults[]={
+        {0x1404,4u},{0x1804,4u},{0x2004,8u}
+    };
+    for(unsigned i=0;i<sizeof(more_faults)/sizeof(more_faults[0]);i++)
+        if(!r->owned(r->ctx)||!read_reg(h,BCM_MMIO,more_faults[i].reg,&hc_status)||
+           (hc_status&more_faults[i].fault))goto bad;
     h->phase="MAC TX RX AND ATTACH";
-    if(!run_write(h,r,0x45c,0x102)||!run_write(h,r,0x468,0x402)||
+    if(!run_settle(h,r,0x45c,0x102,1)||!run_settle(h,r,0x468,0x402,1)||
        !bcm_hw_attach(h,mac,link))goto bad;
     h->phase="LIVE";
     return 1;

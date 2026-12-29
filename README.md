@@ -1368,3 +1368,58 @@ address installation; inject each new queue attention before
 producer publication. Original build 55 through 61 physical
 fixtures and guard tests retained. Controller startup and real
 wire traffic remain to be validated on the physical Acer.
+
+### Build 63: BCM57785 B0 MAC backoff seed and downstream checks
+
+Build 62 passed physical RCB, RX replenish and host status/mailbox
+staging, then refused at MAC ADDRESS AND CLASSIFIER: 0x0438 read
+back 0x003f, PCI BME off. Linux TG3 v6.12 __tg3_set_mac_addr
+and OpenBSD BGE bge_blockinit define this register as the transmit
+collision-backoff seed, both use a 10-bit mask and the sum of the
+MAC octets, and neither checks exact echo. Normal programming
+is retained. For BCM57785100 B0 only, if the first guarded
+write returns exactly 0x3f instead of the requested seed, retry
+once with the legal seed 0x3f and require an exact readback.
+A0 remains strict; no acceptance of other readbacks, all-ones
+MMIO, ownership loss or failed retry. No assumption that the
+hardware implements only six bits. Seed selection is not a DMA
+address and affects collision backoff (not gigabit full duplex).
+The hardware fixture uses a synthetic MAC to produce a non-0x3f
+seed; the actual laptop MAC/initial requested seed is not known.
+
+Downstream MAC/classifier audit: BGE and TG3 agree on normal
+MTU/slot/IPG, default receive class, receive-list configuration,
+host-coalescer and MAC DMA before WDMA/RDMA, and subsequent queue
+and TX/RX enables. Retain BGE's 1518-byte non-jumbo geometry,
+0x2620 TX lengths, receive class 8, list config 0x181, receive/send
+stats masks and controls, 0x504 value 1 for 57765-class. TG3 uses
+different stats enable policy and optional attention/offload bits;
+retain BGE basic configuration and no legacy statistics DMA,
+RSS/jumbo/APE/interrupt/offload enable. No unsupported MAC register
+mismatch is silently ignored. Separate diagnostics for station
+address, backoff, classifier and final MAC configuration. Reread
+all those settings (including the resolved seed) before BME, after
+the existing ring/status proof. No host address or ring guard is
+relaxed.
+
+The reference drivers settle the MAC/DMA control writes before
+advancing. For host coalescing, RX placement, MAC DMA, queue and
+MAC TX/RX controls, flush posted writes and delay before exact
+readback; allow bounded polling only when the sole difference
+is the requested enable bit not yet set. Reset, unexpected
+control bits, all-ones reads, missing enable at deadline and
+lost ownership fail closed. Retain the existing DMA-specific
+WDMA/RDMA masks and status checks. Check the documented TX BD
+selector/initiator error and RX list map-out-of-range status
+before producer publication and live, in addition to previous RX
+queue attentions. Live MAC TX/RX modes also verify documented
+controls rather than just enable/reset. No new DMA destination
+or BME/rollback relaxation. Primary register/value is recorded
+before shutdown as before.
+
+Regression: exact physical 0x438=0x3f B0 fixture, legal retry
+echo, normal ten-bit echo, A0 refusal, failed retry, other and
+all-ones readbacks, final MAC drift, delayed/stuck queue enable,
+unexpected controls, and TX/classifier queue attentions before
+publication. Earlier physical fixtures and safety tests retained.
+Physical completion and wire packet traffic remain unverified.

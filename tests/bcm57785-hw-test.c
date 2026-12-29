@@ -33,6 +33,10 @@ struct model {
     unsigned hc_idle_writes,hc_status_address_writes;
     unsigned rx_fault_reg;
     uint32_t rx_fault_value;
+    unsigned seed_writes,seed_quirk,seed_retry_fault;
+    uint32_t seed_bad,seed_first,seed_last;
+    unsigned lag_reg,lag_reads,lag_count;
+    uint32_t lag_extra;
 };
 static struct model m;
 static uint32_t *reg(struct model *p,enum bcm_space s,unsigned r){
@@ -51,6 +55,15 @@ static int rd(void *ctx,enum bcm_space s,unsigned r,uint32_t *v){
         if(p->replenish_zero&bit)*v=0;
         if(p->replenish_invalid&bit)*v=3;
         if(p->replenish_unreadable&bit)*v=UINT32_MAX;
+    }
+    if(s==BCM_MMIO&&r==0x438&&p->seed_writes){
+        if(p->seed_quirk&&*v>0x3fu)*v=0x3f;
+        if(p->seed_bad)*v=p->seed_bad;
+        if(p->seed_retry_fault&&p->seed_writes>1)*v=0x3e;
+    }
+    if(s==BCM_MMIO&&p->live&&p->lag_reg==r){
+        if(++p->lag_reads<=p->lag_count)*v&=~2u;
+        *v|=p->lag_extra;
     }
     if(s==BCM_MMIO&&p->live&&p->rx_fault_reg==r)*v=p->rx_fault_value;
     if(s==BCM_MMIO&&r==0x3c04)*v=p->live?p->hc_live_status:p->hc_pre_status;
@@ -119,6 +132,11 @@ static int wr(void *ctx,enum bcm_space s,unsigned r,uint32_t v){
         assert(v==2u);
     }
     if(s==BCM_MMIO&&r==0x244c)p->jumbo_nic_writes++;
+    if(s==BCM_MMIO&&r==0x438){
+        assert(!p->live&&v<=0x3ffu);
+        if(!p->seed_writes)p->seed_first=v;
+        p->seed_writes++;p->seed_last=v;
+    }
     if(s==BCM_MMIO&&r==0x504&&p->drift_reg)
         *reg(p,p->drift_space,p->drift_reg)=p->drift_value;
     if(s==BCM_MMIO&&r==0x4400)assert(!p->live&&p->watermark_writes==2&&v==0x12);
@@ -377,6 +395,32 @@ int main(void){
         assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
         assert(!m.enabled&&!m.live&&m.failed_reg==target&&m.failed_value==UINT32_MAX);
     }
+    /* Build 62 physical B0 observed backoff seed 0x003f. Synthetic
+     * test MAC gives a requested 10-bit seed 0x1b0; the physical
+     * MAC is not required. Require the legal fallback to echo,
+     * rather than ignoring arbitrary bits or weakening other fields. */
+    const uint8_t seedmac[6]={2,0x12,0x34,0x56,0x78,0x9a};
+    reset();m.managed=1;m.seed_quirk=1;
+    assert(bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,seedmac,1000,1,&link));
+    assert(m.seed_first==0x1b0&&m.seed_last==0x3f&&m.seed_writes==2&&m.enabled==1);
+    assert(bcm_hw_stop(&h,&run)&&!m.live);
+    reset();m.managed=1;
+    assert(bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,seedmac,1000,1,&link));
+    assert(m.seed_first==0x1b0&&m.seed_writes==1&&m.seed_last==0x1b0);
+    assert(bcm_hw_stop(&h,&run));
+    reset();m.managed=1;m.seed_quirk=1;
+    assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785000,seedmac,1000,1,&link));
+    assert(m.seed_writes==1&&!m.enabled&&m.failed_reg==0x438&&m.failed_value==0x3f);
+    assert(!strcmp(h.phase,"MAC BACKOFF SEED"));
+    reset();m.managed=1;m.seed_quirk=1;m.seed_retry_fault=1;
+    assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,seedmac,1000,1,&link));
+    assert(m.seed_writes==2&&!m.enabled&&m.failed_reg==0x438&&m.failed_value==0x3e);
+    const uint32_t invalid_seed[]={0x3e,0x13f,UINT32_MAX};
+    for(unsigned i=0;i<sizeof(invalid_seed)/sizeof(invalid_seed[0]);i++){
+        reset();m.managed=1;m.seed_bad=invalid_seed[i];
+        assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,seedmac,1000,1,&link));
+        assert(m.seed_writes==1&&!m.enabled&&m.failed_reg==0x438&&m.failed_value==invalid_seed[i]);
+    }
     /* A stale address or flags after a successful stage must still
      * prevent mastering, not merely rely on earlier immediate checks. */
     static const struct {enum bcm_space s;unsigned r;uint32_t v;} drift[]={
@@ -397,6 +441,29 @@ int main(void){
         assert(!m.enabled&&!m.live&&m.failed_reg==drift[i].r&&m.failed_value==drift[i].v);
         assert(!strcmp(h.phase,"RCB AND STATUS FINAL VERIFICATION"));
     }
+    static const struct {unsigned r;uint32_t v;} mac_drift[]={
+        {0x410,0},{0x414,0},{0x438,0x3f},{0x43c,0},{0x464,0},
+        {0x500,0},{0x2010,0},{0x2018,0},{0x2014,0},{0xc0c,0},{0xc08,0}
+    };
+    for(unsigned i=0;i<sizeof(mac_drift)/sizeof(mac_drift[0]);i++){
+        reset();m.managed=1;m.drift_space=BCM_MMIO;m.drift_reg=mac_drift[i].r;
+        m.drift_value=mac_drift[i].v;
+        assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+        assert(!m.enabled&&!m.live&&m.failed_reg==m.drift_reg&&m.failed_value==m.drift_value);
+        assert(!strcmp(h.phase,"MAC CONFIG FINAL VERIFICATION"));
+    }
+    /* Posted-write flush may see enable lag, but the full control
+     * value must settle before continuing and before any producer. */
+    reset();m.managed=1;m.lag_reg=0x3c00;m.lag_count=3;
+    assert(bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+    assert(m.lag_reads==4&&m.enabled==1&&m.rx_writes);
+    assert(bcm_hw_stop(&h,&run));
+    reset();m.managed=1;m.lag_reg=0x3000;m.lag_count=500;
+    assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+    assert(m.lag_reads==201&&m.failed_reg==0x3000&&m.failed_value==4&&!m.live&&!m.rx_writes);
+    reset();m.managed=1;m.lag_reg=0x2400;m.lag_extra=0x10000;
+    assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+    assert(m.failed_reg==0x2400&&m.failed_value==0x10002&&!m.live&&!m.rx_writes);
     reset();m.managed=1;m.hc_pre_status=4;
     assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
     assert(!m.enabled&&m.failed_reg==0x3c04&&m.failed_value==4);
@@ -410,6 +477,13 @@ int main(void){
         assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
         assert(m.enabled==1&&!m.live&&m.failed_reg==m.rx_fault_reg&&m.failed_value==m.rx_fault_value);
         assert(!strcmp(h.phase,"RX QUEUE STATUS")&&!m.rx_writes);
+    }
+    const unsigned tx_faults[]={0x1404,0x1804,0x2004};
+    for(unsigned i=0;i<sizeof(tx_faults)/sizeof(tx_faults[0]);i++){
+        reset();m.managed=1;m.rx_fault_reg=tx_faults[i];m.rx_fault_value=i==2?8u:4u;
+        assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+        assert(m.enabled==1&&!m.live&&m.failed_reg==m.rx_fault_reg&&m.failed_value==m.rx_fault_value);
+        assert(!strcmp(h.phase,"TX AND CLASSIFIER QUEUE STATUS")&&!m.rx_writes);
     }
     puts("PASS: BCM57785 RCB programming, status base, quiescence gates, mailbox strides/wrap, readback and DMA status fault quarantine (register model)");
 }
