@@ -296,23 +296,23 @@ static int run_bits(struct bcm_hw *h,const struct bcm_run_io *r,unsigned reg,uin
 static int pre_dma_owned(struct bcm_hw *h,const struct bcm_run_io *r){
     return r->owned(r->ctx)&&h->io.quiescent(h->io.ctx);
 }
-/* TG3 __tg3_set_mac_addr and BGE bge_blockinit use the sum of
- * the MAC octets masked to ten bits, without comparing its echo.
- * Build 62 B0 returned exactly 0x3f. Do not infer a six-bit mask
- * or accept arbitrary non-address readback: only on that revision,
- * retry with the known legal seed 0x3f and require an exact echo.
- * The seed affects collision backoff, not DMA addressing. */
+/* TG3 __tg3_set_mac_addr and BGE bge_blockinit write the MAC-octet
+ * sum masked to ten bits; neither requires a stable readback.
+ * Builds 62/63 observed 0x003f and 0x03bc on B0. Both are legal
+ * seed values. The exact silicon update mechanism is unknown.
+ * Write once and confirm a readable, in-range field, again before
+ * BME. The seed is not an address or engine-control register. */
 #define MAC_BACKOFF 0x438u
+#define MAC_BACKOFF_MASK 0x3ffu
 static int mac_backoff(struct bcm_hw *h,const struct bcm_run_io *r,
-                       uint32_t chip,uint32_t *seed){
+                       uint32_t seed,int write){
     uint32_t v;
-    if(!pre_dma_owned(h,r)||!h->io.write(h->io.ctx,BCM_MMIO,MAC_BACKOFF,*seed)||
-       !pre_dma_owned(h,r)||!read_reg(h,BCM_MMIO,MAC_BACKOFF,&v))return 0;
-    if(v==*seed)return 1;
-    if(chip!=0x57785100u||v!=0x3fu)return 0;
-    *seed=0x3fu;
-    return pre_dma_owned(h,r)&&checked(h,BCM_MMIO,MAC_BACKOFF,*seed)&&
-           pre_dma_owned(h,r);
+    if(seed&~MAC_BACKOFF_MASK)return 0;
+    if(!pre_dma_owned(h,r)||
+       (write&&!h->io.write(h->io.ctx,BCM_MMIO,MAC_BACKOFF,seed))||
+       !pre_dma_owned(h,r)||!read_reg(h,BCM_MMIO,MAC_BACKOFF,&v)||
+       (v&~MAC_BACKOFF_MASK))return 0;
+    return pre_dma_owned(h,r);
 }
 /* BGE and TG3 flush and settle the MAC/DMA controls before advancing;
  * an immediate read is a posted-write flush, not proof of enable.
@@ -337,6 +337,26 @@ static const struct {unsigned reg;uint32_t v;} mac_config[]={
     {0x43c,1518},{0x464,0x2620},{0x500,8},{0x2010,0x181},
     {0x2018,0x007bffff},{0x2014,1},{0xc0c,0x007bffff},{0xc08,3},{0x504,1}
 };
+/* Optional local statistics selection, not status-block addressing.
+ * BGE requests 0x007bffff for both masks; TG3 requests 0xffffff
+ * for send and preserves receive bits except clearing DACK_FIX.
+ * Neither requires every requested optional counter bit to echo.
+ * Allow unavailable requested bits, never unexpected enabled bits
+ * (including receive DACK_FIX 0x40000). Keep statistics control
+ * registers, classifier, sizes and all host DMA addresses exact.
+ * Limit this policy to these two named register addresses. */
+static int mac_config_check(struct bcm_hw *h,const struct bcm_run_io *r,
+                            unsigned reg,uint32_t value,int write){
+    uint32_t actual;
+    if(reg!=0x2018u&&reg!=0xc0cu)
+        return write?stage_write(h,BCM_MMIO,reg,value):
+                     stage_expect(h,BCM_MMIO,reg,value);
+    if(value!=0x007bffffu||!pre_dma_owned(h,r)||
+       (write&&!h->io.write(h->io.ctx,BCM_MMIO,reg,value))||
+       !pre_dma_owned(h,r)||!read_reg(h,BCM_MMIO,reg,&actual)||
+       (actual&~value))return 0;
+    return pre_dma_owned(h,r);
+}
 static int resource_watermark(struct bcm_hw *h,const struct bcm_run_io *r,
                               uint32_t chip,unsigned reg,uint32_t value){
     uint32_t observed;
@@ -484,11 +504,11 @@ int bcm_hw_start(struct bcm_hw *h,const struct bcm_hw_io *io,const struct bcm_ru
     if(!stage_write(h,BCM_MMIO,0x410,mac_hi)||
        !stage_write(h,BCM_MMIO,0x414,mac_lo))goto bad;
     h->phase="MAC BACKOFF SEED";
-    uint32_t backoff=seed&0x3ffu;
-    if(!mac_backoff(h,r,chip,&backoff))goto bad;
+    uint32_t backoff=seed&MAC_BACKOFF_MASK;
+    if(!mac_backoff(h,r,backoff,1))goto bad;
     h->phase="MAC MTU AND CLASSIFIER";
     for(unsigned i=0;i<sizeof(mac_config)/sizeof(mac_config[0]);i++)
-        if(!stage_write(h,BCM_MMIO,mac_config[i].reg,mac_config[i].v))goto bad;
+        if(!mac_config_check(h,r,mac_config[i].reg,mac_config[i].v,1))goto bad;
     /* The platform must certify the completed reset, all mapped RCBs,
      * disabled unused queues, mode and PCI configuration. Master enable
      * is deliberately after the complete staging and config readbacks. */
@@ -497,9 +517,9 @@ int bcm_hw_start(struct bcm_hw *h,const struct bcm_hw_io *io,const struct bcm_ru
     h->phase="MAC CONFIG FINAL VERIFICATION";
     if(!stage_expect(h,BCM_MMIO,0x410,mac_hi)||
        !stage_expect(h,BCM_MMIO,0x414,mac_lo)||
-       !stage_expect(h,BCM_MMIO,MAC_BACKOFF,backoff))goto bad;
+       !mac_backoff(h,r,backoff,0))goto bad;
     for(unsigned i=0;i<sizeof(mac_config)/sizeof(mac_config[0]);i++)
-        if(!stage_expect(h,BCM_MMIO,mac_config[i].reg,mac_config[i].v))goto bad;
+        if(!mac_config_check(h,r,mac_config[i].reg,mac_config[i].v,0))goto bad;
     h->phase="PCI BUS MASTER ENABLE";
     uint32_t ftq;
     if(!buffer_manager_ready(h,r)||

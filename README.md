@@ -1423,3 +1423,59 @@ all-ones readbacks, final MAC drift, delayed/stuck queue enable,
 unexpected controls, and TX/classifier queue attentions before
 publication. Earlier physical fixtures and safety tests retained.
 Physical completion and wire packet traffic remain unverified.
+
+### Build 64: field-aware seed and optional statistics readbacks
+
+Build 63 physically stopped at MAC BACKOFF SEED 0x0438, observed
+0x03bc, BME off; Build 62 observed 0x003f at the same register.
+Both are within TG3/BGE's documented TX backoff seed field
+(mask 0x000003ff). TG3 v6.12 __tg3_set_mac_addr and OpenBSD BGE
+bge_blockinit write the MAC-octet sum without requiring an echo.
+These observations invalidate the fixed 0x003f retry; they do
+not by themselves establish the silicon's update mechanism.
+For both supported ASIC revisions, write the original ten-bit
+MAC-derived seed once under the existing BME-off ownership
+guard, require a successful read of a value wholly within the
+ten-bit field and recheck that range before bus mastering.
+Do not require equality between observations or rewrite the
+readback as a seed. Reject upper bits, all-ones, failed access,
+lost ownership or failed write. This changes a collision-backoff
+parameter only, not addresses, descriptor or DMA controls.
+
+Audit of the remaining MAC/DMA readback gates: BGE selects
+0x007bffff for RX-list and send-data statistics; TG3 selects
+0xffffff for send and on 5750+ preserves receive selection
+while clearing DACK_FIX (bit 18). Both omit echo comparisons.
+Retain BGE requests for the two local optional counter-selection
+registers 0x2018 and 0x0c0c; accept only a subset of requested
+bits, never unexpected enabled bits (including DACK_FIX).
+This allows unavailable optional counters but does not modify
+statistics engine controls, DMA address or coalescing fields.
+The driver does not consume these optional hardware counters;
+packet counters and descriptor validation are unchanged. Both
+selection masks are checked again before BME. This is a
+reference-based compatibility precaution, not an observed
+physical statistics-register failure.
+
+All other MAC configuration (station address, MTU, timing,
+default class, list configuration, statistics controls, frame
+watermark), host coalescer parameters, RCBs, DMA base addresses,
+unused ring disable/zero, mailbox indices, engine enable/reset,
+mode and attention/status gates stay strict under the existing
+policies. The pre-master ownership, BMAN/FTQ, arena and queue
+idle proof, bounded settle, WDMA/RDMA masks, and live quarantine
+checks remain unchanged. No new permissive general register
+helper, no change to host DMA destinations or rollback order.
+Keep primary failure register/value and phase before shutdown.
+
+Regression: every one of the 1024 valid seeds at initial and
+pre-BME verification, with distinct subsequent values, for A0
+and B0 (2048 complete modeled start/stop cycles); named 0x003f
+and 0x03bc observations, a single MAC-derived write, upper-bit/
+all-ones/failed-read/failed-write/lost-guard refusal at the
+appropriate phase. Optional statistics counter subset at both
+checks, unexpected bit/DACK and unreadable refusal; original
+RCB/descriptor/engine fault and drift tests retained. The
+physical MAC and requested seed are not known; the model uses
+a synthetic MAC. Physical initialization and real traffic still
+require the Acer test.

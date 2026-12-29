@@ -33,8 +33,10 @@ struct model {
     unsigned hc_idle_writes,hc_status_address_writes;
     unsigned rx_fault_reg;
     uint32_t rx_fault_value;
-    unsigned seed_writes,seed_quirk,seed_retry_fault;
-    uint32_t seed_bad,seed_first,seed_last;
+    unsigned seed_writes,seed_override,seed_reads,seed_read_fail,seed_write_fail,seed_lose_guard;
+    uint32_t seed_initial,seed_final,seed_first,seed_last;
+    unsigned stats_reg,stats_override,stats_reads;
+    uint32_t stats_initial,stats_final;
     unsigned lag_reg,lag_reads,lag_count;
     uint32_t lag_extra;
 };
@@ -57,10 +59,15 @@ static int rd(void *ctx,enum bcm_space s,unsigned r,uint32_t *v){
         if(p->replenish_unreadable&bit)*v=UINT32_MAX;
     }
     if(s==BCM_MMIO&&r==0x438&&p->seed_writes){
-        if(p->seed_quirk&&*v>0x3fu)*v=0x3f;
-        if(p->seed_bad)*v=p->seed_bad;
-        if(p->seed_retry_fault&&p->seed_writes>1)*v=0x3e;
+        p->seed_reads++;
+        if(p->seed_override)*v=p->seed_reads==1?p->seed_initial:p->seed_final;
+        if(p->seed_read_fail==p->seed_reads){
+            p->last_reg=r;p->last_value=UINT32_MAX;return 0;
+        }
+        if(p->seed_lose_guard==p->seed_reads)p->stop_after=p->writes;
     }
+    if(s==BCM_MMIO&&r==p->stats_reg&&p->stats_override)
+        *v=++p->stats_reads==1?p->stats_initial:p->stats_final;
     if(s==BCM_MMIO&&p->live&&p->lag_reg==r){
         if(++p->lag_reads<=p->lag_count)*v&=~2u;
         *v|=p->lag_extra;
@@ -136,6 +143,7 @@ static int wr(void *ctx,enum bcm_space s,unsigned r,uint32_t v){
         assert(!p->live&&v<=0x3ffu);
         if(!p->seed_writes)p->seed_first=v;
         p->seed_writes++;p->seed_last=v;
+        if(p->seed_write_fail)return 0;
     }
     if(s==BCM_MMIO&&r==0x504&&p->drift_reg)
         *reg(p,p->drift_space,p->drift_reg)=p->drift_value;
@@ -395,31 +403,68 @@ int main(void){
         assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
         assert(!m.enabled&&!m.live&&m.failed_reg==target&&m.failed_value==UINT32_MAX);
     }
-    /* Build 62 physical B0 observed backoff seed 0x003f. Synthetic
-     * test MAC gives a requested 10-bit seed 0x1b0; the physical
-     * MAC is not required. Require the legal fallback to echo,
-     * rather than ignoring arbitrary bits or weakening other fields. */
+    /* Physical builds 62 and 63 observed 0x003f and 0x03bc,
+     * respectively. Synthetic MAC requests 0x1b0. No fixed retry
+     * and no stable seed assumption: both legal observations are
+     * accepted, while the original write is still required. */
     const uint8_t seedmac[6]={2,0x12,0x34,0x56,0x78,0x9a};
-    reset();m.managed=1;m.seed_quirk=1;
+    reset();m.managed=1;m.seed_override=1;m.seed_initial=0x3f;m.seed_final=0x3bc;
     assert(bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,seedmac,1000,1,&link));
-    assert(m.seed_first==0x1b0&&m.seed_last==0x3f&&m.seed_writes==2&&m.enabled==1);
+    assert(m.seed_first==0x1b0&&m.seed_last==0x1b0&&m.seed_writes==1&&m.seed_reads==2&&m.enabled==1);
     assert(bcm_hw_stop(&h,&run)&&!m.live);
-    reset();m.managed=1;
-    assert(bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,seedmac,1000,1,&link));
-    assert(m.seed_first==0x1b0&&m.seed_writes==1&&m.seed_last==0x1b0);
-    assert(bcm_hw_stop(&h,&run));
-    reset();m.managed=1;m.seed_quirk=1;
-    assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785000,seedmac,1000,1,&link));
-    assert(m.seed_writes==1&&!m.enabled&&m.failed_reg==0x438&&m.failed_value==0x3f);
-    assert(!strcmp(h.phase,"MAC BACKOFF SEED"));
-    reset();m.managed=1;m.seed_quirk=1;m.seed_retry_fault=1;
-    assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,seedmac,1000,1,&link));
-    assert(m.seed_writes==2&&!m.enabled&&m.failed_reg==0x438&&m.failed_value==0x3e);
-    const uint32_t invalid_seed[]={0x3e,0x13f,UINT32_MAX};
+    /* Every legal ten-bit value at both verification points on
+     * both supported revisions, with a changing value each time. */
+    for(unsigned rev=0;rev<=1;rev++){
+        uint32_t chip=0x57785000u|(rev<<8);
+        for(unsigned value=0;value<=0x3ff;value++){
+            reset();m.managed=1;m.seed_override=1;
+            m.seed_initial=value;m.seed_final=value^0x3ffu;
+            assert(bcm_hw_start(&h,&ops,&run,&dma,base,chip,seedmac,1000,1,&link));
+            assert(m.seed_writes==1&&m.seed_first==0x1b0&&m.seed_reads==2&&m.enabled==1);
+            assert(bcm_hw_stop(&h,&run)&&!m.live);
+        }
+    }
+    const uint32_t invalid_seed[]={0x400,0x13ff,0x80000000u,UINT32_MAX};
     for(unsigned i=0;i<sizeof(invalid_seed)/sizeof(invalid_seed[0]);i++){
-        reset();m.managed=1;m.seed_bad=invalid_seed[i];
+        for(unsigned final=0;final<=1;final++){
+            reset();m.managed=1;m.seed_override=1;
+            m.seed_initial=final?0x3f:invalid_seed[i];m.seed_final=final?invalid_seed[i]:0x3bc;
+            assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,seedmac,1000,1,&link));
+            assert(m.seed_writes==1&&!m.enabled&&!m.live&&m.failed_reg==0x438&&m.failed_value==invalid_seed[i]);
+            assert(!strcmp(h.phase,final?"MAC CONFIG FINAL VERIFICATION":"MAC BACKOFF SEED"));
+        }
+    }
+    for(unsigned read=1;read<=2;read++){
+        reset();m.managed=1;m.seed_read_fail=read;
         assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,seedmac,1000,1,&link));
-        assert(m.seed_writes==1&&!m.enabled&&m.failed_reg==0x438&&m.failed_value==invalid_seed[i]);
+        assert(!m.enabled&&!m.live&&m.failed_reg==0x438&&m.failed_value==UINT32_MAX);
+        reset();m.managed=1;m.seed_lose_guard=read;
+        assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,seedmac,1000,1,&link));
+        assert(!m.enabled&&!m.live&&m.failed_reg==0x438);
+    }
+    reset();m.managed=1;m.seed_write_fail=1;
+    assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,seedmac,1000,1,&link));
+    assert(!m.enabled&&!m.live&&m.seed_writes==1&&m.seed_reads==0&&m.failed_reg==0x438);
+    /* Optional statistics selection may implement only a subset
+     * of requested counter bits. Still reject unexpected bits and
+     * unreadable registers, including the RX DACK_FIX bit. */
+    const unsigned stat_regs[]={0x2018,0xc0c};
+    const uint32_t stat_bad[]={0x40000,0x800000,UINT32_MAX};
+    for(unsigned i=0;i<sizeof(stat_regs)/sizeof(stat_regs[0]);i++){
+        reset();m.managed=1;m.stats_reg=stat_regs[i];m.stats_override=1;
+        m.stats_initial=0;m.stats_final=0x00100001;
+        assert(bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+        assert(m.stats_reads==2&&m.mmio[stat_regs[i]/4]==0x007bffff&&m.enabled==1);
+        assert(bcm_hw_stop(&h,&run));
+        for(unsigned j=0;j<sizeof(stat_bad)/sizeof(stat_bad[0]);j++){
+            for(unsigned final=0;final<=1;final++){
+                reset();m.managed=1;m.stats_reg=stat_regs[i];m.stats_override=1;
+                m.stats_initial=final?0x1:stat_bad[j];m.stats_final=final?stat_bad[j]:0;
+                assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+                assert(!m.enabled&&!m.live&&m.failed_reg==stat_regs[i]&&m.failed_value==stat_bad[j]);
+                assert(!strcmp(h.phase,final?"MAC CONFIG FINAL VERIFICATION":"MAC MTU AND CLASSIFIER"));
+            }
+        }
     }
     /* A stale address or flags after a successful stage must still
      * prevent mastering, not merely rely on earlier immediate checks. */
@@ -442,8 +487,8 @@ int main(void){
         assert(!strcmp(h.phase,"RCB AND STATUS FINAL VERIFICATION"));
     }
     static const struct {unsigned r;uint32_t v;} mac_drift[]={
-        {0x410,0},{0x414,0},{0x438,0x3f},{0x43c,0},{0x464,0},
-        {0x500,0},{0x2010,0},{0x2018,0},{0x2014,0},{0xc0c,0},{0xc08,0}
+        {0x410,0},{0x414,0},{0x438,0x400},{0x43c,0},{0x464,0},
+        {0x500,0},{0x2010,0},{0x2018,0x40000},{0x2014,0},{0xc0c,0x800000},{0xc08,0}
     };
     for(unsigned i=0;i<sizeof(mac_drift)/sizeof(mac_drift[0]);i++){
         reset();m.managed=1;m.drift_space=BCM_MMIO;m.drift_reg=mac_drift[i].r;
