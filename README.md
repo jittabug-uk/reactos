@@ -1268,3 +1268,56 @@ manager or FTQ, manager error/control mismatch and loss before BME;
 stale jumbo/coalescing flags. Existing reset, descriptor bounds,
 ownership, rollback and packet model tests retained. Physical
 initialization and wire traffic still require the Acer test.
+
+### Build 61: disabled jumbo RCB and final DMA destination verification
+
+Physical BCM57785 B0 Build 60 reached RCB AND HOST STATUS STAGING,
+register 0x2448, observed 2 after writing 3, PCI BME off. TG3 v6.12
+tg3_reset_hw programs RCVDBDI_JUMBO_BD + TG3_BDINFO_MAXLEN_FLAGS
+with BDINFO_FLAGS_DISABLED (2) when jumbo reception is off; bit 0
+selects extended RX descriptors only when used. OpenBSD BGE sets
+both flags for its separately allocated extended jumbo ring. Ninja
+does not allocate an extended jumbo ring. Write and verify exactly
+2, never accept a missing disable bit or a partially matching value.
+Zero the inactive jumbo host base and producer, and leave its
+unused NIC-local SRAM address unchanged as TG3 does. Remove its
+unnecessary write from the platform allowlist. The NIC-local field
+is not a host DMA address; its inactive ring has no DMA destination.
+No change to active standard RX, TX, or return ring geometry.
+
+Downstream audit: TG3 tg3_tx_rcbs_disable / tg3_rx_ret_rcbs_disable
+and BGE bge_blockinit agree on two send and four return rings for
+this family, host-based send RCB at 0x100, return RCB at 0x200,
+standard RX RCB at 0x2450, and standard NIC RX address 0x6000,
+TX NIC address 0x4000, host-only return NIC address zero. Retain
+the BGE 512-entry/1518-byte standard RX geometry, disabled spare
+RCBs, mailbox strides/zero initialization, producer increment
+workaround, normal-MTU MAC and queue configuration. TG3's 1536-byte
+standard receive size is a different valid reference choice;
+Ninja retains BGE's 1518-byte maximum, not a speculative change.
+Host coalescing follows BGE's 32-byte legacy mode and host status
+address 0x3c38/3c3c. Add explicit coalescing error status checks
+before BME, after coalescer enable and live. Preserve the verified
+buffer manager, FTQ, ownership, reset, endian, status format and
+WDMA/RDMA control and status checks from previous builds.
+
+Before enabling PCI DMA, reread every programmed ring-control
+block, host DMA address, unused-ring disable, initial mailbox and
+status-block base while BME is off; any drift fails closed. Live
+MMIO additionally checks standard and disabled jumbo geometry,
+host status base and host coalescer error status. No live SRAM
+window transactions. Phase diagnostics distinguish jumbo disable,
+standard RX, send/return, status staging and final verification.
+No new DMA destination, no jumbo/offload enabled, no relaxation
+of the external DMA address or ownership gates.
+
+Regression fixtures simulate bit 0 hardwired clear at 0x2448 and
+an inactive NIC-local address of 0x7000. Check exact write 2,
+zero inactive host addresses and no NIC-local rewrite; reject
+0, 1, 3, unrelated and all-ones readback. Inject address, flags,
+mailbox and status-format drift before BME plus pre/live coalescer
+errors. Existing physical Build 59/60 fixtures, buffer readiness,
+reset/firmware ownership and descriptor fault tests retained.
+See Build 58 reference links (TG3/BGE); existing BGE license
+attribution retained. Actual hardware and packet flow still
+require testing on the Acer.
