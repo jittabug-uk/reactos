@@ -18,6 +18,11 @@ struct model {
     int wdma_stops_exact,wdma_stuck_stop,wdma_unreadable;
     uint32_t last_reg,last_value,failed_reg,failed_value;
     unsigned failure_records;
+    unsigned watermark_zero,watermark_invalid,watermark_unreadable;
+    unsigned watermark_writes,manager_reads,manager_delay,ftq_reads,ftq_delay;
+    uint32_t manager_status,manager_extra,manager_drop;
+    int ftq_stuck,manager_stuck,ftq_asserted,ftq_deasserted,manager_lost;
+    unsigned waits;
 };
 static struct model m;
 static uint32_t *reg(struct model *p,enum bcm_space s,unsigned r){
@@ -34,6 +39,23 @@ static int rd(void *ctx,enum bcm_space s,unsigned r,uint32_t *v){
         else *v|=p->wdma_extra;
     }
     if(s==BCM_MMIO&&r==0x4c04&&p->live)*v=p->wdma_status;
+    if(s==BCM_MMIO&&(r==0x4434||r==0x4438)){
+        unsigned bit=r==0x4434?1u:2u;
+        if(p->watermark_zero&bit)*v=0;
+        if(p->watermark_invalid&bit)*v=3;
+        if(p->watermark_unreadable&bit)*v=UINT32_MAX;
+    }
+    if(s==BCM_MMIO&&r==0x4400){
+        p->manager_reads++;
+        if(p->manager_stuck||p->manager_reads<=p->manager_delay||
+           (p->manager_lost&&p->ftq_deasserted))*v&=~2u;
+        *v=(*v|p->manager_extra)&~p->manager_drop;
+    }
+    if(s==BCM_MMIO&&r==0x4404)*v=p->manager_status;
+    if(s==BCM_MMIO&&r==0x5c00&&p->ftq_deasserted){
+        p->ftq_reads++;
+        if(p->ftq_stuck||p->ftq_reads<=p->ftq_delay)*v=2;
+    }
     p->last_reg=r;p->last_value=*v;
     return !p->offline;
 }
@@ -56,6 +78,15 @@ static int wr(void *ctx,enum bcm_space s,unsigned r,uint32_t v){
         assert(p->live&&(p->mmio[0x4c00/4]&2u)&&p->mmio[0x400/4]==0x00e04808u);
     if(p->offline)return 0;
     if(p->drop_write==p->writes)return 1;
+    if(s==BCM_MMIO&&(r==0x4434||r==0x4438)){
+        assert(!p->live&&v==(r==0x4434?5u:10u));p->watermark_writes++;
+    }
+    if(s==BCM_MMIO&&r==0x4400)assert(!p->live&&p->watermark_writes==2&&v==0x12);
+    if(s==BCM_MMIO&&r==0x5c00){
+        assert(!p->live&&p->mmio[0x4400/4]==0x12&&p->manager_reads>p->manager_delay);
+        if(v==UINT32_MAX)p->ftq_asserted=1;
+        else {assert(v==0&&p->ftq_asserted);p->ftq_deasserted=1;}
+    }
     if(p->live&&(!p->managed||r==0x26c||r==0x304||r==0x284)){
         assert(s==BCM_MMIO&&(r==0x26c||r==0x304||r==0x284));
         if(r==0x26c){assert(((v-*old)&511)>0&&((v-*old)&511)<=8);p->rx_writes++;}
@@ -77,6 +108,7 @@ static int master(void *ctx,int on){
     struct model *p=ctx;
     if(on){
         assert(!p->live&&p->mmio[0x4400/4]==0x12&&p->mmio[0x5c00/4]==0);
+        assert(p->watermark_writes==2&&p->ftq_asserted&&p->ftq_deasserted&&p->ftq_reads>p->ftq_delay);
         assert(p->mmio[0x3c3c/4]==base+offsetof(struct bcm_dma,status));
         assert(p->sram[0x104/4]==base+offsetof(struct bcm_dma,tx));
         assert(!(p->mmio[0x4800/4]&3)&&!(p->mmio[0x4c00/4]&3));
@@ -84,7 +116,7 @@ static int master(void *ctx,int on){
     }else p->disabled++;
     p->live=on;return 1;
 }
-static void pause_mock(void *ctx,unsigned us){(void)ctx;assert(us);}
+static void pause_mock(void *ctx,unsigned us){struct model *p=ctx;assert(us);p->waits++;}
 static void record_failure(void *ctx){
     struct model *p=ctx;p->failure_records++;
     p->failed_reg=p->last_reg;p->failed_value=p->last_value;
@@ -219,6 +251,46 @@ int main(void){
     assert(bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
     m.wdma_stuck_stop=1;
     assert(!bcm_hw_stop(&h,&run)&&!m.live&&h.state==BCM_HW_FAULT);
+    /* Hardware fixture: physical B0 0x4434 returns zero after write 5.
+     * Companion 0x4438 may echo 10 or zero; both are narrowly scoped
+     * exceptions, with operational BMAN and FTQ gates before BME. */
+    reset();m.managed=1;m.watermark_zero=1;
+    assert(bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+    assert(m.watermark_writes==2&&m.enabled==1&&m.live);
+    assert(bcm_hw_stop(&h,&run)&&!m.live);
+    reset();m.managed=1;m.watermark_zero=3;m.manager_delay=3;m.ftq_delay=4;
+    assert(bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+    assert(m.manager_reads>=5&&m.ftq_reads>=6&&m.enabled==1);
+    assert(bcm_hw_stop(&h,&run));
+    reset();m.managed=1;m.watermark_zero=1;
+    assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785000,mac,1000,1,&link));
+    assert(!m.enabled&&m.failed_reg==0x4434&&m.failed_value==0);
+    for(unsigned bit=1;bit<=2;bit++){
+        reset();m.managed=1;m.watermark_invalid=bit;
+        assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+        assert(!m.enabled&&m.failed_reg==(bit==1?0x4434u:0x4438u)&&m.failed_value==3);
+        reset();m.managed=1;m.watermark_unreadable=bit;
+        assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+        assert(!m.enabled&&m.failed_value==UINT32_MAX);
+    }
+    reset();m.managed=1;m.watermark_zero=3;m.manager_stuck=1;
+    assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+    assert(m.manager_reads==200&&!m.enabled&&m.failed_reg==0x4400);
+    reset();m.managed=1;m.watermark_zero=3;m.manager_status=4;
+    assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+    assert(!m.enabled&&m.failed_reg==0x4404&&m.failed_value==4);
+    reset();m.managed=1;m.watermark_zero=3;m.manager_extra=8;
+    assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+    assert(!m.enabled&&m.failed_reg==0x4400);
+    reset();m.managed=1;m.watermark_zero=3;m.ftq_stuck=1;
+    assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+    assert(m.ftq_reads==200&&!m.enabled&&m.failed_reg==0x5c00&&m.failed_value==2);
+    reset();m.managed=1;m.watermark_zero=3;m.manager_lost=1;
+    assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+    assert(!m.enabled&&m.failed_reg==0x4400);
+    reset();m.mmio[0x3c00/4]=0x1800;m.mmio[0x2448/4]=0x12340000;
+    assert(bcm_hw_stage(&h,&ops,&dma,base,0x57785100));
+    assert(m.mmio[0x3c00/4]==0x100&&m.mmio[0x2448/4]==3);
     puts("PASS: BCM57785 RCB programming, status base, quiescence gates, mailbox strides/wrap, readback and DMA status fault quarantine (register model)");
 }
 

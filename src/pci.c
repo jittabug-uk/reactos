@@ -1146,6 +1146,13 @@ static int bcm_net_master(void *arg,int enable){
     n->c.cmd=next;n->master=enable;
     return bcm_net_cfg_read(n,4,&v)&&(uint16_t)v==next;
 }
+/* Preserve the exact live-register failure before detach/rollback.
+ * Refuse invalid MMIO even if its masked bits would otherwise match. */
+static int bcm_net_live_reg(struct bcm_net_context *n,unsigned reg,uint32_t mask,uint32_t expected){
+    uint32_t v=bcm_mmio(&n->c,reg);
+    if(v!=UINT32_MAX&&(v&mask)==expected)return 1;
+    n->last_reg=reg;n->last_value=v;return 0;
+}
 static int bcm_net_ready(void *arg){
     struct bcm_net_context *n=arg;
     if(!n->master||n->reset.state!=BCM_RESET_READY||!bcm_net_owned(n))return 0;
@@ -1154,11 +1161,17 @@ static int bcm_net_ready(void *arg){
     static const unsigned regs[]={0x3c00,0x3000,0x2000,0x4c00,0x4800,0x2800,0x2c00,
         0x2400,0x1c00,0x1000,0x0c00,0x1800,0x1400,0x45c,0x468};
     for(unsigned i=0;i<sizeof(regs)/sizeof(regs[0]);i++)
-        if((bcm_mmio(&n->c,regs[i])&3u)!=2u)return 0;
-    if((bcm_mmio(&n->c,0x4c04)|bcm_mmio(&n->c,0x4804))&0x3fcu)return 0;
-    uint32_t mac=bcm_mmio(&n->c,0x400);
-    return (mac&0x18e00001u)==0x00e00000u&&
-       bcm_mmio(&n->c,0x6800)==0x04120034u;
+        if(!bcm_net_live_reg(n,regs[i],3u,2u))return 0;
+    return bcm_net_live_reg(n,0x4400,0x8000001fu,0x12u)&&
+       bcm_net_live_reg(n,0x4404,4u,0)&& /* error; low MBUF can be transient live */
+       bcm_net_live_reg(n,0x5c00,UINT32_MAX,0)&&
+       bcm_net_live_reg(n,0x3c00,0x183u,0x102u)&&
+       bcm_net_live_reg(n,0x4c00,0xe00007ffu,0x200003feu)&&
+       bcm_net_live_reg(n,0x4800,0x39833bffu,0x000303feu)&&
+       bcm_net_live_reg(n,0x4c04,0x3fcu,0)&&
+       bcm_net_live_reg(n,0x4804,0x3fcu,0)&&
+       bcm_net_live_reg(n,0x400,0x18e00001u,0x00e00000u)&&
+       bcm_net_live_reg(n,0x6800,UINT32_MAX,0x04120034u);
 }
 static int bcm_net_snapshot(void *arg,uint32_t out[8]){
     struct bcm_net_context *n=arg;

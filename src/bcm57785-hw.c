@@ -47,7 +47,6 @@
 #define ENDIAN_MODE 0x34u
 #define HC_MODE 0x3c00u
 #define HC_RESET_ENABLE 3u
-#define HC_STATUS_MASK 0x180u
 #define HC_STATUS_32 0x100u
 #define RX_JUMBO_FLAGS 0x2448u
 #define RX_STD_RCB 0x2450u
@@ -156,7 +155,7 @@ int bcm_hw_stage(struct bcm_hw *h,const struct bcm_hw_io *io,
     for(unsigned i=0;i<RETURN_RINGS;i++)
         if(!rcb(h,BCM_SRAM,RETURN_RCB+16*i,0,(BCM_RX_COUNT<<16)|DISABLED,0)||
            !stage_write(h,BCM_MMIO,RETURN_MB+8*i,0))return fail(h);
-    if(!stage_write(h,BCM_MMIO,RX_JUMBO_FLAGS,jumbo|DISABLED|1u)||
+    if(!stage_write(h,BCM_MMIO,RX_JUMBO_FLAGS,DISABLED|1u)||
        !stage_write(h,BCM_MMIO,0x2440,0)||!stage_write(h,BCM_MMIO,0x2444,0)||
        !stage_write(h,BCM_MMIO,0x244c,0)||!stage_write(h,BCM_MMIO,0x274,0)||
        !stage_write(h,BCM_MMIO,0x30c,0)||
@@ -172,7 +171,7 @@ int bcm_hw_stage(struct bcm_hw *h,const struct bcm_hw_io *io,
        !stage_write(h,BCM_MMIO,0x3c14,8)||
        !stage_write(h,BCM_MMIO,0x3c20,0)||
        !stage_write(h,BCM_MMIO,0x3c24,0)||
-       !stage_write(h,BCM_MMIO,HC_MODE,(hc&~HC_STATUS_MASK)|HC_STATUS_32)||
+       !stage_write(h,BCM_MMIO,HC_MODE,HC_STATUS_32)||
        !stage_write(h,BCM_MMIO,0x3c38,0)||
        !stage_write(h,BCM_MMIO,0x3c3c,base+offsetof(struct bcm_dma,status))||
        !stage_write(h,BCM_MMIO,RX_MB,0)||
@@ -200,6 +199,64 @@ static int run_write(struct bcm_hw *h,const struct bcm_run_io *r,unsigned reg,ui
 static int run_bits(struct bcm_hw *h,const struct bcm_run_io *r,unsigned reg,uint32_t bits){
     uint32_t v;
     return r->owned(r->ctx)&&read_reg(h,BCM_MMIO,reg,&v)&&run_write(h,r,reg,v|bits);
+}
+/* Both TG3 and BGE program descriptor resource watermarks even on
+ * newer chips, but neither checks their echo. The build 59 BCM57785 B0
+ * reads zero from the legacy low-water field. Preserve the reference
+ * writes, allow only the exact B0 zero or requested value on these two
+ * non-address registers, and require operational buffer manager status.
+ * Other chips and all active MBUF watermarks remain exact-readback.
+ * This does not infer that the registers are physically absent. */
+#define BMAN_MODE 0x4400u
+#define BMAN_STATUS 0x4404u
+#define BMAN_CTRL_MASK 0x8000001fu
+#define BMAN_START 0x12u
+#define BMAN_FAULT 0x14u
+#define FTQ_RESET 0x5c00u
+static int pre_dma_owned(struct bcm_hw *h,const struct bcm_run_io *r){
+    return r->owned(r->ctx)&&h->io.quiescent(h->io.ctx);
+}
+static int resource_watermark(struct bcm_hw *h,const struct bcm_run_io *r,
+                              uint32_t chip,unsigned reg,uint32_t value){
+    uint32_t observed;
+    if(!pre_dma_owned(h,r)||!h->io.write(h->io.ctx,BCM_MMIO,reg,value)||
+       !pre_dma_owned(h,r)||!read_reg(h,BCM_MMIO,reg,&observed))return 0;
+    return observed==value||(chip==0x57785100u&&observed==0);
+}
+static int buffer_manager_ready(struct bcm_hw *h,const struct bcm_run_io *r){
+    uint32_t v;
+    return pre_dma_owned(h,r)&&read_reg(h,BCM_MMIO,BMAN_MODE,&v)&&
+        (v&BMAN_CTRL_MASK)==BMAN_START&&
+        pre_dma_owned(h,r)&&read_reg(h,BCM_MMIO,BMAN_STATUS,&v)&&!(v&BMAN_FAULT);
+}
+static int buffer_manager_start(struct bcm_hw *h,const struct bcm_run_io *r){
+    uint32_t v;
+    if(!pre_dma_owned(h,r)||!h->io.write(h->io.ctx,BCM_MMIO,BMAN_MODE,BMAN_START))return 0;
+    /* 20 ms nominal; fewer polls also bound coarse PIT-backed delays. */
+    for(unsigned i=0;i<200;i++){
+        if(!pre_dma_owned(h,r)||!read_reg(h,BCM_MMIO,BMAN_MODE,&v))return 0;
+        /* Poll the real enable only; other documented controls must
+         * still match when the block is enabled. */
+        if(v&2u)return (v&BMAN_CTRL_MASK)==BMAN_START&&
+            pre_dma_owned(h,r)&&read_reg(h,BCM_MMIO,BMAN_STATUS,&v)&&!(v&BMAN_FAULT);
+        if(v&1u)return 0;
+        r->delay_us(r->ctx,100);
+    }
+    return 0;
+}
+static int ftq_reset(struct bcm_hw *h,const struct bcm_run_io *r){
+    uint32_t v;
+    /* BGE writes all ones followed by zero and polls zero with a
+     * bounded delay. The assert is a reset command, not a readback. */
+    if(!pre_dma_owned(h,r)||!h->io.write(h->io.ctx,BCM_MMIO,FTQ_RESET,UINT32_MAX)||
+       !pre_dma_owned(h,r)||!h->io.write(h->io.ctx,BCM_MMIO,FTQ_RESET,0))return 0;
+    /* 20 ms nominal; fewer polls also bound coarse PIT-backed delays. */
+    for(unsigned i=0;i<200;i++){
+        if(!pre_dma_owned(h,r)||!read_reg(h,BCM_MMIO,FTQ_RESET,&v))return 0;
+        if(!v)return 1;
+        r->delay_us(r->ctx,100);
+    }
+    return 0;
 }
 /* WDMA/RDMA have silicon-dependent readback fields. TG3/BGE define the
  * controls below; do not replay unclassified bits or treat a disabled
@@ -283,14 +340,18 @@ int bcm_hw_start(struct bcm_hw *h,const struct bcm_hw_io *io,const struct bcm_ru
     h->io=*io;h->phase="BUFFER MANAGER AND FTQ";
     /* No host DMA yet. Buffer manager and flow-through queues first. */
     static const struct {unsigned reg;uint32_t v;} init[]={
-        {0x6800,0x04120034},{0x4410,0},{0x4414,0x2a},{0x4418,0xa0},
-        {0x4434,5},{0x4438,10},{0x4400,0x12}
+        {0x6800,0x04120034},{0x4410,0},{0x4414,0x2a},{0x4418,0xa0}
     };
     for(unsigned i=0;i<sizeof(init)/sizeof(init[0]);i++)
-        if(!run_write(h,r,init[i].reg,init[i].v))goto bad;
-    /* FTQ reset command is write-only for the assert; wait for deassert. */
-    if(!r->owned(r->ctx)||!io->write(io->ctx,BCM_MMIO,0x5c00,UINT32_MAX)||
-       !run_write(h,r,0x5c00,0))goto bad;
+        if(!pre_dma_owned(h,r)||!run_write(h,r,init[i].reg,init[i].v))goto bad;
+    h->phase="DMA RESOURCE WATERMARKS";
+    if(!resource_watermark(h,r,chip,0x4434,5)||
+       !resource_watermark(h,r,chip,0x4438,10))goto bad;
+    h->phase="BUFFER MANAGER ENABLE AND STATUS";
+    if(!buffer_manager_start(h,r))goto bad;
+    h->phase="FTQ RESET COMPLETION";
+    if(!ftq_reset(h,r))goto bad;
+    h->phase="BCM57785 DMA WORKAROUNDS";
     if(chip==0x57785100u&&!run_bits(h,r,0x3668,0x00040000u))goto bad;
     if(!run_bits(h,r,0x4900,4))goto bad; /* RDMA FIFO overrun workaround */
     h->phase="RCB AND HOST STATUS STAGING";
@@ -309,12 +370,18 @@ int bcm_hw_start(struct bcm_hw *h,const struct bcm_hw_io *io,const struct bcm_ru
      * disabled unused queues, mode and PCI configuration. Master enable
      * is deliberately after the complete staging and config readbacks. */
     h->phase="PCI BUS MASTER ENABLE";
-    if(!io->quiescent(io->ctx)||
+    uint32_t ftq;
+    if(!buffer_manager_ready(h,r)||
+       !pre_dma_owned(h,r)||!read_reg(h,BCM_MMIO,FTQ_RESET,&ftq)||ftq||
        !bcm_dma_queues_idle(io->ctx,io->quiescent,io->read,&bad_reg,&bad_value)||
        !r->set_master(r->ctx,1))goto bad;
     h->phase="HOST COALESCING AND RX PLACEMENT";
-    if(!run_write(h,r,0x3c00,0x102)||!run_write(h,r,0x3000,6)||
-       !run_write(h,r,0x2000,2))goto bad;
+    if(!run_write(h,r,0x3c00,0x102))goto bad;
+    r->delay_us(r->ctx,100);
+    if(!run_write(h,r,0x3000,6))goto bad;
+    r->delay_us(r->ctx,100);
+    if(!run_write(h,r,0x2000,2))goto bad;
+    r->delay_us(r->ctx,100);
     /* TG3 and BGE program MAC DMA/header paths before WDMA/RDMA.
      * TX/RX MAC mode enables and producer publication stay last. */
     uint32_t mode=0x00e04800u|(mbps==1000?8u:4u)|(full_duplex?0u:2u);

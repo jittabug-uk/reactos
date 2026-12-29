@@ -1226,3 +1226,45 @@ readback, preservation of an earlier distinct failure through rollback,
 MAC-before-DMA ordering, unknown-bit handling, status faults, invalid
 reads, missing controls and stuck shutdown. Physical startup and wire
 traffic remain unverified until the updated ISO runs on the Acer.
+
+### Build 60: BCM57785 B0 resource watermarks and buffer/FTQ readiness
+
+Physical Build 59: BCMNET, BUFFER MANAGER AND FTQ, register 0x4434
+(expected 5, observed zero), BME off. TG3 v6.12 tg3_reset_hw and
+OpenBSD/FreeBSD bge_blockinit all program these legacy resource
+watermarks (0x4434=5 and 0x4438=10), but do not require their echo.
+They do not establish that the registers are unimplemented on B0;
+the actual zero is a non-mirroring readback, not proof of absence.
+Both drivers skip legacy explicit pool base/size setup on this family
+and poll buffer-manager enable. BGE also polls FTQ reset completion.
+
+Keep the reference writes, accepting only the requested values or
+zero at these two non-address registers on exact ASIC 0x57785100.
+A0 still requires exact readback. MBUF watermarks 0x4410/14/18 remain
+strict, as do DMA addresses, RCBs, queue disable, ownership and endian
+checks. Poll buffer-manager enable and documented controls, reject
+buffer-manager error/low-resource status before DMA, poll FTQ_RESET
+until zero, and recheck readiness just before BME. Bound polling to
+200 attempts of 100 us nominal (the physical PIT rounds up delays).
+Preserve the first failure phase and value through rollback.
+
+Downstream audit against TG3/BGE: standard RCB geometry stays at the
+BGE 512 entries/1518-byte frame setting; unused TX and return RCBs
+and mailboxes remain disabled; standard/jumbo low-water threshold
+settings, B0 pad-ring and RDMA FIFO workarounds, 32-byte host status,
+MAC-before-DMA order, WDMA/RDMA controls, attention status and final
+MAC TX/RX activation remain guarded. Program exact disabled jumbo
+flags and exact 32-byte coalescing configuration instead of carrying
+stale flags forward. Retain settling delays for early engine enables.
+Live guard now also checks buffer manager, FTQ, status format and
+documented DMA modes, with the actual register/value on refusal.
+No additional DMA destinations, new offloads or firmware ownership
+relaxations. Existing BGE attribution retained; reference register
+facts used for the original code.
+
+Regression: exact 0x4434=0 B0 fixture; companion 0x4438 zero/echo;
+A0 refusal; nonzero mismatch and unreadable values; delayed/stuck
+manager or FTQ, manager error/control mismatch and loss before BME;
+stale jumbo/coalescing flags. Existing reset, descriptor bounds,
+ownership, rollback and packet model tests retained. Physical
+initialization and wire traffic still require the Acer test.
