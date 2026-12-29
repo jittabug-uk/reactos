@@ -165,7 +165,7 @@ with (out/"qemu.log").open("wb") as qlog:
                     # Explicit probe must refuse rather than touch another NIC.
                     start=len(content())
                     send_command(io,"bcminfo")
-                    wait_markers(q,["NINJA> bcminfo","BCMINFO REFUSED: NO SAFE BCM57785 MMIO MAPPING","NINJA> "],10,start)
+                    wait_markers(q,["bcminfo\nBCMINFO REFUSED: NO SAFE BCM57785 MMIO MAPPING\nNINJA> "],10,start)
                     send_command(io,"mem")
                     wait_markers(q,["NINJA> mem\nFREE MAPPED 4K PAGES: ","FREE MAPPED RAM MiB: "],10)
                     send_command(io,"ticks")
