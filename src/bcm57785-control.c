@@ -249,15 +249,17 @@ int bcm_own_check(const struct bcm_own_sample *s,int isolated,
  * validates DMA/management conditions before attempting the selector.
  * A failed transaction still attempts to restore the zero selector. */
 int bcm_sram_config_read(struct bcm_control *c,unsigned reg,uint32_t *v){
-    uint32_t initial,observed;
+    uint32_t initial,observed,data;
     if(!c||!v||c->fault||!c->read||!c->write||
        (reg!=0xb54u&&reg!=0xb58u)||
        !c->read(c->ctx,0x7c,&initial)||initial!=0)return 0;
     int ok=c->write(c->ctx,0x7c,reg)&&
            c->read(c->ctx,0x7c,&observed)&&observed==reg&&
-           c->read(c->ctx,0x84,v)&&*v!=UINT32_MAX;
+           c->read(c->ctx,0x84,&data)&&data!=UINT32_MAX&&
+           c->read(c->ctx,0x7c,&observed)&&observed==reg;
     int restored=c->write(c->ctx,0x7c,0)&&
                  c->read(c->ctx,0x7c,&observed)&&observed==0;
     if(!ok||!restored){c->fault=1;return 0;}
-    return 1;
+    *v=data;return 1;
 }
+

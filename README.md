@@ -946,3 +946,30 @@ References:
 * https://github.com/torvalds/linux/blob/v6.12/drivers/net/ethernet/broadcom/tg3.c
 * https://github.com/openbsd/src/blob/master/sys/dev/pci/if_bgereg.h
 * https://github.com/openbsd/src/blob/master/sys/dev/pci/if_bge.c
+
+
+### Acer Aspire 5750 build 50 SRAM checkpoint
+
+BCMLINK reached the bootcode SRAM signature check and refused: SRAM
+0x00000b54 returned 0xf002ff04, identical to the observed PCI state
+register. That is not the required 0x4b657654 signature. This suggests
+an incorrect MMIO path; it does not establish that PCI configuration
+access will succeed on physical hardware.
+
+Linux TG3 v6.12 tg3_read_mem() supports both config-space and MMIO
+memory-window transports; OpenBSD bge_readmem_ind() uses PCI config
+selector 0x7c and data 0x84 with a zero selector on exit. On validated
+BCM57785 B0 the link-only path now uses the config-space transport
+first, retaining A0 direct reads when valid. No SRAM data register,
+APE register, or unrelated PCI register is written. Selector selection,
+readback, data read, post-read selector check and restoration must
+succeed; changes or inaccessible words quarantine the transaction.
+The exact signature and firmware configuration, MAC/DMA, PCIe,
+memory-arbiter and ownership checks are still mandatory.
+
+The regression fixture models the reported alias value, a separate
+working PCI config transport, a still-invalid signature, selector
+drift, and active management/DMA. The modeled success is not a
+physical measurement. Upstream references remain TG3 v6.12 tg3.c/h
+and OpenBSD if_bge.c/if_bgereg.h linked above; no upstream code copied.
+Only BCMLINK is required for the next physical checkpoint.

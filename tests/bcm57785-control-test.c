@@ -57,13 +57,15 @@ static void setup(struct fixture *f){
     f->phy[0]=0x1000;f->phy[1]=0x012c;f->phy[4]=0x01e1;f->phy[5]=0x41e1;
     f->phy[9]=0x300;f->phy[10]=0xc00;
 }
-struct window_fixture {uint32_t selected;unsigned writes;int fail_data,fail_restore;};
+struct window_fixture {uint32_t selected;unsigned writes;int fail_data,fail_restore,alias_data,selector_drift;};
 static int window_read(void *arg,unsigned reg,uint32_t *value){
     struct window_fixture *f=arg;
     if(reg==0x7c){*value=f->selected;return 1;}
     assert(reg==0x84);
     if(f->fail_data)return 0;
-    *value=f->selected==0xb54?0x4b657654u:0x10u;return 1;
+    *value=f->alias_data?0xf002ff04u:(f->selected==0xb54?0x4b657654u:0x10u);
+    if(f->selector_drift)f->selected=0;
+    return 1;
 }
 static int window_write(void *arg,unsigned reg,uint32_t value){
     struct window_fixture *f=arg;
@@ -110,6 +112,41 @@ static void ownership_build49_tests(void){
     assert(!bcm_own_check(&s,0,0,&d)&&d.reason==BCM_OWN_WINDOW);
     s.pci_window=0;s.rx=2;
     assert(!bcm_own_check(&s,1,1,&d)&&d.reason==BCM_OWN_RX);
+}
+/* Build 50 reports the exact PCI-state value for the bootcode signature.
+ * The fixture models the broken MMIO alias and the separate PCI config
+ * path; only a real signature and management-free config authorize PHY. */
+static void ownership_build50_tests(void){
+    struct window_fixture mmio={.alias_data=1},pci={0};
+    struct bcm_control old={&mmio,window_read,window_write,0,0};
+    struct bcm_control corrected={&pci,window_read,window_write,0,0};
+    struct bcm_own_sample sample={.state=0xf002ff04u,.asic=0x57785100u};
+    struct bcm_own_detail d;
+    assert(bcm_sram_config_read(&old,0xb54,&sample.signature));
+    assert(sample.signature==0xf002ff04u&&mmio.selected==0&&mmio.writes==2);
+    assert(!bcm_own_check(&sample,0,1,&d)&&d.reason==BCM_OWN_SRAM&&
+           d.reg==0xb54&&d.value==0xf002ff04u);
+    assert(bcm_sram_config_read(&corrected,0xb54,&sample.signature));
+    assert(bcm_sram_config_read(&corrected,0xb58,&sample.config));
+    assert(sample.signature==0x4b657654u&&sample.config==0x10u&&
+           pci.selected==0&&pci.writes==4);
+    assert(bcm_own_check(&sample,0,1,&d));
+    sample.config=0x200000u;
+    assert(!bcm_own_check(&sample,0,1,&d)&&d.reason==BCM_OWN_CONFIG);
+    sample.config=0x10u;sample.write_dma=2;
+    assert(!bcm_own_check(&sample,0,1,&d)&&d.reason==BCM_OWN_WRITE_DMA);
+    /* A bad PCI data word is not rescued by treating the alias as valid. */
+    pci.alias_data=1;
+    assert(bcm_sram_config_read(&corrected,0xb54,&sample.signature));
+    assert(sample.signature==0xf002ff04u);
+    assert(!bcm_own_check(&sample,0,1,&d)&&d.reason==BCM_OWN_WRITE_DMA);
+    sample.write_dma=0;
+    assert(!bcm_own_check(&sample,0,1,&d)&&d.reason==BCM_OWN_SRAM);
+    pci.alias_data=0;pci.selector_drift=1;uint32_t word=0x12345678u;
+    assert(!bcm_sram_config_read(&corrected,0xb54,&word)&&corrected.fault&&
+           pci.selected==0&&word==0x12345678u);
+    unsigned writes=pci.writes;
+    assert(!bcm_sram_config_read(&corrected,0xb58,&word)&&pci.writes==writes);
 }
 static void ownership_tests(void){
     struct bcm_own_sample s={.signature=0x4b657654u,.config=0x10};
@@ -158,6 +195,7 @@ static void ownership_tests(void){
 int main(void){
     ownership_tests();
     ownership_build49_tests();
+    ownership_build50_tests();
     struct fixture f;setup(&f);struct bcm_control c=make_control(&f);
     uint16_t n=0;assert(bcm_phy_read(&c,2,&n)&&n==0x362&&f.mode==0xc0010&&f.transactions==1);
     assert(bcm_phy_write(&c,4,0x101)&&f.phy[4]==0x101&&f.mode==0xc0010);
@@ -233,3 +271,4 @@ int main(void){
     puts("BCM57785 CONTROL: MDIO, link resolution, timeout quarantine, passive BAR, MAC, ownership and SRAM-window checks passed");
     return 0;
 }
+

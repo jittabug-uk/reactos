@@ -448,7 +448,7 @@ struct bcm_link_context {
     uint16_t cmd;
     uint64_t start;
     int failed,firmware_verified,indirect,*attempted;
-    uint32_t signature,configuration;
+    uint32_t signature,configuration,window_target;
     struct bcm_own_detail detail;
 };
 static uint32_t bcm_mmio(struct bcm_link_context *c,unsigned off){
@@ -493,47 +493,85 @@ static int bcm_check_sample(struct bcm_link_context *c,struct bcm_own_sample *s,
     }
     return 1;
 }
-/* The indirect memory window is host-side only. No write to SRAM itself
- * is possible, and the selector is returned to zero by the helper.
- * No access until the exact platform and idle host DMA are verified. */
+/* Read-only indirect SRAM via PCI configuration space, as in BGE and
+ * TG3's config-space transport. Only the host selector is writable.
+ * The MMIO aliases are NOT used for the transaction: build 50 read
+ * back the PCI-state value instead of bootcode SRAM on BCM57785 B0. */
 static int bcm_window_safe(struct bcm_link_context *c){
     if(!bcm_link_platform(c))return 0;
     struct bcm_own_sample s=bcm_sample(c);
-    if((s.pci_window!=0&&s.pci_window!=0xb54&&s.pci_window!=0xb58)||
-       (s.mmio_window!=0&&s.mmio_window!=0xb54&&s.mmio_window!=0xb58))
+    if(s.pci_window!=0&&s.pci_window!=0xb54&&s.pci_window!=0xb58)
+        return bcm_reject(c,BCM_OWN_WINDOW,0x7c,s.pci_window);
+    if(s.mmio_window!=0&&s.mmio_window!=0xb54&&s.mmio_window!=0xb58)
         return bcm_reject(c,BCM_OWN_WINDOW,0x7c,s.mmio_window);
     s.pci_window=s.mmio_window=0;
     return bcm_check_sample(c,&s,0,0);
 }
+static uint64_t bcm_cfg_irq_save(void){
+    uint64_t flags;
+    __asm__ volatile("pushfq; popq %0; cli":"=r"(flags)::"memory");
+    return flags;
+}
+static void bcm_cfg_irq_restore(uint64_t flags){
+    __asm__ volatile("pushq %0; popfq"::"r"(flags):"memory","cc");
+}
 static int bcm_window_read(void *arg,unsigned reg,uint32_t *value){
     struct bcm_link_context *c=arg;
     if(!value||(reg!=0x7c&&reg!=0x84)||!bcm_window_safe(c))return 0;
-    *value=bcm_mmio(c,reg);return 1;
+    const struct pci_device *d=c->d;
+    uint64_t flags=bcm_cfg_irq_save();
+    int ok=reg==0x7c||(c->window_target&&
+        config(d->bus,d->slot,d->function,0x7c)==c->window_target);
+    if(ok)*value=config(d->bus,d->slot,d->function,(uint8_t)reg);
+    bcm_cfg_irq_restore(flags);
+    return ok;
 }
 static int bcm_window_write(void *arg,unsigned reg,uint32_t value){
     struct bcm_link_context *c=arg;
     if(reg!=0x7c||(value!=0&&value!=0xb54&&value!=0xb58)||
        !bcm_window_safe(c))return 0;
-    *c->attempted=1;
-    *(volatile uint32_t *)(c->mmio+reg)=value;
-    __asm__ volatile("":::"memory");
-    return bcm_mmio(c,reg)==value;
+    uint64_t flags=bcm_cfg_irq_save();
+    uint32_t old=inl(0xcf8);
+    select_config(c->d,0x7c);
+    uint32_t before=inl(0xcfc);
+    /* A new selection always starts from zero. Restoration never
+     * overwrites an unknown selector or any PCI register other than 7c. */
+    int allowed=value?(before==0&&!c->window_target):
+        (before==0||(c->window_target&&before==c->window_target));
+    int ok=0;
+    if(allowed){
+        *c->attempted=1;
+        if(value)c->window_target=value;
+        outl(0xcfc,value);
+        ok=inl(0xcfc)==value;
+        if(ok&&!value)c->window_target=0;
+    }
+    outl(0xcf8,old);
+    bcm_cfg_irq_restore(flags);
+    return ok;
 }
 static int bcm_link_firmware(struct bcm_link_context *c){
+    c->firmware_verified=0;
+    c->indirect=0;
     if(!bcm_link_platform(c))return 0;
     struct bcm_own_sample s=bcm_sample(c);
     if(!bcm_check_sample(c,&s,0,0))return 0;
-    s.signature=bcm_mmio(c,0x8b54);s.config=bcm_mmio(c,0x8b58);
-    if(s.signature!=0x4b657654u||s.config==UINT32_MAX){
-        /* The documented host SRAM access requires an enabled memory
-         * arbiter. Never change an unowned arbiter or guess a signature. */
+    /* On this exact B0 device prefer the config-space path from the
+     * outset. Preserve A0's direct read when it is demonstrably valid. */
+    if(c->chip!=0x57785100u){
+        s.signature=bcm_mmio(c,0x8b54);s.config=bcm_mmio(c,0x8b58);
+    }
+    if(c->chip==0x57785100u||s.signature!=0x4b657654u||s.config==UINT32_MAX){
         uint32_t arb=bcm_mmio(c,0x4000);
         if(arb==UINT32_MAX||(arb&3u)!=2u)
             return bcm_reject(c,BCM_OWN_ARBITER,0x4000,arb);
         struct bcm_control win={c,bcm_window_read,bcm_window_write,0,0};
-        if(!bcm_sram_config_read(&win,0xb54,&s.signature)||
-           !bcm_sram_config_read(&win,0xb58,&s.config))
-            return bcm_reject(c,BCM_OWN_WINDOW,0x7c,bcm_mmio(c,0x7c));
+        if(!bcm_sram_config_read(&win,0xb54,&s.signature))
+            return c->detail.reason?0:bcm_reject(c,BCM_OWN_WINDOW,0x7c,config(c->d->bus,c->d->slot,c->d->function,0x7c));
+        if(s.signature!=0x4b657654u)
+            return bcm_reject(c,BCM_OWN_SRAM,0xb54,s.signature);
+        if(!bcm_sram_config_read(&win,0xb58,&s.config))
+            return c->detail.reason?0:bcm_reject(c,BCM_OWN_WINDOW,0x7c,config(c->d->bus,c->d->slot,c->d->function,0x7c));
         c->indirect=1;
     }
     if(!bcm_check_sample(c,&s,0,1)||!bcm_link_platform(c))return 0;
@@ -680,3 +718,4 @@ int bcm_pci_link_start(struct bcm_link_result *r){
     }
     return 0;
 }
+
