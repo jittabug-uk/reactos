@@ -1175,6 +1175,9 @@ static int bcm_net_ready(void *arg){
        bcm_net_live_reg(n,0x245c,UINT32_MAX,0x6000)&&
        bcm_net_live_reg(n,0x3c00,0x183u,0x102u)&&
        bcm_net_live_reg(n,0x3c04,4u,0)&&
+       bcm_net_live_reg(n,0x2c04,4u,0)&&
+       bcm_net_live_reg(n,0x2404,0x10u,0)&&
+       bcm_net_live_reg(n,0x3004,4u,0)&&
        bcm_net_live_reg(n,0x3c38,UINT32_MAX,0)&&
        bcm_net_live_reg(n,0x3c3c,UINT32_MAX,(uint32_t)n->arena+offsetof(struct bcm_dma,status))&&
        bcm_net_live_reg(n,0x4c00,0xe00007ffu,0x200003feu)&&

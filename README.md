@@ -1321,3 +1321,50 @@ reset/firmware ownership and descriptor fault tests retained.
 See Build 58 reference links (TG3/BGE); existing BGE license
 attribution retained. Actual hardware and packet flow still
 require testing on the Acer.
+
+### Build 62: BCM57785 B0 receive replenish watermark and host coalescer
+
+Physical Build 61 reached HOST STATUS AND MAILBOXES, register
+0x2d00 observed zero after a write of 4, with PCI bus mastering off.
+This is STD_REPLENISH_LWM (RX BD cache replenish low watermark),
+not HOSTCC_MODE (0x3c00). TG3 v6.12 tg3_setup_rxbd_thresholds
+programs standard/jumbo low watermarks for its 57765_PLUS class
+(using its cache sizes 128/64); OpenBSD BGE bge_blockinit programs
+4/4 for BGE_IS_5717_PLUS, including its BCM57765/57785 ASIC family.
+Neither reference demands an echo from these watermark writes.
+Retain the existing BGE conservative threshold 8 and requested
+low watermarks 4/4. Accept only exact 4 or zero for these two
+non-address registers on the observed 57785100 B0 revision;
+A0 remains strict. The companion jumbo LWM is a scoped analogous
+compatibility case, not a separate physical observation. Jumbo is
+disabled, and any other value, unreadable register or lost guard
+still fails. This does not assert that the register is absent.
+The active standard replenish threshold remains exact, and all
+three fields are checked again before PCI bus mastering.
+
+TG3 tg3_reset_hw and BGE bge_blockinit explicitly disable the
+host coalescer before configuring it. After the existing idle
+gate, write and verify disabled mode, configure documented
+5705+ coalescing tick/frame settings, set the exact host status
+DMA address, then stage the 32-byte legacy format while disabled.
+Keep legacy statistics DMA and obsolete interrupt-tick fields
+unconfigured. Reverify all coalescing values, status address
+and format, ring addresses and mailbox state before enabling BME.
+Retain the BGE normal-MTU, non-offload MAC/WDMA/RDMA/queue order;
+TG3 uses extra optional attention/offload controls not required
+by BGE's basic configuration. Add documented RX BD initiator
+RCB attention (0x2c04 bit 2), RX data/BD initiator invalid-ring
+size (0x2404 bit 4), and RX BD completion error (0x3004 bit 2)
+checks after engine start before MAC TX/RX/attach and during live
+MMIO checks. No new DMA addresses or relaxed engine enable,
+ownership, firmware, allocation, bus mastering or status gates.
+Preserve primary failure register/value before rollback.
+
+Regression: B0 standard 0x2d00 zero fixture, companion zero/echo
+combinations, A0 zero refusal, nonmatching and unreadable values;
+revalidate active threshold, both scoped LWMs and all six HC
+parameters against drift; require HC disabled before status
+address installation; inject each new queue attention before
+producer publication. Original build 55 through 61 physical
+fixtures and guard tests retained. Controller startup and real
+wire traffic remain to be validated on the physical Acer.

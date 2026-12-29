@@ -29,6 +29,10 @@ struct model {
     unsigned drift_reg;
     enum bcm_space drift_space;
     uint32_t drift_value,hc_pre_status,hc_live_status;
+    unsigned replenish_zero,replenish_invalid,replenish_unreadable,replenish_writes;
+    unsigned hc_idle_writes,hc_status_address_writes;
+    unsigned rx_fault_reg;
+    uint32_t rx_fault_value;
 };
 static struct model m;
 static uint32_t *reg(struct model *p,enum bcm_space s,unsigned r){
@@ -42,6 +46,13 @@ static int rd(void *ctx,enum bcm_space s,unsigned r,uint32_t *v){
         if(p->jumbo_bit0_clear)*v&=~1u;
         if(p->jumbo_fault&&p->jumbo_writes)*v=p->jumbo_value;
     }
+    if(s==BCM_MMIO&&(r==0x2d00||r==0x2d04)){
+        unsigned bit=r==0x2d00?1u:2u;
+        if(p->replenish_zero&bit)*v=0;
+        if(p->replenish_invalid&bit)*v=3;
+        if(p->replenish_unreadable&bit)*v=UINT32_MAX;
+    }
+    if(s==BCM_MMIO&&p->live&&p->rx_fault_reg==r)*v=p->rx_fault_value;
     if(s==BCM_MMIO&&r==0x3c04)*v=p->live?p->hc_live_status:p->hc_pre_status;
     if(s==BCM_MMIO&&r==0x4c00){
         if(p->wdma_unreadable&&p->live)*v=UINT32_MAX;
@@ -92,6 +103,17 @@ static int wr(void *ctx,enum bcm_space s,unsigned r,uint32_t v){
     if(s==BCM_MMIO&&(r==0x4434||r==0x4438)){
         assert(!p->live&&v==(r==0x4434?5u:10u));p->watermark_writes++;
     }
+    if(s==BCM_MMIO&&(r==0x2d00||r==0x2d04)){
+        assert(!p->live&&v==4u&&p->mmio[0x2c18/4]==8u);
+        p->replenish_writes++;
+    }
+    if(s==BCM_MMIO&&r==0x3c00&&!p->live&&v==0)p->hc_idle_writes++;
+    if(s==BCM_MMIO&&(r==0x3c38||r==0x3c3c)){
+        assert(!p->live&&p->hc_idle_writes&&p->mmio[0x3c00/4]==0);
+        p->hc_status_address_writes++;
+    }
+    if(s==BCM_MMIO&&r==0x3c00&&!p->live&&v==0x100)
+        assert(p->hc_status_address_writes==2);
     if(s==BCM_MMIO&&r==0x2448){
         assert(!p->live);p->jumbo_writes++;p->jumbo_last_write=v;
         assert(v==2u);
@@ -128,6 +150,8 @@ static int master(void *ctx,int on){
         assert(!p->live&&p->mmio[0x4400/4]==0x12&&p->mmio[0x5c00/4]==0);
         assert(p->watermark_writes==2&&p->ftq_asserted&&p->ftq_deasserted&&p->ftq_reads>p->ftq_delay);
         assert(p->mmio[0x3c3c/4]==base+offsetof(struct bcm_dma,status));
+        assert(p->hc_idle_writes==1&&p->hc_status_address_writes==2&&p->replenish_writes==2);
+        assert(p->mmio[0x2c18/4]==8&&p->mmio[0x3c00/4]==0x100);
         assert(p->sram[0x104/4]==base+offsetof(struct bcm_dma,tx));
         assert(p->mmio[0x2448/4]==2&&p->jumbo_writes==1&&!p->jumbo_nic_writes);
         assert(!p->mmio[0x2440/4]&&!p->mmio[0x2444/4]&&!p->mmio[0x274/4]);
@@ -327,6 +351,32 @@ int main(void){
         assert(!m.enabled&&m.failed_reg==0x2448&&m.failed_value==invalid_jumbo[i]);
         assert(!strcmp(h.phase,"JUMBO RING DISABLE"));
     }
+    /* Build 61 physical B0: standard replenishment low-watermark
+     * 0x2d00 returned zero after write 4. Do not skip the write or
+     * confuse it with HC_MODE. Both 0/4 are allowed only on these
+     * two non-address B0 fields; all active controls remain exact. */
+    for(unsigned zero=1;zero<=3;zero++){
+        reset();m.managed=1;m.replenish_zero=zero;
+        assert(bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+        assert(m.replenish_writes==2&&m.enabled==1&&m.live);
+        uint32_t actual;
+        assert(rd(&m,BCM_MMIO,0x2d00,&actual)&&actual==((zero&1)?0u:4u));
+        assert(rd(&m,BCM_MMIO,0x2d04,&actual)&&actual==((zero&2)?0u:4u));
+        assert(bcm_hw_stop(&h,&run)&&!m.live);
+    }
+    for(unsigned bit=1;bit<=2;bit++){
+        unsigned target=bit==1?0x2d00u:0x2d04u;
+        reset();m.managed=1;m.replenish_zero=bit;
+        assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785000,mac,1000,1,&link));
+        assert(!m.enabled&&!m.live&&m.failed_reg==target&&m.failed_value==0);
+        assert(!strcmp(h.phase,"RX REPLENISH THRESHOLDS"));
+        reset();m.managed=1;m.replenish_invalid=bit;
+        assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+        assert(!m.enabled&&!m.live&&m.failed_reg==target&&m.failed_value==3);
+        reset();m.managed=1;m.replenish_unreadable=bit;
+        assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+        assert(!m.enabled&&!m.live&&m.failed_reg==target&&m.failed_value==UINT32_MAX);
+    }
     /* A stale address or flags after a successful stage must still
      * prevent mastering, not merely rely on earlier immediate checks. */
     static const struct {enum bcm_space s;unsigned r;uint32_t v;} drift[]={
@@ -336,7 +386,10 @@ int main(void){
         {BCM_SRAM,0x204,0x3000},{BCM_SRAM,0x218,0},
         {BCM_MMIO,0x30c,1},{BCM_MMIO,0x294,1},
         {BCM_MMIO,0x3c00,0x80},{BCM_MMIO,0x3c38,1},{BCM_MMIO,0x3c3c,0},
-        {BCM_MMIO,0x26c,1}
+        {BCM_MMIO,0x26c,1},{BCM_MMIO,0x2c18,0},{BCM_MMIO,0x2d00,3},
+        {BCM_MMIO,0x2d04,3},{BCM_MMIO,0x3c08,0},{BCM_MMIO,0x3c0c,0},
+        {BCM_MMIO,0x3c10,0},{BCM_MMIO,0x3c14,0},{BCM_MMIO,0x3c20,1},
+        {BCM_MMIO,0x3c24,1}
     };
     for(unsigned i=0;i<sizeof(drift)/sizeof(drift[0]);i++){
         reset();m.managed=1;m.drift_space=drift[i].s;m.drift_reg=drift[i].r;m.drift_value=drift[i].v;
@@ -350,6 +403,14 @@ int main(void){
     reset();m.managed=1;m.hc_live_status=4;
     assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
     assert(m.enabled==1&&!m.live&&m.failed_reg==0x3c04&&m.failed_value==4);
+    const unsigned queue_faults[]={0x2c04,0x2404,0x3004};
+    for(unsigned i=0;i<sizeof(queue_faults)/sizeof(queue_faults[0]);i++){
+        reset();m.managed=1;m.rx_fault_reg=queue_faults[i];
+        m.rx_fault_value=i==1?0x10u:4u;
+        assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+        assert(m.enabled==1&&!m.live&&m.failed_reg==m.rx_fault_reg&&m.failed_value==m.rx_fault_value);
+        assert(!strcmp(h.phase,"RX QUEUE STATUS")&&!m.rx_writes);
+    }
     puts("PASS: BCM57785 RCB programming, status base, quiescence gates, mailbox strides/wrap, readback and DMA status fault quarantine (register model)");
 }
 

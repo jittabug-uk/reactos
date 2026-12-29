@@ -50,6 +50,11 @@
 #define HC_ERROR 4u
 #define HC_RESET_ENABLE 3u
 #define HC_STATUS_32 0x100u
+#define RX_STD_THRESH 0x2c18u
+#define RX_STD_LWM 0x2d00u
+#define RX_JUMBO_LWM 0x2d04u
+#define RX_REPL_THRESH 8u
+#define RX_REPL_LWM 4u
 #define RX_JUMBO_FLAGS 0x2448u
 #define RX_JUMBO_MB 0x274u
 #define RX_STD_RCB 0x2450u
@@ -97,6 +102,25 @@ static int checked(struct bcm_hw *h,enum bcm_space s,unsigned reg,uint32_t value
 static int stage_write(struct bcm_hw *h,enum bcm_space s,unsigned reg,uint32_t value){
     return h->io.quiescent(h->io.ctx)&&checked(h,s,reg,value);
 }
+/* TG3 tg3_setup_rxbd_thresholds and BGE bge_blockinit program the
+ * separate replenishment low-watermarks on 57765-class silicon, but
+ * do not require those writes to echo. Physical build 61 B0 reads 0
+ * from STD_REPLENISH_LWM after writing 4. Retain BGE's requested 4
+ * and exact standard replenish threshold 8. Only these two distinct
+ * non-address fields may return zero on B0; jumbo is disabled.
+ * No zero exception for A0, unreadable registers, or active controls. */
+static int replenish_lwm(struct bcm_hw *h,uint32_t chip,unsigned reg,int write){
+    uint32_t v;
+    if(reg!=RX_STD_LWM&&reg!=RX_JUMBO_LWM)return 0;
+    if(!h->io.quiescent(h->io.ctx)||
+       (write&&!h->io.write(h->io.ctx,BCM_MMIO,reg,RX_REPL_LWM))||
+       !h->io.quiescent(h->io.ctx)||!read_reg(h,BCM_MMIO,reg,&v))return 0;
+    return v==RX_REPL_LWM||(chip==0x57785100u&&v==0);
+}
+static const struct {unsigned reg;uint32_t value;} hc_params[]={
+    {0x3c08,150},{0x3c0c,300},{0x3c10,64},{0x3c14,8},
+    {0x3c20,0},{0x3c24,0}
+};
 static int rcb(struct bcm_hw *h,enum bcm_space s,unsigned reg,uint32_t base,uint32_t flags,uint32_t nic){
     return stage_write(h,s,reg+8,DISABLED)&&stage_write(h,s,reg,0)&&
            stage_write(h,s,reg+4,base)&&stage_write(h,s,reg+12,nic)&&
@@ -174,19 +198,22 @@ int bcm_hw_stage(struct bcm_hw *h,const struct bcm_hw_io *io,
     h->phase="SEND AND RETURN RCB";
     if(!rcb(h,BCM_SRAM,TX_RCB,base+offsetof(struct bcm_dma,tx),BCM_TX_COUNT<<16,0x4000)||
        !rcb(h,BCM_SRAM,RETURN_RCB,base+offsetof(struct bcm_dma,ret),BCM_RX_COUNT<<16,0))return fail(h);
+    h->phase="RX REPLENISH THRESHOLDS";
+    if(!stage_write(h,BCM_MMIO,RX_STD_THRESH,RX_REPL_THRESH)||
+       !replenish_lwm(h,chip_id,RX_STD_LWM,1)||
+       !replenish_lwm(h,chip_id,RX_JUMBO_LWM,1))return fail(h);
+    /* Both reference drivers configure HC while disabled, then enable
+     * only after the host address and status format are set. The initial
+     * idle gate above already refuses a running/reset coalescer. */
+    h->phase="HOST COALESCING CONFIGURATION";
+    if(!stage_write(h,BCM_MMIO,HC_MODE,0))return fail(h);
+    for(unsigned i=0;i<sizeof(hc_params)/sizeof(hc_params[0]);i++)
+        if(!stage_write(h,BCM_MMIO,hc_params[i].reg,hc_params[i].value))return fail(h);
+    /* 5705+ has no legacy stats DMA block or interrupt-tick fields. */
     h->phase="HOST STATUS AND MAILBOXES";
-    if(!stage_write(h,BCM_MMIO,0x2c18,8)||
-       !stage_write(h,BCM_MMIO,0x2d00,4)||
-       !stage_write(h,BCM_MMIO,0x2d04,4)||
-       !stage_write(h,BCM_MMIO,0x3c08,150)||
-       !stage_write(h,BCM_MMIO,0x3c0c,300)||
-       !stage_write(h,BCM_MMIO,0x3c10,64)||
-       !stage_write(h,BCM_MMIO,0x3c14,8)||
-       !stage_write(h,BCM_MMIO,0x3c20,0)||
-       !stage_write(h,BCM_MMIO,0x3c24,0)||
-       !stage_write(h,BCM_MMIO,HC_MODE,HC_STATUS_32)||
-       !stage_write(h,BCM_MMIO,0x3c38,0)||
+    if(!stage_write(h,BCM_MMIO,0x3c38,0)||
        !stage_write(h,BCM_MMIO,0x3c3c,base+offsetof(struct bcm_dma,status))||
+       !stage_write(h,BCM_MMIO,HC_MODE,HC_STATUS_32)||
        !stage_write(h,BCM_MMIO,RX_MB,0)||
        !stage_write(h,BCM_MMIO,TX_MB,0)||
        !stage_write(h,BCM_MMIO,RETURN_MB,0))return fail(h);
@@ -205,7 +232,7 @@ static int stage_rcb_expect(struct bcm_hw *h,enum bcm_space s,unsigned reg,
  * jumbo ring's NIC-local address is not a host DMA pointer and is not
  * used with its disable bit set, zero host addresses and zero producer.
  * No writes and no relaxation of active-ring or DMA address validation. */
-static int verify_staged(struct bcm_hw *h){
+static int verify_staged(struct bcm_hw *h,uint32_t chip){
     uint32_t base=h->rings.phys, status;
     if(h->state!=BCM_HW_STAGED||!h->rings.prepared||!h->io.quiescent(h->io.ctx))return 0;
     if(!stage_expect(h,BCM_MMIO,RX_JUMBO_FLAGS,DISABLED)||
@@ -221,6 +248,11 @@ static int verify_staged(struct bcm_hw *h){
         if(!stage_rcb_expect(h,BCM_SRAM,RETURN_RCB+16*i,
              i?0:base+offsetof(struct bcm_dma,ret),(BCM_RX_COUNT<<16)|(i?DISABLED:0),0)||
            !stage_expect(h,BCM_MMIO,RETURN_MB+8*i,0))return 0;
+    if(!stage_expect(h,BCM_MMIO,RX_STD_THRESH,RX_REPL_THRESH)||
+       !replenish_lwm(h,chip,RX_STD_LWM,0)||
+       !replenish_lwm(h,chip,RX_JUMBO_LWM,0))return 0;
+    for(unsigned i=0;i<sizeof(hc_params)/sizeof(hc_params[0]);i++)
+        if(!stage_expect(h,BCM_MMIO,hc_params[i].reg,hc_params[i].value))return 0;
     return stage_expect(h,BCM_MMIO,HC_MODE,HC_STATUS_32)&&
            stage_expect(h,BCM_MMIO,0x3c38,0)&&
            stage_expect(h,BCM_MMIO,0x3c3c,base+offsetof(struct bcm_dma,status))&&
@@ -418,7 +450,7 @@ int bcm_hw_start(struct bcm_hw *h,const struct bcm_hw_io *io,const struct bcm_ru
      * disabled unused queues, mode and PCI configuration. Master enable
      * is deliberately after the complete staging and config readbacks. */
     h->phase="RCB AND STATUS FINAL VERIFICATION";
-    if(!verify_staged(h))goto bad;
+    if(!verify_staged(h,chip))goto bad;
     h->phase="PCI BUS MASTER ENABLE";
     uint32_t ftq;
     if(!buffer_manager_ready(h,r)||
@@ -449,6 +481,16 @@ int bcm_hw_start(struct bcm_hw *h,const struct bcm_hw_io *io,const struct bcm_ru
         if(!run_write(h,r,start_modes[i].reg,start_modes[i].mode))goto bad;
         r->delay_us(r->ctx,100);
     }
+    /* Documented RCB/invalid-size and receive completion attentions
+     * must remain clear before the first producer publication. Do not
+     * treat ordinary jumbo-needed/frame-too-big indications as RCB faults. */
+    h->phase="RX QUEUE STATUS";
+    static const struct {unsigned reg;uint32_t fault;} rx_faults[]={
+        {0x2c04,4u},{0x2404,0x10u},{0x3004,4u}
+    };
+    for(unsigned i=0;i<sizeof(rx_faults)/sizeof(rx_faults[0]);i++)
+        if(!r->owned(r->ctx)||!read_reg(h,BCM_MMIO,rx_faults[i].reg,&hc_status)||
+           (hc_status&rx_faults[i].fault))goto bad;
     h->phase="MAC TX RX AND ATTACH";
     if(!run_write(h,r,0x45c,0x102)||!run_write(h,r,0x468,0x402)||
        !bcm_hw_attach(h,mac,link))goto bad;
