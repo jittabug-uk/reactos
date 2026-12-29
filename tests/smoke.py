@@ -160,7 +160,7 @@ with (out/"qemu.log").open("wb") as qlog:
                     if "QMP" not in hello:raise RuntimeError("invalid QMP greeting")
                     qmp_call(io,"qmp_capabilities")
                     send_command(io,"help")
-                    wait_markers(q,["NINJA> help","COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO BCMLINK BCMDMA WIFIINFO WIFIROM CANCEL ABOUT CLEAR HALT"],10)
+                    wait_markers(q,["NINJA> help","COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO BCMLINK BCMDMA BCMNET WIFIINFO WIFIROM CANCEL ABOUT CLEAR HALT"],10)
                     # The QEMU machine has no matching Acer Broadcom controller.
                     # Explicit probe must refuse rather than touch another NIC.
                     start=len(content())
@@ -172,6 +172,9 @@ with (out/"qemu.log").open("wb") as qlog:
                     start=len(content())
                     send_command(io,"bcmdma")
                     wait_markers(q,["bcmdma\nBCMDMA REFUSED: LINK INITIALIZATION REQUIRED OR REFUSED\nNO DMA ADDRESSES PUBLISHED; NO PACKETS SENT.\nNINJA> "],10,start)
+                    start=len(content())
+                    send_command(io,"bcmnet")
+                    wait_markers(q,["bcmnet\nBCMNET BUILD 57: GUARDED RESET AND POLLING ETHERNET\nBCMNET REFUSED: LINK INITIALIZATION REFUSED\nNO ETHERNET SESSION STARTED\nNINJA> "],10,start)
                     start=len(content())
                     send_command(io,"wifiinfo")
                     wait_markers(q,["wifiinfo\nWIFIINFO REFUSED: NO SAFE AR9287 MMIO MAPPING\nNINJA> "],10,start)

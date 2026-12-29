@@ -157,6 +157,9 @@ int bcm_hw_stage(struct bcm_hw *h,const struct bcm_hw_io *io,
         if(!rcb(h,BCM_SRAM,RETURN_RCB+16*i,0,(BCM_RX_COUNT<<16)|DISABLED,0)||
            !stage_write(h,BCM_MMIO,RETURN_MB+8*i,0))return fail(h);
     if(!stage_write(h,BCM_MMIO,RX_JUMBO_FLAGS,jumbo|DISABLED|1u)||
+       !stage_write(h,BCM_MMIO,0x2440,0)||!stage_write(h,BCM_MMIO,0x2444,0)||
+       !stage_write(h,BCM_MMIO,0x244c,0)||!stage_write(h,BCM_MMIO,0x274,0)||
+       !stage_write(h,BCM_MMIO,0x30c,0)||
        !rcb(h,BCM_MMIO,RX_STD_RCB,base+offsetof(struct bcm_dma,rx),(BCM_RX_COUNT<<16)|(1518u<<2),0x6000)||
        !rcb(h,BCM_SRAM,TX_RCB,base+offsetof(struct bcm_dma,tx),BCM_TX_COUNT<<16,0x4000)||
        !rcb(h,BCM_SRAM,RETURN_RCB,base+offsetof(struct bcm_dma,ret),BCM_RX_COUNT<<16,0)||
@@ -187,3 +190,94 @@ int bcm_hw_attach(struct bcm_hw *h,const uint8_t mac[6],struct network_link *lin
     return 1;
 }
 
+
+/* BCM57765+/57785 single-queue lifecycle. Register values cross-checked
+ * with TG3 and BGE blockinit/stop (attribution above). No interrupt-driven
+ * service, jumbo, offloads, RSS or APE. PCI and reset are platform-owned. */
+static int run_write(struct bcm_hw *h,const struct bcm_run_io *r,unsigned reg,uint32_t v){
+    return r->owned(r->ctx)&&checked(h,BCM_MMIO,reg,v);
+}
+static int run_bits(struct bcm_hw *h,const struct bcm_run_io *r,unsigned reg,uint32_t bits){
+    uint32_t v;
+    return r->owned(r->ctx)&&read_reg(h,BCM_MMIO,reg,&v)&&run_write(h,r,reg,v|bits);
+}
+static const struct {unsigned reg;uint32_t mode;} start_modes[]={
+    {0x3c00,0x102}, /* 32-byte host status */
+    {0x3000,6},{0x2000,2}, /* RX completion/list placement */
+    {0x4c00,0x200003fe},{0x4800,0x000303fe}, /* WD/RD DMA with attentions */
+    {0x2800,2},{0x2c00,2},{0x2400,2},
+    {0x1c00,2},{0x1000,2},{0x0c00,2},{0x1800,2},{0x1400,2}
+};
+/* Fail closed: detach callbacks and disable bus mastering before touching
+ * the engines. Never release the arena, including on successful stop. */
+int bcm_hw_stop(struct bcm_hw *h,const struct bcm_run_io *r){
+    if(!h||!r||!r->set_master||!r->owned||!r->delay_us)return 0;
+    bcm_hw_quarantine(h);
+    if(!r->set_master(r->ctx,0))return 0;
+    if(!h->io.read||!h->io.write||!r->owned(r->ctx))return 0;
+    static const unsigned regs[]={0x468,0x45c,0x400,0x2c00,0x2000,0x2400,
+        0x2800,0x3000,0x1400,0x1800,0x0c00,0x4800,0x1000,0x1c00,0x3c00,0x4c00};
+    for(unsigned i=0;i<sizeof(regs)/sizeof(regs[0]);i++){
+        uint32_t v,mask=regs[i]==0x400?0x00e00000u:2u;
+        if(!r->owned(r->ctx)||!read_reg(h,BCM_MMIO,regs[i],&v)||
+           !run_write(h,r,regs[i],v&~mask))return 0;
+        r->delay_us(r->ctx,100);
+        if(!read_reg(h,BCM_MMIO,regs[i],&v)||(v&mask))return 0;
+    }
+    return r->set_master(r->ctx,0);
+}
+int bcm_hw_start(struct bcm_hw *h,const struct bcm_hw_io *io,const struct bcm_run_io *r,
+    volatile struct bcm_dma *d,uint64_t phys,uint32_t chip,const uint8_t mac[6],
+    unsigned mbps,int full_duplex,struct network_link *link){
+    if(!h||h->state!=BCM_HW_NEW||!io||!io->read||!io->write||!io->quiescent||
+       !io->ready||!io->snapshot||!r||!r->owned||!r->set_master||!r->delay_us||
+       !mac||!link||!d||!phys||(phys&4095u)||((uintptr_t)d&4095u)||
+       phys>UINT64_C(0x100000000)-sizeof(*d)||(chip!=0x57785000u&&chip!=0x57785100u)||
+       (mbps!=10&&mbps!=100&&mbps!=1000)||(mbps==1000&&!full_duplex)||
+       (mac[0]&1u))return 0;
+    unsigned any=0,seed=0;for(unsigned i=0;i<6;i++){any|=mac[i];seed+=mac[i];}
+    unsigned bad_reg;uint32_t bad_value;
+    if(!any||!io->quiescent(io->ctx)||!r->owned(r->ctx)||
+       !bcm_dma_queues_idle(io->ctx,io->quiescent,io->read,&bad_reg,&bad_value))return fail(h);
+    h->io=*io;
+    /* No host DMA yet. Buffer manager and flow-through queues first. */
+    static const struct {unsigned reg;uint32_t v;} init[]={
+        {0x6800,0x04120034},{0x4410,0},{0x4414,0x2a},{0x4418,0xa0},
+        {0x4434,5},{0x4438,10},{0x4400,0x12}
+    };
+    for(unsigned i=0;i<sizeof(init)/sizeof(init[0]);i++)
+        if(!run_write(h,r,init[i].reg,init[i].v))goto bad;
+    /* FTQ reset command is write-only for the assert; wait for deassert. */
+    if(!r->owned(r->ctx)||!io->write(io->ctx,BCM_MMIO,0x5c00,UINT32_MAX)||
+       !run_write(h,r,0x5c00,0))goto bad;
+    if(chip==0x57785100u&&!run_bits(h,r,0x3668,0x00040000u))goto bad;
+    if(!run_bits(h,r,0x4900,4))goto bad; /* RDMA FIFO overrun workaround */
+    if(!bcm_hw_stage(h,io,d,phys,chip))goto bad;
+    /* MAC address, standard MTU, default receive classifier. */
+    if(!run_write(h,r,0x410,((uint32_t)mac[0]<<8)|mac[1])||
+       !run_write(h,r,0x414,((uint32_t)mac[2]<<24)|((uint32_t)mac[3]<<16)|
+                            ((uint32_t)mac[4]<<8)|mac[5])||
+       !run_write(h,r,0x438,seed&0x3ffu)||!run_write(h,r,0x43c,1518)||
+       !run_write(h,r,0x464,0x2620)||!run_write(h,r,0x500,8)||
+       !run_write(h,r,0x2010,0x181)||!run_write(h,r,0x2018,0x007bffff)||
+       !run_write(h,r,0x2014,1)||!run_write(h,r,0xc0c,0x007bffff)||
+       !run_write(h,r,0xc08,3)||!run_write(h,r,0x504,1))goto bad;
+    /* The platform must certify the completed reset, all mapped RCBs,
+     * disabled unused queues, mode and PCI configuration. Master enable
+     * is deliberately after the complete staging and config readbacks. */
+    if(!io->quiescent(io->ctx)||
+       !bcm_dma_queues_idle(io->ctx,io->quiescent,io->read,&bad_reg,&bad_value)||
+       !r->set_master(r->ctx,1))goto bad;
+    for(unsigned i=0;i<sizeof(start_modes)/sizeof(start_modes[0]);i++){
+        if(!run_write(h,r,start_modes[i].reg,start_modes[i].mode))goto bad;
+        r->delay_us(r->ctx,100);
+    }
+    uint32_t mode=0x00e04800u|(mbps==1000?8u:4u)|(full_duplex?0u:2u);
+    if(!run_write(h,r,0x400,mode)||
+       !run_write(h,r,0x45c,0x102)||!run_write(h,r,0x468,0x402)||
+       !bcm_hw_attach(h,mac,link))goto bad;
+    return 1;
+bad:
+    bcm_hw_stop(h,r);
+    return 0;
+}

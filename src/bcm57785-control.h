@@ -27,6 +27,8 @@ struct bcm_phy_link {
 /* Read a stable Clause 22 link advertisement, including latch-low status.
  * A successful read need not mean link is up or negotiation resolved. */
 int bcm_phy_link_read(struct bcm_control *,struct bcm_phy_link *);
+/* Bounded read-only negotiation continuation. Never restart or reset PHY. */
+int bcm_phy_wait_link(struct bcm_control *,uint32_t expected_id,unsigned samples,struct bcm_phy_link *);
 
 /* Passive probe only: no management transactions or hardware writes. */
 enum bcm_probe_status { BCM_NOT_FOUND, BCM_CONFIG_CHANGED, BCM_DECODE_OFF,
@@ -81,6 +83,10 @@ int bcm_reg_selector_known(uint32_t pci,uint32_t mmio);
 int bcm_host_state_same(uint32_t before,uint32_t after);
 int bcm_cfg_cycle(const struct bcm_cfg_ports *,uint32_t address,int write,
                   uint32_t expected,uint32_t value,uint32_t *observed);
+/* Only for a separately certified reset transaction with PCI master off.
+ * SRAM offset allowlist is mailbox and supported ring RCBs only. */
+int bcm_owned_sram_cycle(const struct bcm_cfg_ports *,uint32_t pci_base,
+    unsigned offset,int write,uint32_t *value);
 struct bcm_access_trace {
     uint32_t host_before,host_after,config_sig,direct_sig;
     uint32_t reg_before,reg_after,reg_mmio_before,reg_mmio_after;

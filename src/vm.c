@@ -106,7 +106,7 @@ static volatile uint8_t *map_mmio(uint64_t base,uint32_t length,int writable,int
         uint64_t *t=(uint64_t *)(uintptr_t)frame;
         for(unsigned n=0;n<512;n++){
             uint64_t a=block+(uint64_t)n*4096;
-            int page_write=writable||(ar9287&&(a==base+0x4000||a==base+0x7000))||(bcm&&a==base);
+            int page_write=writable||(ar9287&&(a==base+0x4000||a==base+0x7000))||(bcm==1&&a==base)||(bcm==2&&a>=base&&a<base+0x8000u);
             t[n]=a|((a>=start&&a<end)?(UINT64_C(0x19)|(page_write?2u:0u)):UINT64_C(3));
         }
         mmio_split[mmio_count].entry=entry;
@@ -128,3 +128,8 @@ volatile uint8_t *vm_mmio_map_ar9287(uint64_t base){return map_mmio(base,0xa000,
 
 /* Only the MAC/MDIO page can be written; DMA and SRAM stay read-only. */
 volatile uint8_t *vm_mmio_map_bcm(uint64_t base){return map_mmio(base,0xa000,0,0,1);}
+
+
+/* Dedicated reset/engine backend; still UC, no writable SRAM aperture.
+ * The only caller is the exact isolated BCM57785 session with register allowlist. */
+volatile uint8_t *vm_mmio_map_bcm_run(uint64_t base){return map_mmio(base,0xa000,0,0,2);}

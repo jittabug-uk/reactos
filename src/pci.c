@@ -457,6 +457,7 @@ struct bcm_link_context {
  * The mapping is never cached across shell commands. */
 static struct bcm_link_context bcm_link_session;
 static int bcm_link_session_valid;
+static struct bcm_link_result bcm_link_session_result;
 static uint32_t bcm_mmio(struct bcm_link_context *c,unsigned off){
     return *(volatile uint32_t *)(c->mmio+off);
 }
@@ -464,7 +465,7 @@ static int bcm_reject(struct bcm_link_context *c,enum bcm_own_reason reason,
                       uint32_t reg,uint32_t value){
     c->detail=(struct bcm_own_detail){reason,reg,value};return 0;
 }
-static int bcm_link_platform(struct bcm_link_context *c){
+static int bcm_link_platform_mode(struct bcm_link_context *c,int allow_pending){
     const struct pci_device *d=c->d;
     unsigned b=d->bus,s=d->slot,f=d->function;
     uint32_t cmd=config(b,s,f,4),chip;
@@ -478,9 +479,11 @@ static int bcm_link_platform(struct bcm_link_context *c){
        !bcm57785_chip_id(config(b,s,f,0x68),config(b,s,f,0xfc),&chip)||chip!=c->chip)
         return bcm_reject(c,BCM_OWN_PCI,4,cmd);
     struct bcm_own_detail detail;
-    if(pci_endpoint_pending_detail(d,&detail)!=0){c->detail=detail;return 0;}
+    int pending=pci_endpoint_pending_detail(d,&detail);
+    if(pending<0||(pending>0&&!allow_pending)){c->detail=detail;return 0;}
     return 1;
 }
+static int bcm_link_platform(struct bcm_link_context *c){return bcm_link_platform_mode(c,0);}
 static struct bcm_own_sample bcm_sample(struct bcm_link_context *c){
     const struct pci_device *d=c->d;
     unsigned b=d->bus,s=d->slot,f=d->function;
@@ -880,8 +883,9 @@ int bcm_pci_link_start(struct bcm_link_result *r){
         }
         link_done:
         r->ownership=c.detail;r->access=c.access;
-        if(ok&&r->stage==BCM_LINK_UP){
+        if(ok&&(r->stage==BCM_LINK_UP||r->stage==BCM_LINK_DOWN)){
             bcm_link_session=c;bcm_link_session.mmio=NULL;bcm_link_session_valid=1;
+            bcm_link_session_result=*r;
         }
         vm_mmio_unmap();
         return ok;
@@ -927,6 +931,13 @@ int bcm_pci_dma_prepare(struct bcm_dma_result *r){
     unsigned bad=0;uint32_t value=0;
     int ok=0;
     if(!bcm_link_safe(&c)||!bcm_link_firmware(&c)||!bcm_link_safe(&c))goto done;
+    struct bcm_control ctl={&c,bcm_link_read,bcm_link_write,bcm_link_delay,0};
+    if(!bcm_phy_wait_link(&ctl,bcm_link_session_result.raw_phy,20,&bcm_link_session_result.link)||
+       !bcm_link_safe(&c)||!bcm_link_firmware(&c)||!bcm_link_safe(&c)){
+        bcm_link_session_valid=0;goto done;
+    }
+    r->link_up=bcm_link_session_result.link.link_up&&bcm_link_session_result.link.resolved;
+    r->mbps=bcm_link_session_result.link.mbps;
     r->stage=BCM_DMA_QUEUE_BUSY;
     if(!bcm_dma_queues_idle(&c,bcm_prepare_guard,bcm_prepare_read,&bad,&value)){
         r->reg=bad;r->observed=value;goto done;
@@ -951,4 +962,286 @@ done:
     if(!ok&&c.detail.reason){r->reg=c.detail.reg;r->observed=c.detail.value;}
     vm_mmio_unmap();
     return ok;
+}
+
+/* Build 57 opt-in controller reset and polling network session. Keep the
+ * old BCMLINK/BCMDMA entry points and never expose an unrestricted register
+ * writer. This path only operates after successful isolated PHY handoff. */
+struct bcm_net_context {
+    struct bcm_link_context c;
+    struct bcm_reset reset;
+    struct bcm_hw hw;
+    uint64_t arena;
+    uint16_t isolated_cmd;
+    unsigned pcie;
+    uint16_t devctl,cache;
+    int reset_issued,master,claimed,opened;
+    uint32_t last_reg,last_value;
+};
+static struct bcm_net_context bcm_net;
+static int bcm_net_cfg16(struct bcm_net_context *n,unsigned reg,uint16_t expected,uint16_t next){
+    const struct pci_device *d=n->c.d;
+    if(reg!=4&&reg!=n->pcie+8&&reg!=0x0c)return 0;
+    uint32_t addr=0x80000000u|((uint32_t)d->bus<<16)|((uint32_t)d->slot<<11)|
+        ((uint32_t)d->function<<8)|reg;
+    uint64_t flags=bcm_cfg_irq_save();uint32_t saved=inl(0xcf8);
+    outl(0xcf8,addr);int ok=inl(0xcf8)==addr&&(uint16_t)inl(0xcfc)==expected;
+    if(ok){__asm__ volatile("outw %0,%1"::"a"(next),"Nd"((uint16_t)0xcfc));
+        ok=inl(0xcf8)==addr&&(uint16_t)inl(0xcfc)==next;}
+    outl(0xcf8,saved);ok=ok&&inl(0xcf8)==saved;bcm_cfg_irq_restore(flags);
+    return ok;
+}
+static int bcm_net_identity(struct bcm_net_context *n){
+    const struct pci_device *d=n->c.d;
+    unsigned b=d->bus,s=d->slot,f=d->function;
+    uint32_t chip;
+    return config(b,s,f,0)==0x16b514e4u&&config(b,s,f,8)>>16==0x0200u&&
+        config(b,s,f,0x10)==n->c.bar&&config(b,s,f,0x14)==n->c.hi&&
+        bcm57785_chip_id(config(b,s,f,0x68),config(b,s,f,0xfc),&chip)&&chip==n->c.chip;
+}
+static int bcm_net_cfg_read(struct bcm_net_context *n,unsigned reg,uint32_t *v){
+    const struct pci_device *d=n->c.d;*v=config(d->bus,d->slot,d->function,reg);
+    return *v!=UINT32_MAX;
+}
+static int bcm_net_find_pcie(struct bcm_net_context *n){
+    uint32_t v;if(!bcm_net_cfg_read(n,0x34,&v))return 0;
+    unsigned cap=v&255u;
+    for(unsigned i=0;cap&&i<48;i++){
+        if(cap<0x40||cap>0xf4||(cap&3u)||!bcm_net_cfg_read(n,cap,&v))return 0;
+        if((v&255u)==0x10u){n->pcie=cap;break;}cap=(v>>8)&255u;
+    }
+    if(!n->pcie||!bcm_net_cfg_read(n,n->pcie+8,&v))return 0;
+    n->devctl=(uint16_t)v;
+    if(!bcm_net_cfg_read(n,0x0c,&v))return 0;
+    n->cache=(uint16_t)v;
+    return !(n->isolated_cmd&4u)&&!(n->isolated_cmd&0x10u);
+}
+static int bcm_net_owned(void *arg){
+    struct bcm_net_context *n=arg;struct bcm_link_context *c=&n->c;
+    if(!n->claimed||!bcm_link_platform_mode(c,1)||!bcm_host_stable(c))return 0;
+    uint32_t state=config(c->d->bus,c->d->slot,c->d->function,0x70);
+    return state!=UINT32_MAX&&!(state&0x50000u)&&
+        (! (state&0x20000u)||c->chip==0x57785100u)&&
+        !config(c->d->bus,c->d->slot,c->d->function,0x7c)&&!bcm_mmio(c,0x7c);
+}
+static int bcm_net_isolated(void *arg){
+    struct bcm_net_context *n=arg;
+    return !n->master&&bcm_net_owned(n)&&bcm_link_safe(&n->c);
+}
+static int bcm_net_reset_guard(void *arg){
+    struct bcm_net_context *n=arg;
+    if(n->master||!bcm_net_owned(n)||!bcm_link_command_isolated(&n->c)||
+       !bcm_link_platform(&n->c))return 0;
+    struct bcm_own_sample s=bcm_sample(&n->c);
+    return bcm_check_sample(&n->c,&s,1,0);
+}
+static int bcm_net_sram(struct bcm_net_context *n,unsigned reg,int wr,uint32_t *v){
+    /* Same config window proven by build 55. Never publish an SRAM word
+     * while BME is on. Serialize selector/data and restore zero. */
+    if(n->master||!bcm_net_owned(n))return 0;
+    const struct pci_device *d=n->c.d;
+    uint32_t base=0x80000000u|((uint32_t)d->bus<<16)|((uint32_t)d->slot<<11)|
+        ((uint32_t)d->function<<8);
+    const struct bcm_cfg_ports p={0,bcm_port_in,bcm_port_out};
+    uint64_t flags=bcm_cfg_irq_save();
+    int ok=bcm_owned_sram_cycle(&p,base,reg,wr,v);
+    bcm_cfg_irq_restore(flags);
+    return ok&&bcm_net_owned(n);
+}
+static int bcm_net_rd(void *arg,enum bcm_space space,unsigned reg,uint32_t *v){
+    struct bcm_net_context *n=arg;
+    if(!v||(reg&3u)||!bcm_net_owned(n))return 0;
+    n->last_reg=reg;n->last_value=UINT32_MAX;
+    int ok=space==BCM_SRAM?bcm_net_sram(n,reg,0,v):
+        (space==BCM_MMIO&&reg<0x8000u?(*v=bcm_mmio(&n->c,reg),*v!=UINT32_MAX):0);
+    if(ok)n->last_value=*v;
+    return ok;
+}
+static int bcm_net_reg_allowed(unsigned r){
+    static const unsigned allowed[]={0x7020,0x6894,0x6804,0x4000,0x6800,0x4410,0x4414,
+        0x4418,0x4434,0x4438,0x4400,0x5c00,0x3668,0x4900,0x2440,0x2444,0x2448,0x244c,0x274,0x30c,0x2450,0x2454,
+        0x2458,0x245c,0x2c18,0x2d00,0x2d04,0x3c08,0x3c0c,0x3c10,0x3c14,
+        0x3c20,0x3c24,0x3c00,0x3c38,0x3c3c,0x26c,0x304,0x284,0x28c,0x294,0x29c,
+        0x410,0x414,0x438,0x43c,0x464,0x500,0x2010,0x2018,0x2014,0xc0c,0xc08,
+        0x504,0x3000,0x2000,0x4c00,0x4800,0x2800,0x2c00,0x2400,0x1c00,0x1000,
+        0x0c00,0x1800,0x1400,0x400,0x45c,0x468};
+    for(unsigned i=0;i<sizeof(allowed)/sizeof(allowed[0]);i++)if(allowed[i]==r)return 1;
+    return 0;
+}
+static int bcm_net_wr(void *arg,enum bcm_space space,unsigned reg,uint32_t v){
+    struct bcm_net_context *n=arg;
+    if(!bcm_net_owned(n))return 0;
+    n->last_reg=reg;n->last_value=v;
+    if(space==BCM_SRAM)return bcm_net_sram(n,reg,1,&v);
+    if(space!=BCM_MMIO||!bcm_net_reg_allowed(reg))return 0;
+    /* Reset and NVRAM registers inaccessible from the live engine phase. */
+    if((reg==0x7020||reg==0x6894||reg==0x6804)&&
+       (n->master||n->reset.state==BCM_RESET_READY))return 0;
+    if(reg==0x6804&&v==0x20000083u)n->reset_issued=1;
+    *(volatile uint32_t *)(n->c.mmio+reg)=v;__atomic_thread_fence(__ATOMIC_SEQ_CST);
+    /* Reset invalidates the BAR; the reset transaction delays and restores
+     * PCI without any further access until exact identity is verified. */
+    return 1;
+}
+static void bcm_net_delay(void *arg,unsigned us){bcm_link_delay(&((struct bcm_net_context *)arg)->c,us);}
+static int bcm_net_prepared(void *arg){
+    struct bcm_net_context *n=arg;unsigned bad;uint32_t v;
+    /* Proof of valid bootcode, NVRAM mailbox and valid programmed station
+     * address substitutes for destructive or repeated EEPROM diagnostics. */
+    return n->c.indirect&&bcm_net_isolated(n)&&
+      bcm_dma_queues_idle(n,bcm_net_reset_guard,bcm_net_rd,&bad,&v)&&
+      bcm_net_rd(n,BCM_MMIO,0x7020,&v)&&!(v&0xff00u)&&
+      bcm_net_rd(n,BCM_SRAM,0xb50,&v)&&v==~0x4b657654u;
+}
+static int bcm_net_restore(void *arg){
+    struct bcm_net_context *n=arg;struct bcm_link_context *c=&n->c;
+    uint32_t v,actual,plan;
+    if(!n->reset_issued||!bcm_net_identity(n)||!bcm_net_cfg_read(n,4,&v))return 0;
+    uint16_t current=(uint16_t)v;
+    /* Never allow bus mastering during restoration, even if unexpectedly set. */
+    if(current&4u){
+        (void)bcm_net_cfg16(n,4,current,(uint16_t)((current&~4u)|0x400u));return 0;
+    }
+    if(current!=n->isolated_cmd&&!bcm_net_cfg16(n,4,current,n->isolated_cmd))return 0;
+    c->cmd=n->isolated_cmd;
+    if(!bcm_net_cfg_read(n,0x0c,&v))return 0;
+    if((uint16_t)v!=n->cache&&!bcm_net_cfg16(n,0x0c,(uint16_t)v,n->cache))return 0;
+    if(!bcm_net_cfg_read(n,n->pcie,&v)||(v&255u)!=0x10u||
+       !bcm_net_cfg_read(n,n->pcie+8,&v))return 0;
+    /* Restore max payload, disable relaxed ordering/no-snoop without
+     * replaying Device Status W1C bits. Keep all other negotiated fields. */
+    uint16_t ctl=(uint16_t)((v&~0x08f0u)|(n->devctl&0x00e0u));
+    if((uint16_t)v!=ctl&&!bcm_net_cfg16(n,n->pcie+8,(uint16_t)v,ctl))return 0;
+    if(!bcm_link_cfg(c,0x68,0,0,0,&v)||!bcm_host_access_plan(v,&plan)||
+       (plan&0x200u))return 0;
+    if((v&~1u)!=plan&&!bcm_link_cfg(c,0x68,1,v,plan,&actual))return 0;
+    if(!bcm_link_cfg(c,0x68,0,0,0,&actual)||(actual&~1u)!=plan)return 0;
+    c->access.host_after=actual;c->access.sampled=1;
+    /* A new nonzero register or SRAM selector after reset is not trusted. */
+    return bcm_net_owned(n)&&bcm_net_reset_guard(n);
+}
+static int bcm_net_dma_control(struct bcm_net_context *n){
+    uint32_t v;const struct pci_device *d=n->c.d;
+    if(!bcm_net_isolated(n)||!bcm_net_cfg_read(n,n->pcie+8,&v))return 0;
+    unsigned mps=(v>>5)&7u;if(mps>5)return 0;
+    uint32_t next=0x76000000u|((mps?7u:3u)<<19);
+    uint32_t addr=0x80000000u|((uint32_t)d->bus<<16)|((uint32_t)d->slot<<11)|
+        ((uint32_t)d->function<<8)|0x6cu;
+    uint64_t flags=bcm_cfg_irq_save();uint32_t saved=inl(0xcf8);
+    outl(0xcf8,addr);int ok=inl(0xcf8)==addr&&inl(0xcfc)!=UINT32_MAX;
+    if(ok){outl(0xcfc,next);ok=inl(0xcf8)==addr&&inl(0xcfc)==next;}
+    outl(0xcf8,saved);ok=ok&&inl(0xcf8)==saved;bcm_cfg_irq_restore(flags);
+    return ok&&bcm_net_isolated(n);
+}
+static int bcm_net_master(void *arg,int enable){
+    struct bcm_net_context *n=arg;uint32_t v;
+    /* Disable even if the session guard fails, but never write to a
+     * changed endpoint. Enable only after reset, full RCB stage and idle. */
+    if(!bcm_net_identity(n)||!bcm_net_cfg_read(n,4,&v))return 0;
+    if(enable&&(!bcm_net_isolated(n)||n->reset.state!=BCM_RESET_READY||
+       n->hw.state!=BCM_HW_STAGED||!n->arena||(uint16_t)v!=n->isolated_cmd))return 0;
+    uint16_t current=(uint16_t)v,next=enable?(uint16_t)(current|4u):(uint16_t)((current&~4u)|0x400u);
+    if(current!=next&&!bcm_net_cfg16(n,4,current,next))return 0;
+    n->c.cmd=next;n->master=enable;
+    return bcm_net_cfg_read(n,4,&v)&&(uint16_t)v==next;
+}
+static int bcm_net_ready(void *arg){
+    struct bcm_net_context *n=arg;
+    if(!n->master||n->reset.state!=BCM_RESET_READY||!bcm_net_owned(n))return 0;
+    /* Only existing session may use the queues, and mode/engine drift is
+     * a fault. Do not use the link-only (all engines idle) predicate live. */
+    static const unsigned regs[]={0x3c00,0x3000,0x2000,0x4c00,0x4800,0x2800,0x2c00,
+        0x2400,0x1c00,0x1000,0x0c00,0x1800,0x1400,0x45c,0x468};
+    for(unsigned i=0;i<sizeof(regs)/sizeof(regs[0]);i++)
+        if((bcm_mmio(&n->c,regs[i])&3u)!=2u)return 0;
+    uint32_t mac=bcm_mmio(&n->c,0x400);
+    return (mac&0x18e00001u)==0x00e00000u&&
+       bcm_mmio(&n->c,0x6800)==0x04120034u;
+}
+static int bcm_net_snapshot(void *arg,uint32_t out[8]){
+    struct bcm_net_context *n=arg;
+    if(!bcm_net_ready(n))return 0;
+    volatile uint32_t *status=((volatile struct bcm_dma *)(uintptr_t)n->arena)->status;
+    for(unsigned attempt=0;attempt<16;attempt++){
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        for(unsigned i=0;i<8;i++)out[i]=status[i];
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        unsigned same=1;for(unsigned i=0;i<8;i++)if(out[i]!=status[i])same=0;
+        if(same)return 1;
+    }
+    return 0;
+}
+static struct bcm_run_io bcm_net_run_io={&bcm_net,bcm_net_owned,bcm_net_master,bcm_net_delay};
+static struct bcm_hw_io bcm_net_hw_io={&bcm_net,bcm_net_rd,bcm_net_wr,bcm_net_isolated,bcm_net_ready,bcm_net_snapshot};
+int bcm_pci_net_open(struct network_link *link,struct bcm_net_result *r){
+    if(!r||!link)return 0;
+    *r=(struct bcm_net_result){0};
+    struct bcm_net_context *n=&bcm_net;
+    if(n->claimed){r->stage=BCM_NET_REBOOT;return 0;}
+    if(!bcm_link_session_valid){
+        struct bcm_link_result lr;
+        if(!bcm_pci_link_start(&lr)||!bcm_link_session_valid)return 0;
+    }
+    n->c=bcm_link_session;
+    n->c.start=timer_ticks();
+    n->isolated_cmd=n->c.cmd;
+    uint64_t base;
+    r->stage=BCM_NET_ISOLATION;
+    if(n->c.chip!=0x57785100u||!bcm_probe_decode(n->c.cmd,n->c.bar,n->c.hi,&base)||
+       !bcm_net_find_pcie(n))return 0;
+    n->c.mmio=vm_mmio_map_bcm_run(base);
+    if(!n->c.mmio)return 0;
+    n->claimed=1;bcm_link_session_valid=0;
+    if(!bcm_link_safe(&n->c)||!bcm_link_firmware(&n->c)||!bcm_link_safe(&n->c))goto bad;
+    /* Preserve the bootcode-programmed unicast MAC across controller reset. */
+    uint32_t hi=bcm_mmio(&n->c,0x410),lo=bcm_mmio(&n->c,0x414);
+    uint8_t mac[6]={(uint8_t)(hi>>8),(uint8_t)hi,(uint8_t)(lo>>24),(uint8_t)(lo>>16),(uint8_t)(lo>>8),(uint8_t)lo};
+    unsigned any=0;for(unsigned i=0;i<6;i++)any|=mac[i];
+    if(!any||(mac[0]&1u)||hi==UINT32_MAX||lo==UINT32_MAX)goto bad;
+    r->stage=BCM_NET_RESET;
+    struct bcm_reset_io resetio={n,bcm_net_rd,bcm_net_wr,bcm_net_delay,bcm_net_prepared,bcm_net_restore,bcm_net_reset_guard};
+    if(!bcm57785_reset(&n->reset,&resetio,n->c.chip)||!bcm_link_firmware(&n->c)||
+       !bcm_link_safe(&n->c))goto bad;
+    /* Core reset invalidates link configuration; initialize once on the
+     * freshly reset controller, rather than doing repeated diagnostics. */
+    r->stage=BCM_NET_LINK;
+    struct bcm_control ctl={&n->c,bcm_link_read,bcm_link_write,bcm_link_delay,0};
+    struct bcm_link_result lr;
+    n->c.start=timer_ticks();
+    if(!bcm_phy_start(&ctl,&lr)||!bcm_link_safe(&n->c)||!bcm_link_firmware(&n->c)||
+       !bcm_link_safe(&n->c))goto bad;
+    if(lr.stage!=BCM_LINK_UP&&(!bcm_phy_wait_link(&ctl,lr.raw_phy,20,&lr.link)||
+       !lr.link.link_up||!lr.link.resolved))goto bad;
+    r->stage=BCM_NET_MEMORY;
+    unsigned pages=(sizeof(struct bcm_dma)+PMM_PAGE-1)/PMM_PAGE;
+    n->arena=bcm_physical_arena?bcm_physical_arena:pmm_alloc_contiguous(0x100000u,PMM_LOW_LIMIT,pages);
+    if(!n->arena)goto bad;
+    bcm_physical_arena=n->arena; /* pinned for remainder of boot */
+    r->stage=BCM_NET_ENGINES;n->c.start=timer_ticks();
+    if(!bcm_net_dma_control(n)||
+       !bcm_hw_start(&n->hw,&bcm_net_hw_io,&bcm_net_run_io,
+          (volatile struct bcm_dma *)(uintptr_t)n->arena,n->arena,n->c.chip,
+          mac,lr.link.mbps,lr.link.full_duplex,link))goto bad;
+    n->opened=1;n->c.start=timer_ticks();r->stage=BCM_NET_OPEN;r->mbps=lr.link.mbps;
+    return 1;
+bad:
+    r->reg=n->c.detail.reason?n->c.detail.reg:n->last_reg;
+    r->observed=n->c.detail.reason?n->c.detail.value:n->last_value;
+    /* If start was attempted, its own rollback cleared BME; verify again.
+     * On reset/restore failure no retry or DMA memory reuse is permitted. */
+    r->isolated=bcm_net_master(n,0);
+    vm_mmio_unmap();n->c.mmio=NULL;
+    return 0;
+}
+int bcm_pci_net_close(struct bcm_net_result *r){
+    struct bcm_net_context *n=&bcm_net;
+    if(!n->opened)return 0;
+    if(r){r->tx=n->hw.rings.tx_prod;r->tx_done=n->hw.rings.tx_cons;r->rx=n->hw.rings.ret_cons;}
+    int ok=bcm_hw_stop(&n->hw,&bcm_net_run_io);
+    /* Even on failed engine readback retry only the PCI isolation write,
+     * never release or reuse descriptors. */
+    int isolated=bcm_net_master(n,0);
+    if(r)r->isolated=isolated;
+    n->opened=0;vm_mmio_unmap();n->c.mmio=NULL;
+    return ok&&isolated;
 }

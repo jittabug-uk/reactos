@@ -12,7 +12,8 @@ struct model {
     uint32_t mmio[0x7000/4],sram[0x300/4],status[8];
     unsigned writes,rx_writes;
     unsigned stop_after,drop_write;
-    int live,offline;
+    int live,offline,managed;
+    unsigned enabled,disabled,enabled_at;
 };
 static struct model m;
 static uint32_t *reg(struct model *p,enum bcm_space s,unsigned r){
@@ -28,7 +29,7 @@ static int wr(void *ctx,enum bcm_space s,unsigned r,uint32_t v){
     p->writes++;
     if(p->offline)return 0;
     if(p->drop_write==p->writes)return 1;
-    if(p->live){
+    if(p->live&&(!p->managed||r==0x26c||r==0x304||r==0x284)){
         assert(s==BCM_MMIO&&(r==0x26c||r==0x304||r==0x284));
         if(r==0x26c){assert(((v-*old)&511)>0&&((v-*old)&511)<=8);p->rx_writes++;}
         else assert(((v-*old)&(r==0x304?BCM_TX_COUNT-1:BCM_RX_COUNT-1))==1);
@@ -38,7 +39,26 @@ static int wr(void *ctx,enum bcm_space s,unsigned r,uint32_t v){
 static int idle(void *ctx){
     struct model *p=ctx;return !p->live&&!p->offline&&(!p->stop_after||p->writes<p->stop_after);
 }
-static int ready(void *ctx){struct model *p=ctx;return p->live&&!p->offline;}
+static int ready(void *ctx){
+    struct model *p=ctx;
+    return p->live&&!p->offline&&(!p->managed||
+      ((p->mmio[0x4800/4]&3u)==2&&(p->mmio[0x4c00/4]&3u)==2&&
+       (p->mmio[0x468/4]&3u)==2&&(p->mmio[0x45c/4]&3u)==2));
+}
+static int owned(void *ctx){return !((struct model *)ctx)->offline;}
+static int master(void *ctx,int on){
+    struct model *p=ctx;
+    if(on){
+        assert(!p->live&&p->mmio[0x4400/4]==0x12&&p->mmio[0x5c00/4]==0);
+        assert(p->mmio[0x3c3c/4]==base+offsetof(struct bcm_dma,status));
+        assert(p->sram[0x104/4]==base+offsetof(struct bcm_dma,tx));
+        assert(!(p->mmio[0x4800/4]&3)&&!(p->mmio[0x4c00/4]&3));
+        p->enabled++;p->enabled_at=p->writes;
+    }else p->disabled++;
+    p->live=on;return 1;
+}
+static void pause_mock(void *ctx,unsigned us){(void)ctx;assert(us);}
+static const struct bcm_run_io run={&m,owned,master,pause_mock};
 static int sample(void *ctx,uint32_t w[8]){
     struct model *p=ctx;memcpy(w,p->status,sizeof(p->status));return !p->offline;
 }
@@ -55,6 +75,7 @@ static void stage(void){
     assert(m.mmio[0x2450/4]==0&&m.mmio[0x2454/4]==base+offsetof(struct bcm_dma,rx));
     assert(m.mmio[0x2458/4]==((512u<<16)|(1518u<<2))&&m.mmio[0x245c/4]==0x6000);
     assert(m.mmio[0x2448/4]==3);
+    assert(!m.mmio[0x2440/4]&&!m.mmio[0x2444/4]&&!m.mmio[0x244c/4]&&!m.mmio[0x274/4]&&!m.mmio[0x30c/4]);
     assert(m.sram[0x104/4]==base+offsetof(struct bcm_dma,tx)&&m.sram[0x108/4]==BCM_TX_COUNT<<16);
     assert(m.sram[0x10c/4]==0x4000);
     assert(m.sram[0x204/4]==base+offsetof(struct bcm_dma,ret)&&m.sram[0x208/4]==512u<<16);
@@ -114,6 +135,28 @@ int main(void){
     unsigned count=m.writes;assert(link.send(link.context,frame,60)<0&&m.writes==count);
     activate();m.live=0;assert(link.send(link.context,frame,60)<0&&h.state==BCM_HW_FAULT);
     activate();bcm_hw_quarantine(&h);assert(link.send(link.context,frame,60)<0);
+    /* Full ordered start/stop: BME never asserted before all RCBs and
+     * status base are staged. TX/RX exercise the same live callbacks. */
+    reset();m.managed=1;
+    assert(bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+    assert(m.enabled==1&&m.live&&m.mmio[0x4900/4]==4&&m.mmio[0x3668/4]==0x40000);
+    assert(!link.send(link.context,frame,60));
+    m.status[4]=1u<<16;
+    dma.ret[0]=dma.rx[0];dma.ret[0].index_len=64;dma.ret[0].type_flags=4;
+    memcpy(dma.rx_buf[0],frame,64);m.status[2]=1u<<16;m.status[4]|=1;
+    assert(link.recv(link.context,out,sizeof(out))==60&&h.rings.tx_cons==1);
+    assert(bcm_hw_stop(&h,&run)&&!m.live&&m.disabled>=1&&h.state==BCM_HW_FAULT);
+    assert(!(m.mmio[0x4800/4]&2)&&!(m.mmio[0x4c00/4]&2)&&link.send(link.context,frame,60)<0);
+    unsigned first_live_write=m.enabled_at+1;
+    reset();m.managed=1;m.drop_write=first_live_write;
+    assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+    assert(m.enabled==1&&m.disabled>=1&&!m.live&&h.state==BCM_HW_FAULT);
+    reset();m.managed=1;m.mmio[0x1800/4]=2;
+    assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link)&&!m.enabled&&!m.writes);
+    reset();m.managed=1;m.drop_write=1;
+    assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link)&&!m.enabled&&!m.live);
+    reset();m.managed=1;
+    assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,0,&link)&&!m.enabled&&!m.writes);
     puts("PASS: BCM57785 RCB programming, status base, quiescence gates, mailbox strides/wrap, readback and DMA status fault quarantine (register model)");
 }
 

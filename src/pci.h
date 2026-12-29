@@ -17,7 +17,13 @@ int pci_usb_enable_master(unsigned);
 int pci_rtl8139_master(unsigned index,int enable);
 enum bcm_dma_stage { BCM_DMA_LINK_REQUIRED, BCM_DMA_ISOLATION, BCM_DMA_QUEUE_BUSY,
     BCM_DMA_NO_MEMORY, BCM_DMA_REBOOT, BCM_DMA_PREPARED };
-struct bcm_dma_result { enum bcm_dma_stage stage; uint32_t reg,observed,pages; uint64_t base; };
+struct bcm_dma_result { enum bcm_dma_stage stage; uint32_t reg,observed,pages,mbps; int link_up; uint64_t base; };
 int bcm_pci_dma_prepare(struct bcm_dma_result *);
+struct network_link;
+enum bcm_net_stage { BCM_NET_NO_LINK, BCM_NET_ISOLATION, BCM_NET_RESET, BCM_NET_LINK,
+    BCM_NET_MEMORY, BCM_NET_ENGINES, BCM_NET_OPEN, BCM_NET_REBOOT };
+struct bcm_net_result { enum bcm_net_stage stage; uint32_t reg,observed,mbps,tx,tx_done,rx; int isolated; };
+int bcm_pci_net_open(struct network_link *,struct bcm_net_result *);
+int bcm_pci_net_close(struct bcm_net_result *);
 #endif
 

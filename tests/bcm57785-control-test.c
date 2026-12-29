@@ -7,6 +7,7 @@ struct fixture {
     uint16_t phy[32];
     unsigned busy, writes, transactions, delays, status_reads, reset_reads;
     int stuck, stuck_after_submit, miss, refuse_mode, bad_read, latch_low, drop_last, auto_reset, reset_stuck;
+    unsigned link_after,phy_writes;
 };
 static int read_mock(void *v,unsigned reg,uint32_t *out){
     struct fixture *f=v;
@@ -33,13 +34,14 @@ static int write_mock(void *v,unsigned reg,uint32_t val){
     unsigned r=(val>>16)&31;
     f->transactions++;f->busy=2;if(f->stuck_after_submit)f->stuck=1;
     if((val&0x0c000000u)==0x04000000u){
-        f->phy[r]=(uint16_t)val;f->cmd=val;
+        f->phy_writes++;f->phy[r]=(uint16_t)val;f->cmd=val;
     }else{
         assert((val&0x0c000000u)==0x08000000u);
         if(r==0&&f->auto_reset&&(f->phy[0]&0x8000u)&&!f->reset_stuck&&++f->reset_reads==2)f->phy[0]=0x1140u;
         uint16_t data=f->phy[r];
         if(r==1){
             f->status_reads++;
+            if(f->link_after&&f->status_reads>=f->link_after){f->phy[1]|=0x24;data=f->phy[1];}
             if((f->latch_low&&f->status_reads==1)||(f->drop_last&&f->status_reads==3))data&=~4u;
         }
         f->cmd=(val&0xffff0000u)|data|(f->miss?BCM_MI_FAILED:0);
@@ -152,7 +154,7 @@ static void ownership_build50_tests(void){
  * callback returning a known-good word. Fixture BDF 02:00.0 and the
  * observed PCI-state alias; initial host control is modeled. */
 struct cfg_fixture {
-    uint32_t cf8,host,selector,state,reg_selector;
+    uint32_t cf8,host,selector,state,reg_selector,owned_word;
     unsigned data_writes,selector_writes,reg_writes;
     int bad_address,drift,ignore_host,force_alias,ignore_reg;
 };
@@ -168,6 +170,8 @@ static uint32_t cfg_in(void *arg,uint16_t port){
     case 0x7c:return f->selector;
     case 0x84:
         if(f->drift)f->cf8=0x80020070;
+        if(f->selector==0xb50u||(f->selector>=0x100u&&f->selector<0x120u)||
+           (f->selector>=0x200u&&f->selector<0x240u))return f->force_alias?f->state:f->owned_word;
         return (f->host&0x8a)!=0x8a||f->reg_selector||f->force_alias?f->state:
             (f->selector==0xb54?0x4b657654u:0x10u);
     default:assert(0);return UINT32_MAX;
@@ -185,6 +189,8 @@ static void cfg_out(void *arg,uint16_t port,uint32_t v){
     case 0x68:if(!f->ignore_host)f->host=v;break;
     case 0x78:assert((f->host&0x8a)==0x8a&&v==0);f->reg_writes++;if(!f->ignore_reg)f->reg_selector=v;break;
     case 0x7c:f->selector=v;f->selector_writes++;break;
+    case 0x84:assert(f->selector==0xb50u||(f->selector>=0x100u&&f->selector<0x120u)||
+           (f->selector>=0x200u&&f->selector<0x240u));f->owned_word=v;break;
     default:assert(0);
     }
 }
@@ -343,7 +349,21 @@ static void test_build54_access_ambiguity(void){
     s.config=0x80;assert(!bcm_own_check(&s,1,1,&d)&&d.reason==BCM_OWN_CONFIG);
     s.config=0;s.signature=0xf002ff04;assert(!bcm_own_check(&s,1,1,&d)&&d.reason==BCM_OWN_SRAM);
 }
+static void test_owned_sram(void){
+    struct cfg_fixture f={.cf8=0x80000000u,.host=0xf100008a,.state=0xf002ff04u,.owned_word=~0x4b657654u};
+    struct bcm_cfg_ports p={&f,cfg_in,cfg_out};
+    uint32_t v=0;
+    assert(bcm_owned_sram_cycle(&p,0x80020000u,0xb50,0,&v)&&v==~0x4b657654u&&!f.selector&&f.cf8==0x80000000u);
+    v=0x4b657654u;assert(bcm_owned_sram_cycle(&p,0x80020000u,0xb50,1,&v)&&f.owned_word==v&&!f.selector);
+    v=0x200000u;assert(bcm_owned_sram_cycle(&p,0x80020000u,0x104,1,&v)&&f.owned_word==v);
+    unsigned writes=f.data_writes;
+    assert(!bcm_owned_sram_cycle(&p,0x80020000u,0xb54,1,&v)&&f.data_writes==writes);
+    assert(!bcm_owned_sram_cycle(&p,0x80020000u,0xb50,1,&v)&&f.data_writes==writes);
+    f.selector=0x50;assert(!bcm_owned_sram_cycle(&p,0x80020000u,0x104,1,&v)&&f.data_writes==writes&&f.selector==0x50);
+    f.selector=0;f.bad_address=1;assert(!bcm_owned_sram_cycle(&p,0x80020000u,0x104,1,&v)&&!f.selector&&f.cf8==0x80000000u);
+}
 int main(void){
+    test_owned_sram();
     test_build54_access_ambiguity();
     ownership_tests();
     ownership_build49_tests();
@@ -422,6 +442,17 @@ int main(void){
     setup(&f);c=make_control(&f);f.phy[3]=0x5e41;f.auto_reset=1;
     f.phy[1]=0x7908;f.phy[15]=0x2000;
     assert(bcm_phy_start(&c,&lr)&&lr.stage==BCM_LINK_DOWN&&!lr.link.link_up);
+    /* Build 56 physical fixture: PHY initialized, no carrier. A subsequent
+       continuation resolves link without writing a single PHY register. */
+    setup(&f);c=make_control(&f);f.phy[3]=0x5e41;f.auto_reset=1;
+    f.phy[1]=0x7908;f.phy[15]=0x2000;
+    assert(bcm_phy_start(&c,&lr)&&lr.stage==BCM_LINK_DOWN);
+    unsigned phy_writes=f.phy_writes;f.link_after=f.status_reads+6;
+    assert(bcm_phy_wait_link(&c,lr.raw_phy,20,&link)&&link.resolved&&link.mbps==1000);
+    assert(f.phy_writes==phy_writes);
+    f.phy[1]&=~0x24u;f.link_after=0;
+    assert(bcm_phy_wait_link(&c,lr.raw_phy,2,&link)&&!link.resolved&&f.phy_writes==phy_writes);
+    f.phy[3]=0x5e42;assert(!bcm_phy_wait_link(&c,lr.raw_phy,2,&link)&&f.phy_writes==phy_writes);
     puts("BCM57785 CONTROL: MDIO, link resolution, timeout quarantine, passive BAR, MAC, ownership and SRAM-window checks passed");
     return 0;
 }

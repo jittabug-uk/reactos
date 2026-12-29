@@ -101,6 +101,16 @@ int bcm_phy_link_read(struct bcm_control *c,struct bcm_phy_link *out){
     }
     *out=r;return 1;
 }
+int bcm_phy_wait_link(struct bcm_control *c,uint32_t expected_id,unsigned samples,struct bcm_phy_link *out){
+    if(!c||!out||!c->delay_us||!samples||samples>80||
+       (expected_id&0xfffffff0u)!=0x03625e40u)return 0;
+    for(unsigned i=0;i<samples;i++){
+        c->delay_us(c->ctx,100000);
+        if(!bcm_phy_link_read(c,out)||out->id!=expected_id)return 0;
+        if(out->link_up&&out->resolved)return 1;
+    }
+    return 1; /* valid PHY, no negotiated carrier yet */
+}
 int bcm_probe_decode(uint32_t command,uint32_t bar0,uint32_t bar1,uint64_t *base){
     if(!base||command==UINT32_MAX||!(command&2u)||bar0==UINT32_MAX)return 0;
     /* Standard 64 KiB MMIO aperture. Bit 3 describes prefetchability,
@@ -181,14 +191,9 @@ int bcm_phy_start(struct bcm_control *c,struct bcm_link_result *r){
     r->stage=BCM_LINK_WAIT;
     if(!bcm_phy_read(c,0,&check)||check==UINT16_MAX||
        (check&0xdc00u)!=0x1000u)return 0;
-    for(i=0;i<40;i++){
-        c->delay_us(c->ctx,100000);
-        if(!bcm_phy_link_read(c,&r->link))return 0;
-        if(r->link.link_up&&r->link.resolved){
-            r->stage=BCM_LINK_UP;return 1;
-        }
-    }
-    r->stage=BCM_LINK_DOWN;return 1;
+    if(!bcm_phy_wait_link(c,r->raw_phy,40,&r->link))return 0;
+    r->stage=r->link.link_up&&r->link.resolved?BCM_LINK_UP:BCM_LINK_DOWN;
+    return 1;
 }
 
 /* Register facts: Linux v6.12 tg3.h MAC_MODE and NIC_SRAM_DATA_CFG.
@@ -351,3 +356,39 @@ int bcm_cfg_cycle(const struct bcm_cfg_ports *p,uint32_t address,int write,
     return ok&&actual!=UINT32_MAX;
 }
 
+
+
+int bcm_owned_sram_cycle(const struct bcm_cfg_ports *p,uint32_t base,
+    unsigned offset,int write,uint32_t *value){
+    int mailbox=offset==0xb50u,tx=offset>=0x100u&&offset<0x120u,
+        ret=offset>=0x200u&&offset<0x240u;
+    if(!p||!p->in||!p->out||!value||(base&0xff0000ffu)!=0x80000000u||
+       (offset&3u)||(!mailbox&&!tx&&!ret)||(write&&mailbox&&*value!=0x4b657654u))return 0;
+    uint32_t saved=p->in(p->ctx,0xcf8),sel=base|0x7cu,data=base|0x84u;
+    uint32_t got=UINT32_MAX;
+    p->out(p->ctx,0xcf8,sel);
+    int ok=p->in(p->ctx,0xcf8)==sel&&p->in(p->ctx,0xcfc)==0;
+    int selected=ok;
+    if(ok){
+        p->out(p->ctx,0xcfc,offset);
+        ok=p->in(p->ctx,0xcf8)==sel&&p->in(p->ctx,0xcfc)==offset;
+    }
+    if(ok){
+        p->out(p->ctx,0xcf8,data);
+        ok=p->in(p->ctx,0xcf8)==data;
+        if(ok&&write)p->out(p->ctx,0xcfc,*value);
+        if(ok){got=p->in(p->ctx,0xcfc);ok=p->in(p->ctx,0xcf8)==data&&got!=UINT32_MAX&&(!write||got==*value);}
+    }
+    if(selected){
+        p->out(p->ctx,0xcf8,sel);
+        int at=p->in(p->ctx,0xcf8)==sel;
+        uint32_t cur=at?p->in(p->ctx,0xcfc):UINT32_MAX;
+        if(at&&(cur==offset||cur==0)){
+            if(cur)p->out(p->ctx,0xcfc,0);
+            ok=ok&&p->in(p->ctx,0xcf8)==sel&&p->in(p->ctx,0xcfc)==0;
+        }else ok=0; /* unexpected selector: no writes */
+    }
+    p->out(p->ctx,0xcf8,saved);ok=ok&&p->in(p->ctx,0xcf8)==saved;
+    if(ok)*value=got;
+    return ok;
+}

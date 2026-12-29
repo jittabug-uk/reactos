@@ -1119,3 +1119,48 @@ FTQ and buffer management setup, MAC mode, errata and engine start/stop,
 and verify all hardware RCB/status and DMA isolation conditions before
 bus mastering can be enabled. The existing register and Ethernet models
 continue to exercise TX/RX without exposing unverified physical DMA.
+
+### Build 57 — delayed carrier and experimental BCM57785 B0 physical network
+
+The Acer build 56 observation was an initialized copper PHY that had not
+resolved link, followed by refusal at DMA preparation. A valid isolated
+session now survives the bounded negotiation timeout; BCMDMA continues
+with read-only PHY polling and can prepare its pinned arena even without
+carrier. It still publishes no DMA addresses.
+
+The new explicitly requested shell command `BCMNET` attempts actual physical
+Ethernet TX/RX and a bounded lwIP DHCP lease, then detaches and isolates PCI
+bus mastering. It is experimental and has **not been validated on physical
+hardware**. Only exact BCM57785 B0 (14e4:16b5, ASIC 57785100) is supported by
+this PCI path. The command uses the existing Build 55 access and ownership
+gates, verifies a valid programmed unicast MAC, config-space SRAM transport,
+idle queues, NVRAM arbitration and previous bootcode mailbox completion.
+It executes the reset transaction with PCI master disabled, restores
+isolated PCI command, cache/PCIe device control and host access, checks
+firmware complement handshake and reinitializes the PHY only after core
+reset. It refuses absent carrier before activation. An indirect SRAM
+writer is limited to the bootcode mailbox and supported TX/return RCBs;
+the MMIO mapping remains UC with SRAM read-only and a register writer
+allowlist. No unrestricted PCI/SRAM write command is exposed.
+
+Buffer manager watermarks, FTQ reset, B0 CPMU PadRing and RDMA FIFO-overrun
+workaround precede RCB/status staging. Unused ring addresses/mailboxes
+are disabled/cleared, and all host DMA allocations remain in reserved
+contiguous low RAM. The PCI master bit is enabled only after verified
+reset and ring staging, and queue engine readbacks precede attachment of
+the polling TX/RX callbacks. On every activation failure, detach and
+attempt verified PCI isolation before stopping owned engines; never
+reuse the DMA allocation. The command prints actual producer/consumer
+indices after DHCP, not just a software 'sent' message. No disk writes.
+
+Changes were cross-checked against Linux TG3 v6.12 `tg3_chip_reset`,
+`tg3_abort_hw`, queue geometry and register definitions, and OpenBSD BGE
+`bge_reset`, `bge_chipinit`, `bge_blockinit`, `bge_stop` and
+`if_bgereg.h` (existing BGE attribution retained). The new original
+implementation uses register facts, not copied Linux driver code.
+Model tests cover delayed negotiation without a PHY rewrite, narrow SRAM
+transactions and selector restoration, pre-master queue refusal, verified
+RCB staging, TX/RX completion, failure after BME activation and shutdown.
+QEMU without matching hardware must refuse BCMNET. QEMU cannot verify
+actual BCM57785 transactions, reset or wire traffic; hardware behavior
+is pending. ARP/ICMP against a real network remain subsequent work.

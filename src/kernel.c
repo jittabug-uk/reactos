@@ -208,9 +208,11 @@ static void shell_bcminfo(void){
 static void shell_bcmdma(void){
     struct bcm_dma_result r;
     if(bcm_pci_dma_prepare(&r)){
-        logstr("[OK] BCM57785 HOST DMA ARENA PREPARED (BUILD 56)\n");
+        logstr("[OK] BCM57785 HOST DMA ARENA PREPARED (BUILD 57)\n");
         field("PHYSICAL BASE: ",r.base);field("PAGES: ",r.pages);
         logstr("512 TX / 512 RX / 512 RETURN DESCRIPTORS; 511 RX BUFFERS\n");
+        if(r.link_up){logstr("PHY LINK: ");logdec(r.mbps);logstr(" Mbps\n");}
+        else logstr("PHY NEGOTIATION PENDING; HOST ARENA PREPARED WITHOUT CARRIER\n");
     }else{
         static const char *const reasons[]={"LINK INITIALIZATION REQUIRED OR REFUSED",
             "ISOLATION REFUSED","QUEUE ENGINE NOT IDLE","NO CONTIGUOUS LOW MEMORY",
@@ -219,6 +221,43 @@ static void shell_bcmdma(void){
         if(r.reg){field("REGISTER: ",r.reg);field("OBSERVED: ",r.observed);}
     }
     logstr("NO DMA ADDRESSES PUBLISHED; NO PACKETS SENT.\n");
+}
+static void shell_bcmnet(void){
+    struct network_link link;struct bcm_net_result r;
+    logstr("BCMNET BUILD 57: GUARDED RESET AND POLLING ETHERNET\n");
+    if(!bcm_pci_net_open(&link,&r)){
+        static const char *const reasons[]={"LINK INITIALIZATION REFUSED","PCI OR OWNERSHIP ISOLATION",
+            "CONTROLLER RESET OR FIRMWARE HANDOVER","LINK NOT RESOLVED AFTER RESET",
+            "NO CONTIGUOUS DMA MEMORY","DMA ENGINE START OR RCB VERIFICATION","OPEN","REBOOT REQUIRED"};
+        logstr("BCMNET REFUSED: ");logstr(reasons[r.stage]);emit('\n');
+        if(r.reg){field("REGISTER: ",r.reg);field("OBSERVED: ",r.observed);}
+        if(r.isolated)logstr("PCI BUS MASTERING OFF\n");
+        logstr("NO ETHERNET SESSION STARTED\n");return;
+    }
+    logstr("[OK] BCM57785 DMA ONLINE; PHY ");logdec(r.mbps);logstr(" Mbps\n");
+    int leased=0;
+    if(network_link_start(&link,20000)){
+        uint64_t begin=timer_ticks();
+        for(unsigned i=0;i<3000&&timer_ticks()-begin<2100;i++){
+            struct network_lease l;
+            enum network_link_state state=network_link_poll(&l);
+            if(state==NETWORK_LINK_LEASED){
+                logstr("[OK] BCM57785 DHCP LEASE: ");ipv4_print(l.address);emit('\n');
+                logstr("SUBNET: ");ipv4_print(l.mask);emit('\n');
+                logstr("GATEWAY: ");ipv4_print(l.gateway);emit('\n');
+                leased=1;break;
+            }
+            if(state!=NETWORK_LINK_WAITING)break;
+            __asm__ volatile("hlt");
+        }
+    }
+    if(!leased)logstr("BCM57785 DHCP NO LEASE\n");
+    network_link_stop();int closed=bcm_pci_net_close(&r);
+    field("TX QUEUE PRODUCER: ",r.tx);field("TX HARDWARE CONSUMER: ",r.tx_done);
+    field("RX COMPLETION CONSUMER: ",r.rx);
+    logstr(closed?"[OK] BCM57785 DETACHED; DMA DISABLED\n":
+           r.isolated?"DMA ENGINES NOT FULLY STOPPED; BUS MASTERING OFF; ARENA PINNED\n":
+           "DMA ISOLATION COULD NOT BE VERIFIED; REBOOT REQUIRED\n");
 }
 static void shell_bcmlink(void){
     struct bcm_link_result r;
@@ -1388,7 +1427,7 @@ static void command_execute(char *line){
         shell_volumes(disk);return;
     }
     if(next_word(&args)){logstr("UNEXPECTED COMMAND ARGUMENT\n");return;}
-    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO BCMLINK BCMDMA WIFIINFO WIFIROM CANCEL ABOUT CLEAR HALT\n");
+    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO BCMLINK BCMDMA BCMNET WIFIINFO WIFIROM CANCEL ABOUT CLEAR HALT\n");
     else if(equal(cmd,"mem"))shell_memory();
     else if(equal(cmd,"ticks")){logstr("PIT TICKS: ");logdec(timer_ticks());emit('\n');}
     else if(equal(cmd,"cpu"))log_cpu();
@@ -1397,6 +1436,7 @@ static void command_execute(char *line){
     else if(equal(cmd,"bcminfo"))shell_bcminfo();
     else if(equal(cmd,"bcmlink"))shell_bcmlink();
     else if(equal(cmd,"bcmdma"))shell_bcmdma();
+    else if(equal(cmd,"bcmnet"))shell_bcmnet();
     else if(equal(cmd,"wifiinfo"))shell_wifiinfo();
     else if(equal(cmd,"wifirom"))shell_wifirom();
     else if(equal(cmd,"nettest"))shell_nettest();
