@@ -205,6 +205,21 @@ static void shell_bcminfo(void){
     logstr("MAC LINK INDICATION: ");logstr(p.tx_status&8?"UP\n":"DOWN\n");
     logstr("NO DMA, MDIO TRANSACTIONS OR DISK WRITES\n");
 }
+static void shell_bcmlink(void){
+    struct bcm_link_result r;
+    int ok=bcm_pci_link_start(&r);
+    if(!ok){
+        static const char * const stages[]={"TARGET/BAR/POWER REFUSED","OWNERSHIP OR DMA ISOLATION REFUSED",
+            "MDIO CLOCK/ACCESS FAILED","UNKNOWN OR UNRESPONSIVE PHY","PHY RESET FAILED",
+            "ADVERTISEMENT FAILED","LINK STATUS READ FAILED","LINK UP","LINK DOWN","REBOOT REQUIRED"};
+        logstr("BCMLINK FAILED: ");logstr(stages[r.stage]);emit('\n');
+    }else{
+        logstr(r.stage==BCM_LINK_UP?"[OK] PHY LINK UP ":"PHY LINK NOT RESOLVED ");
+        logdec(r.link.mbps);logstr(" Mbps ");logstr(r.link.full_duplex?"FULL DUPLEX\n":"\n");
+    }
+    field("PHY ID: ",r.raw_phy);field("INITIAL BMCR: ",r.initial_bmcr);
+    logstr("LINK TEST ONLY; NO DMA OR DHCP. REBOOT BEFORE RETRY.\n");
+}
 static void shell_wifiinfo(void){
     struct ar9287_probe p;
     if(!ar9287_pci_probe(&p)){
@@ -1330,13 +1345,14 @@ static void command_execute(char *line){
         shell_volumes(disk);return;
     }
     if(next_word(&args)){logstr("UNEXPECTED COMMAND ARGUMENT\n");return;}
-    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO WIFIINFO WIFIROM CANCEL ABOUT CLEAR HALT\n");
+    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO BCMLINK WIFIINFO WIFIROM CANCEL ABOUT CLEAR HALT\n");
     else if(equal(cmd,"mem"))shell_memory();
     else if(equal(cmd,"ticks")){logstr("PIT TICKS: ");logdec(timer_ticks());emit('\n');}
     else if(equal(cmd,"cpu"))log_cpu();
     else if(equal(cmd,"pci"))shell_pci();
     else if(equal(cmd,"netdevices"))shell_netdevices();
     else if(equal(cmd,"bcminfo"))shell_bcminfo();
+    else if(equal(cmd,"bcmlink"))shell_bcmlink();
     else if(equal(cmd,"wifiinfo"))shell_wifiinfo();
     else if(equal(cmd,"wifirom"))shell_wifirom();
     else if(equal(cmd,"nettest"))shell_nettest();

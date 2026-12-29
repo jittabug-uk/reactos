@@ -42,4 +42,16 @@ struct bcm_probe {
 int bcm_probe_decode(uint32_t command,uint32_t bar0,uint32_t bar1,uint64_t *);
 int bcm_probe_read(struct bcm_control *,struct bcm_probe *);
 int bcm_pci_probe(struct bcm_probe *);
+/* Explicit link-only diagnostic; no MAC/DMA engines are enabled. */
+enum bcm_link_stage { BCM_LINK_REFUSED, BCM_LINK_ISOLATION, BCM_LINK_MDIO,
+    BCM_LINK_PHY_ID, BCM_LINK_RESET, BCM_LINK_ADVERTISE, BCM_LINK_WAIT,
+    BCM_LINK_UP, BCM_LINK_DOWN, BCM_LINK_REBOOT };
+struct bcm_link_result {
+    enum bcm_link_stage stage;
+    struct bcm_phy_link link;
+    uint32_t raw_phy;
+    uint16_t initial_bmcr;
+};
+int bcm_phy_start(struct bcm_control *,struct bcm_link_result *);
+int bcm_pci_link_start(struct bcm_link_result *);
 #endif

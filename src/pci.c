@@ -241,9 +241,7 @@ static int wifi_read_command(void *arg,uint16_t *cmd){
 /* PCI Express endpoint Device Status: Transactions Pending (bit 5).
  * Walk the complete capability list, rejecting invalid/cyclic lists
  * and duplicate/malformed PCIe capabilities. No config data writes. */
-static int wifi_pending(void *arg){
-    struct wifi_rom_context *c=arg;
-    const struct pci_device *d=c->d;
+static int pci_endpoint_pending(const struct pci_device *d){
     unsigned b=d->bus,s=d->slot,f=d->function;
     uint32_t cmd=config(b,s,f,4),head=config(b,s,f,0x34);
     if(cmd==UINT32_MAX||head==UINT32_MAX||!(cmd&(1u<<20)))return -1;
@@ -271,6 +269,10 @@ static int wifi_pending(void *arg){
     uint32_t status=config(b,s,f,pcie+8);
     if(status==UINT32_MAX||(status>>16)==UINT16_MAX)return -1;
     return !!(status&(1u<<21));
+}
+static int wifi_pending(void *arg){
+    struct wifi_rom_context *c=arg;
+    return pci_endpoint_pending(c->d);
 }
 static int wifi_clear_master(void *arg,uint16_t expected){
     struct wifi_rom_context *c=arg;
@@ -419,4 +421,131 @@ enum ar9287_gate ar9287_pci_rom(struct ar9287_rom *rom){
         return c.gate;
     }
     return AR_GATE_PCI;
+}
+
+/* Link-only ownership handoff. Do not reset the whole multifunction chip,
+ * touch EEPROM, start MAC engines, or enable DMA. Only the two MDIO MMIO
+ * registers may be written after exact identity, idle and firmware checks. */
+struct bcm_link_context {
+    const struct pci_device *d;
+    volatile uint8_t *mmio;
+    uint32_t bar,hi,chip;
+    uint16_t cmd;
+    uint64_t start;
+    int failed;
+};
+static uint32_t bcm_mmio(struct bcm_link_context *c,unsigned off){
+    return *(volatile uint32_t *)(c->mmio+off);
+}
+static int bcm_link_idle(struct bcm_link_context *c){
+    const struct pci_device *d=c->d;
+    unsigned b=d->bus,s=d->slot,f=d->function;
+    uint32_t cmd=config(b,s,f,4),chip;
+    if(c->failed||timer_ticks()-c->start>=6000||
+       cmd==UINT32_MAX||(uint16_t)cmd!=c->cmd||!(cmd&2u)||
+       config(b,s,f,0)!=0x16b514e4u||config(b,s,f,8)>>16!=0x0200u||
+       (config(b,s,f,0x0c)&0x007f0000u)||
+       config(b,s,f,0x10)!=c->bar||config(b,s,f,0x14)!=c->hi||
+       !passive_d0(b,s,f,cmd)||pci_endpoint_pending(d)!=0||
+       !bcm57785_chip_id(config(b,s,f,0x68),config(b,s,f,0xfc),&chip)||chip!=c->chip)
+        return 0;
+    /* SRAM page zero must be selected; bootcode configuration must
+     * explicitly describe copper and no ASF/APE management. */
+    uint32_t cfg=bcm_mmio(c,0x8b58u),state=config(b,s,f,0x70);
+    if(state==UINT32_MAX||(state&0x70000u)||
+       config(b,s,f,0x7c)!=0||bcm_mmio(c,0x7c)!=0||
+       bcm_mmio(c,0x8b54u)!=0x4b657654u||cfg==UINT32_MAX||
+       (cfg&0x2000b0u)!=0x10u)return 0;
+    /* RX, TX, host coalescing and both DMA engines must already be
+     * stopped, not in reset. Reject management and active MAC engines. */
+    static const unsigned off[]={0x45c,0x468,0x3c00,0x4800,0x4c00};
+    for(unsigned n=0;n<sizeof(off)/sizeof(off[0]);n++)
+        if(bcm_mmio(c,off[n])&3u)return 0;
+    uint32_t mac=bcm_mmio(c,0x400);
+    return mac!=UINT32_MAX&&!(mac&0x18fc0001u);
+}
+static void bcm_link_delay(void *arg,unsigned us){
+    struct bcm_link_context *c=arg;
+    if(c->failed)return;
+    /* 100 Hz PIT: round up and add one edge to ensure a minimum delay. */
+    uint64_t start=timer_ticks(),ticks=(us+9999u)/10000u+1u;
+    for(unsigned n=0;n<200000000u;n++){
+        if(timer_ticks()-start>=ticks)return;
+        __asm__ volatile("pause");
+    }
+    c->failed=1;
+}
+static int bcm_link_safe(struct bcm_link_context *c){
+    return (c->cmd&0x404u)==0x400u&&bcm_link_idle(c);
+}
+static int bcm_link_read(void *arg,unsigned reg,uint32_t *v){
+    struct bcm_link_context *c=arg;
+    if(!v||(reg!=BCM_MI_MODE&&reg!=BCM_MI_COMM)||!bcm_link_safe(c))return 0;
+    *v=bcm_mmio(c,reg);return 1;
+}
+static int bcm_link_write(void *arg,unsigned reg,uint32_t v){
+    struct bcm_link_context *c=arg;
+    if(!bcm_link_safe(c))return 0;
+    if(reg==BCM_MI_MODE){
+        if(v!=0x8000u&&(v!= (bcm_mmio(c,reg)&~BCM_MI_POLL)))return 0;
+    }else if(reg==BCM_MI_COMM){
+        if((v&0x3e00000u)!=0x200000u||
+           (bcm_mmio(c,reg)&BCM_MI_BUSY))return 0;
+        unsigned op=v&0x0c000000u,phyreg=(v>>16)&31u;
+        if(!(v&BCM_MI_BUSY)||(v&0xd0000000u)||
+           (op!=0x08000000u&&op!=0x04000000u))return 0;
+        if(op==0x04000000u&&phyreg!=0&&phyreg!=4&&phyreg!=9&&phyreg!=0x18)return 0;
+    }else return 0;
+    *(volatile uint32_t *)(c->mmio+reg)=v;
+    __asm__ volatile("":::"memory");
+    return bcm_mmio(c,reg)!=UINT32_MAX;
+}
+int bcm_pci_link_start(struct bcm_link_result *r){
+    static int attempted;
+    if(!r)return 0;
+    *r=(struct bcm_link_result){.stage=BCM_LINK_REFUSED};
+    if(attempted){r->stage=BCM_LINK_REBOOT;return 0;}
+    for(unsigned i=0;i<count;i++){
+        const struct pci_device *d=&devices[i];
+        if(d->vendor!=0x14e4||d->device_id!=0x16b5||d->class_code!=2||
+           d->subclass||d->header||d->function)continue;
+        unsigned b=d->bus,s=d->slot,f=d->function;
+        uint32_t cmd=config(b,s,f,4),bar=config(b,s,f,0x10),
+            hi=config(b,s,f,0x14),chip;
+        uint64_t base;
+        if(config(b,s,f,0)!=0x16b514e4u||bar!=d->bar0||
+           !bcm_probe_decode(cmd,bar,hi,&base)||!passive_d0(b,s,f,cmd)||
+           !bcm57785_chip_id(config(b,s,f,0x68),config(b,s,f,0xfc),&chip))return 0;
+        volatile uint8_t *mmio=vm_mmio_map_bcm(base);
+        if(!mmio)return 0;
+        struct bcm_link_context c={.d=d,.mmio=mmio,.bar=bar,.hi=hi,.chip=chip,
+            .cmd=(uint16_t)cmd,.start=timer_ticks()};
+        r->stage=BCM_LINK_ISOLATION;
+        int ok=0;
+        if(bcm_link_idle(&c)){
+            bcm_link_delay(&c,10000);
+            if(bcm_link_idle(&c)){
+                /* Compare-and-update only the 16-bit command, leaving
+                 * adjacent PCI status W1C flags untouched. */
+                uint32_t old=inl(0xcf8);select_config(d,4);
+                if((uint16_t)inl(0xcfc)==c.cmd){
+                    uint16_t next=(uint16_t)((c.cmd&~4u)|0x400u);
+                    attempted=1;
+                    __asm__ volatile("outw %0,%1"::"a"(next),"Nd"((uint16_t)0xcfc));
+                    if((uint16_t)inl(0xcfc)==next)c.cmd=next;
+                }
+                outl(0xcf8,old);
+                bcm_link_delay(&c,10000);
+                if(bcm_link_safe(&c)){
+                    attempted=1;
+                    struct bcm_control control={&c,bcm_link_read,bcm_link_write,bcm_link_delay,0};
+                    ok=bcm_phy_start(&control,r);
+                    if(!bcm_link_safe(&c)){r->stage=BCM_LINK_ISOLATION;ok=0;}
+                }
+            }
+        }
+        vm_mmio_unmap();
+        return ok;
+    }
+    return 0;
 }

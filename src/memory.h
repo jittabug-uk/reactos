@@ -20,4 +20,5 @@ volatile uint8_t *vm_mmio_map_rw(uint64_t base,uint32_t length);
 /* Read-only AR9287 control window with just host/RTC pages writable. */
 volatile uint8_t *vm_mmio_map_ar9287(uint64_t base);
 void vm_mmio_unmap(void);
+volatile uint8_t *vm_mmio_map_bcm(uint64_t base);
 #endif

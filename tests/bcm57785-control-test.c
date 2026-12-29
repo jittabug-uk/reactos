@@ -5,8 +5,8 @@
 struct fixture {
     uint32_t mode, cmd, a,b, mi,tx;
     uint16_t phy[32];
-    unsigned busy, writes, transactions, delays, status_reads;
-    int stuck, stuck_after_submit, miss, refuse_mode, bad_read, latch_low, drop_last;
+    unsigned busy, writes, transactions, delays, status_reads, reset_reads;
+    int stuck, stuck_after_submit, miss, refuse_mode, bad_read, latch_low, drop_last, auto_reset, reset_stuck;
 };
 static int read_mock(void *v,unsigned reg,uint32_t *out){
     struct fixture *f=v;
@@ -36,6 +36,7 @@ static int write_mock(void *v,unsigned reg,uint32_t val){
         f->phy[r]=(uint16_t)val;f->cmd=val;
     }else{
         assert((val&0x0c000000u)==0x08000000u);
+        if(r==0&&f->auto_reset&&(f->phy[0]&0x8000u)&&!f->reset_stuck&&++f->reset_reads==2)f->phy[0]=0x1140u;
         uint16_t data=f->phy[r];
         if(r==1){
             f->status_reads++;
@@ -46,7 +47,7 @@ static int write_mock(void *v,unsigned reg,uint32_t val){
     return 1;
 }
 static void delay_mock(void *v,unsigned us){
-    struct fixture *f=v;assert(us==10||us==80);f->delays++;
+    struct fixture *f=v;assert(us==10||us==80||us==1000||us==10000||us==100000);f->delays++;
 }
 static struct bcm_control make_control(struct fixture *f){
     return (struct bcm_control){f,read_mock,write_mock,delay_mock,0};
@@ -95,6 +96,20 @@ int main(void){
     assert(!bcm_probe_decode(2,0xf0000004,1,&base));
     assert(!bcm_probe_decode(2,0xf0001000,0,&base));
     assert(!bcm_probe_decode(2,0xf0000001,0,&base));
+    /* Exact copper PHY, reset self-clear, advertised capabilities and link. */
+    struct bcm_link_result lr;
+    setup(&f);c=make_control(&f);f.phy[3]=0x5e41;f.phy[0]=0x0800;
+    f.phy[1]=0x790c|0x20;f.phy[15]=0x2000;f.auto_reset=1;
+    assert(bcm_phy_start(&c,&lr)&&lr.stage==BCM_LINK_UP&&lr.link.mbps==1000);
+    assert(lr.initial_bmcr==0x0800&&f.mode==0x8000&&f.phy[0]==0x1200&&
+           f.phy[4]==0x1e1&&f.phy[9]==0x200&&f.phy[0x18]==2);
+    setup(&f);c=make_control(&f);
+    assert(!bcm_phy_start(&c,&lr)&&lr.stage==BCM_LINK_PHY_ID&&f.transactions==2);
+    setup(&f);c=make_control(&f);f.phy[3]=0x5e41;f.auto_reset=1;f.reset_stuck=1;
+    assert(!bcm_phy_start(&c,&lr)&&lr.stage==BCM_LINK_RESET&&f.phy[4]==0x1e1);
+    setup(&f);c=make_control(&f);f.phy[3]=0x5e41;f.auto_reset=1;
+    f.phy[1]=0x7908;f.phy[15]=0x2000;
+    assert(bcm_phy_start(&c,&lr)&&lr.stage==BCM_LINK_DOWN&&!lr.link.link_up);
     puts("BCM57785 CONTROL: MDIO, link resolution, timeout quarantine, passive BAR and MAC checks passed");
     return 0;
 }

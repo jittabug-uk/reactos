@@ -1,3 +1,36 @@
+## BCM57785 physical link-only checkpoint
+
+The Acer v0.23-dev desktop boots, but a known-working cable/router has no
+link light. The prior Broadcom path was passive only. The explicit
+`BCMLINK` console command now attempts a one-shot PHY bring-up without
+starting any MAC, transmit, receive, or DMA engine. It does not run at boot.
+It checks exact PCI identity/ASIC, D0 and BAR, endpoint capabilities and
+pending transactions, idle engines, and the bootcode's copper/no-management
+configuration in SRAM. It disables PCI bus mastering and masks INTx with a
+16-bit command write and checks the result. Only the MDIO MMIO page is
+writable; the other mapped pages remain read-only. It selects the CPMU
+management clock, verifies the copper PHY identifier, performs bounded PHY
+reset, clears the PHY power shadow, advertises supported 10/100 and full
+duplex gigabit modes, restarts autonegotiation and polls the resolved link.
+Failure reports its stage; do not repeat a write attempt until reboot.
+No EEPROM access, global chip reset, disk write, DMA, DHCP or Wi-Fi change.
+This assumes firmware left the chip in a usable D0, quiescent state; if it
+did not, the command deliberately refuses rather than bypassing ownership.
+A resolved PHY link is not yet working Ethernet packet transport.
+
+Reference for register facts and sequence: Linux v6.12
+[drivers/net/ethernet/broadcom/tg3.c](https://github.com/torvalds/linux/blob/v6.12/drivers/net/ethernet/broadcom/tg3.c)
+and [tg3.h](https://github.com/torvalds/linux/blob/v6.12/drivers/net/ethernet/broadcom/tg3.h):
+CPMU MDIO clock, PHY identity, copper power, BMCR reset, advertisement and
+link restart. Linux tg3 is GPL-2.0; the new code is an independently
+written Clause 22 sequence using the existing Ninja callbacks, not a
+copy of Linux driver implementation or firmware. Existing OpenBSD
+notices remain intact. Host fixture checks reset, negotiation, unknown
+PHY refusal, reset timeout and cable-down outcomes; actual Acer hardware
+must still be tested.
+
+---
+
 # Physical USB checkpoint — v0.23 development
 
 The Acer Aspire 5750 build #35 reported `HUBS UNSUPPORTED`. Explicit
