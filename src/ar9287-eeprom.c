@@ -57,14 +57,54 @@ int ar9287_revision(uint32_t srev,uint8_t *rev){
     *rev=(uint8_t)((srev>>8)&15u);return 1;
 }
 /* Register definitions from athnreg.h / ar5008reg.h. No active
- * receiver, transmitter, PHY, interrupts or bus mastering may be present. */
+ * receiver, transmitter, PHY or interrupts may be present during
+ * ownership handoff. Actual EEPROM I/O additionally requires BME off. */
+enum ar9287_gate ar9287_idle_gate(uint32_t cmd,uint32_t rtc,uint32_t cr,
+    uint32_t ier,uint32_t txe,uint32_t phy){
+    if(cmd==UINT32_MAX||!(cmd&2u))return AR_GATE_PCI;
+    if(rtc==UINT32_MAX||(rtc&15u)!=2u)return AR_GATE_ASLEEP;
+    if(cr==UINT32_MAX||ier==UINT32_MAX||txe==UINT32_MAX||phy==UINT32_MAX||
+       (cr&4u)||(ier&1u)||(txe&0x3ffu)||phy!=0)return AR_GATE_ACTIVE;
+    return AR_GATE_OK;
+}
 enum ar9287_gate ar9287_rom_gate(uint32_t cmd,uint32_t rtc,uint32_t cr,
     uint32_t ier,uint32_t txe,uint32_t phy){
     if(cmd==UINT32_MAX||!(cmd&2u))return AR_GATE_PCI;
     if(cmd&4u)return AR_GATE_MASTER;
-    if(rtc==UINT32_MAX||(rtc&15u)!=2u)return AR_GATE_ASLEEP;
-    if(cr==UINT32_MAX||ier==UINT32_MAX||txe==UINT32_MAX||phy==UINT32_MAX||
-       (cr&4u)||(ier&1u)||(txe&0x3ffu)||phy!=0)return AR_GATE_ACTIVE;
+    return ar9287_idle_gate(cmd,rtc,cr,ier,txe,phy);
+}
+/* No new bus master transactions may be initiated. Require device engines
+ * idle before any change, and a bounded, stable PCIe transaction drain
+ * both before and after clearing the command bit. */
+enum ar9287_gate ar9287_dma_handoff(const struct ar9287_handoff_io *o,int *disabled){
+    if(!disabled)return AR_GATE_PCI;
+    *disabled=0;
+    if(!o||!o->idle||!o->command||!o->clear_master||!o->pending||!o->wait)
+        return AR_GATE_PCI;
+    uint16_t original,actual;
+    if(!o->command(o->ctx,&original)||original==UINT16_MAX||!(original&2u))
+        return AR_GATE_PCI;
+    for(unsigned phase=0;phase<2;phase++){
+        unsigned quiet=0;
+        uint16_t expected=phase?(uint16_t)(original&~4u):original;
+        for(unsigned i=0;i<25;i++){
+            if(!o->command(o->ctx,&actual)||actual!=expected)return AR_GATE_PCI;
+            enum ar9287_gate g=o->idle(o->ctx);
+            if(g!=AR_GATE_OK)return g;
+            int pending=o->pending(o->ctx);
+            if(pending<0)return AR_GATE_PCIE;
+            quiet=pending?0:quiet+1;
+            if(quiet==2)break;
+            if(!o->wait(o->ctx))return AR_GATE_TIMEOUT;
+        }
+        if(quiet!=2)return AR_GATE_DRAIN;
+        if(!phase&&(original&4u)){
+            if(!o->clear_master(o->ctx,original))return AR_GATE_DMA_DISABLE;
+            if(!o->command(o->ctx,&actual)||actual!=(uint16_t)(original&~4u))
+                return AR_GATE_DMA_DISABLE;
+            *disabled=1;
+        }
+    }
     return AR_GATE_OK;
 }
 static int rd(const struct ar9287_rom_io *o,unsigned r,uint32_t *v){

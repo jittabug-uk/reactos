@@ -35,7 +35,78 @@ static void seed(int swapped){
     if(swapped){for(unsigned i=6;i<=9;i++)w[i]=swap(w[i]);}
     uint16_t sum=0;for(unsigned i=0;i<AR9287_ROM_WORDS;i++)sum^=w[i];w[1]=(uint16_t)~sum;
 }
+struct handoff_model {
+    uint16_t cmd;
+    unsigned writes,waits,reads;
+    enum ar9287_gate gate;
+    int pending,after_pending,fail_clear,ignore_clear,fail_wait,changed;
+};
+static enum ar9287_gate h_idle(void *ctx){return ((struct handoff_model *)ctx)->gate;}
+static int h_command(void *ctx,uint16_t *out){
+    struct handoff_model *m=ctx;
+    *out=m->cmd;
+    return 1;
+}
+static int h_clear(void *ctx,uint16_t expected){
+    struct handoff_model *m=ctx;
+    assert(m->gate==AR_GATE_OK&&expected==m->cmd&&(expected&4u));
+    assert(m->reads>=2&&m->waits>=1);
+    m->writes++;
+    if(m->fail_clear)return 0;
+    if(!m->ignore_clear)m->cmd&=(uint16_t)~4u;
+    return 1;
+}
+static int h_pending(void *ctx){
+    struct handoff_model *m=ctx;
+    m->reads++;
+    int pending=m->writes?m->after_pending:m->pending;
+    if(pending==2)return m->reads<3;
+    return pending;
+}
+static int h_wait(void *ctx){
+    struct handoff_model *m=ctx;
+    m->waits++;
+    if(m->changed)m->cmd^=0x100u;
+    return !m->fail_wait;
+}
+static void handoff_tests(void){
+    struct handoff_model m;
+    const struct ar9287_handoff_io io={&m,h_idle,h_command,h_clear,h_pending,h_wait};
+    int off=0;
+    m=(struct handoff_model){.cmd=0x407};
+    assert(ar9287_dma_handoff(&io,&off)==AR_GATE_OK&&off&&m.cmd==0x403&&m.writes==1&&m.reads==4);
+    m=(struct handoff_model){.cmd=0x403};
+    assert(ar9287_dma_handoff(&io,&off)==AR_GATE_OK&&!off&&!m.writes);
+    m=(struct handoff_model){.cmd=0x407,.gate=AR_GATE_ACTIVE};
+    assert(ar9287_dma_handoff(&io,&off)==AR_GATE_ACTIVE&&!off&&!m.writes);
+    m=(struct handoff_model){.cmd=0x407,.gate=AR_GATE_ASLEEP};
+    assert(ar9287_dma_handoff(&io,&off)==AR_GATE_ASLEEP&&!off&&!m.writes);
+    m=(struct handoff_model){.cmd=0x407,.pending=-1};
+    assert(ar9287_dma_handoff(&io,&off)==AR_GATE_PCIE&&!off&&!m.writes);
+    m=(struct handoff_model){.cmd=0x407,.pending=1};
+    assert(ar9287_dma_handoff(&io,&off)==AR_GATE_DRAIN&&!off&&!m.writes&&m.reads==25);
+    m=(struct handoff_model){.cmd=0x407,.pending=2};
+    assert(ar9287_dma_handoff(&io,&off)==AR_GATE_OK&&off&&m.writes==1&&m.reads==6);
+    m=(struct handoff_model){.cmd=0x407,.after_pending=1};
+    assert(ar9287_dma_handoff(&io,&off)==AR_GATE_DRAIN&&off&&m.writes==1&&m.cmd==0x403);
+    m=(struct handoff_model){.cmd=0x407,.after_pending=-1};
+    assert(ar9287_dma_handoff(&io,&off)==AR_GATE_PCIE&&off&&m.writes==1);
+    m=(struct handoff_model){.cmd=0x407,.fail_clear=1};
+    assert(ar9287_dma_handoff(&io,&off)==AR_GATE_DMA_DISABLE&&!off&&m.writes==1);
+    m=(struct handoff_model){.cmd=0x407,.ignore_clear=1};
+    assert(ar9287_dma_handoff(&io,&off)==AR_GATE_DMA_DISABLE&&!off&&m.writes==1);
+    m=(struct handoff_model){.cmd=0x407,.changed=1};
+    assert(ar9287_dma_handoff(&io,&off)==AR_GATE_PCI&&!off&&!m.writes);
+    m=(struct handoff_model){.cmd=0x407,.fail_wait=1};
+    assert(ar9287_dma_handoff(&io,&off)==AR_GATE_TIMEOUT&&!off&&!m.writes);
+    m=(struct handoff_model){.cmd=0xffff};
+    assert(ar9287_dma_handoff(&io,&off)==AR_GATE_PCI&&!off&&!m.writes);
+    assert(ar9287_idle_gate(6,2,0,0,0,0)==AR_GATE_OK);
+    assert(ar9287_idle_gate(6,2,0,0,0,1)==AR_GATE_ACTIVE);
+    puts("PASS: AR9287 idle-only bus master handoff, stable PCIe drain, refusal and readback fault cases");
+}
 int main(void){
+    handoff_tests();
     uint8_t rev;
     assert(ar9287_revision(0x1812ff,&rev)&&rev==2);
     assert(ar9287_rom_gate(2,2,0,0,0,0)==AR_GATE_OK);

@@ -219,6 +219,7 @@ static void shell_wifiinfo(void){
 static void shell_wifirom(void){
     struct ar9287_rom rom={0};
     enum ar9287_gate g=ar9287_pci_rom(&rom);
+    if(rom.master_disabled)logstr("[OK] AR9287 PCI BUS MASTER DISABLED; LEFT DISABLED\n");
     if(g!=AR_GATE_OK||!rom.valid){
         logstr("WIFIROM REFUSED: ");
         switch(g){
@@ -229,6 +230,9 @@ static void shell_wifirom(void){
         case AR_GATE_MAP: logstr("MMIO PAGE MAP REFUSED");break;
         case AR_GATE_ROM_BUSY: logstr("EEPROM BUSY, PROTECTED OR UNAVAILABLE");break;
         case AR_GATE_TIMEOUT: logstr("SAFE WAIT EXPIRED");break;
+        case AR_GATE_PCIE: logstr("PCI EXPRESS CAPABILITY UNREADABLE OR UNSUPPORTED");break;
+        case AR_GATE_DRAIN: logstr("PCI EXPRESS TRANSACTIONS STILL PENDING");break;
+        case AR_GATE_DMA_DISABLE: logstr("PCI BUS MASTER DISABLE NOT VERIFIED");break;
         case AR_GATE_REBOOT: logstr("ONE EEPROM ATTEMPT PER BOOT");break;
         default: logstr("EEPROM READ OR VALIDATION FAILED");break;
         }

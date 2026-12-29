@@ -722,9 +722,14 @@ ISO and the boot disk). This product includes software developed by Bill Paul.
   version, MAC and chain masks, and refuses on timeout, protection,
   absence or lost ownership. It does not activate the RF, set calibration
   values, scan SSIDs or associate. The EEPROM transaction is exposed through explicit `WIFIROM` only
-  on the exact already-decoded D0 device, with bus mastering disabled,
-  the PHY inactive, RX/TX and IRQs off, valid silicon ID and a bounded
-  read-only mapping. One attempted transaction per boot. No reset/wake or
+  on the exact already-decoded D0 device, with the PHY inactive, RX/TX and IRQs off, valid silicon ID and a bounded
+  read-only mapping. If firmware left PCI bus mastering enabled, the
+  explicit command now attempts a guarded idle-only ownership handoff:
+  verify PCIe endpoint capability and two separated no-pending samples,
+  clear only PCI command bit 2 by 16-bit write, verify command readback,
+  then verify idle PCIe again. Bus mastering remains off; no register
+  programming, reset or radio activation. Refuse on active/unknown state,
+  lost configuration, pending transactions or timeout. One attempted transaction per boot. No reset/wake or
   radio activation is attempted. Physical EEPROM operation is unverified.
 
 Upstream source provenance (OpenBSD src blob SHA):
@@ -754,3 +759,15 @@ even if the MMIO mapping fails. No PCI resource enabling or register
 writes are implied by this diagnostic. `WIFIROM` attempts read-only EEPROM
 validation with the above guards and reports why it refused, if applicable.
 The physical Ethernet link and Wi-Fi association remain unverified.
+
+
+### Acer Aspire 5750 build 42 follow-up
+
+The physical `WIFIROM` command reported PCI bus master enabled. That is
+an ownership refusal, not an EEPROM checksum failure. The handoff
+above addresses this result without disabling the EEPROM safety checks.
+PCIe Device Status Transactions Pending is checked both before and
+after the isolated PCI command change. Unexpected or uncertain state
+still fails closed. The existing OpenBSD-derived EEPROM reader remains
+unchanged; handoff sequencing is covered by host models. Real EEPROM
+validation and network link/association are not yet verified.

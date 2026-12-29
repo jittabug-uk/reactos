@@ -16,11 +16,27 @@ struct ar9287_rom {
     uint16_t words[AR9287_ROM_WORDS];
     uint16_t version,length,regulatory[2];
     uint8_t mac[6],rx_mask,tx_mask,revision,swapped;
-    int valid,fault;
+    int valid,fault,master_disabled;
 };
 enum ar9287_gate { AR_GATE_OK, AR_GATE_PCI, AR_GATE_MASTER, AR_GATE_ASLEEP,
     AR_GATE_ACTIVE, AR_GATE_MAP, AR_GATE_ROM_BUSY, AR_GATE_ROM_INVALID,
-    AR_GATE_TIMEOUT, AR_GATE_REBOOT };
+    AR_GATE_TIMEOUT, AR_GATE_REBOOT, AR_GATE_PCIE, AR_GATE_DRAIN,
+    AR_GATE_DMA_DISABLE };
+/* Explicit ownership handoff: idle() verifies hardware state without
+ * requiring BME=0. clear_master() must compare the live command and
+ * change only BME, then verify readback. pending() returns -1 on error,
+ * 0 for no pending PCIe transactions, 1 for pending. */
+struct ar9287_handoff_io {
+    void *ctx;
+    enum ar9287_gate (*idle)(void *);
+    int (*command)(void *,uint16_t *);
+    int (*clear_master)(void *,uint16_t);
+    int (*pending)(void *);
+    int (*wait)(void *);
+};
+enum ar9287_gate ar9287_idle_gate(uint32_t cmd,uint32_t rtc,uint32_t cr,
+    uint32_t ier,uint32_t txe,uint32_t phy);
+enum ar9287_gate ar9287_dma_handoff(const struct ar9287_handoff_io *,int *disabled);
 enum ar9287_gate ar9287_rom_gate(uint32_t cmd,uint32_t rtc,uint32_t cr,
     uint32_t ier,uint32_t txe,uint32_t phy);
 enum ar9287_gate ar9287_pci_rom(struct ar9287_rom *);
