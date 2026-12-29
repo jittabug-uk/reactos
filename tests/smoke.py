@@ -174,7 +174,7 @@ with (out/"qemu.log").open("wb") as qlog:
                     wait_markers(q,["bcmdma\nBCMDMA REFUSED: LINK INITIALIZATION REQUIRED OR REFUSED\nNO DMA ADDRESSES PUBLISHED; NO PACKETS SENT.\nNINJA> "],10,start)
                     start=len(content())
                     send_command(io,"bcmnet")
-                    wait_markers(q,["bcmnet\nBCMNET BUILD 65: GUARDED RESET AND POLLING ETHERNET\nBCMNET REFUSED: LINK INITIALIZATION REFUSED\nNO ETHERNET SESSION STARTED\nNINJA> "],10,start)
+                    wait_markers(q,["bcmnet\nBCMNET BUILD 66: GUARDED RESET AND POLLING ETHERNET\nBCMNET REFUSED: LINK INITIALIZATION REFUSED\nNO ETHERNET SESSION STARTED\nNINJA> "],10,start)
                     start=len(content())
                     send_command(io,"wifiinfo")
                     wait_markers(q,["wifiinfo\nWIFIINFO REFUSED: NO SAFE AR9287 MMIO MAPPING\nNINJA> "],10,start)

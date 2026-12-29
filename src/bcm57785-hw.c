@@ -194,7 +194,7 @@ int bcm_hw_stage(struct bcm_hw *h,const struct bcm_hw_io *io,
        !stage_write(h,BCM_MMIO,RX_JUMBO_MB,0)||
        !stage_write(h,BCM_MMIO,0x30c,0))return fail(h);
     h->phase="STANDARD RX RCB";
-    if(!rcb(h,BCM_MMIO,RX_STD_RCB,base+offsetof(struct bcm_dma,rx),(BCM_RX_COUNT<<16)|(1518u<<2),0x6000))return fail(h);
+    if(!rcb(h,BCM_MMIO,RX_STD_RCB,base+offsetof(struct bcm_dma,rx),BCM_STD_RCB_FLAGS,0x6000))return fail(h);
     h->phase="SEND AND RETURN RCB";
     if(!rcb(h,BCM_SRAM,TX_RCB,base+offsetof(struct bcm_dma,tx),BCM_TX_COUNT<<16,0x4000)||
        !rcb(h,BCM_SRAM,RETURN_RCB,base+offsetof(struct bcm_dma,ret),BCM_RX_COUNT<<16,0))return fail(h);
@@ -239,7 +239,7 @@ static int verify_staged(struct bcm_hw *h,uint32_t chip){
        !stage_expect(h,BCM_MMIO,0x2440,0)||!stage_expect(h,BCM_MMIO,0x2444,0)||
        !stage_expect(h,BCM_MMIO,RX_JUMBO_MB,0)||
        !stage_rcb_expect(h,BCM_MMIO,RX_STD_RCB,base+offsetof(struct bcm_dma,rx),
-                         (BCM_RX_COUNT<<16)|(1518u<<2),0x6000))return 0;
+                         BCM_STD_RCB_FLAGS,0x6000))return 0;
     for(unsigned i=0;i<SEND_RINGS;i++)
         if(!stage_rcb_expect(h,BCM_SRAM,TX_RCB+16*i,
              i?0:base+offsetof(struct bcm_dma,tx),i?DISABLED:BCM_TX_COUNT<<16,i?0:0x4000)||
@@ -360,7 +360,12 @@ static int run_settle(struct bcm_hw *h,const struct bcm_run_io *r,
     }
     return 0;
 }
+/* Default station/broadcast reception, no promiscuous/multicast hash.
+ * TG3 disables rules 0/1 and clears 4..7 on 5705+; leave 2/3 alone
+ * as in TG3. Rule enable is bit 31; zero is disabled. */
 static const struct {unsigned reg;uint32_t v;} mac_config[]={
+    {0x470,0},{0x474,0},{0x478,0},{0x47c,0},
+    {0x480,0},{0x488,0},{0x4a0,0},{0x4a8,0},{0x4b0,0},{0x4b8,0},
     {0x43c,1518},{0x464,0x2620},{0x500,8},{0x2010,0x181},
     {0x2018,0x007bffff},{0x2014,1},{0xc0c,0x007bffff},{0xc08,3},{0x504,1}
 };
@@ -488,6 +493,9 @@ int bcm_hw_stop(struct bcm_hw *h,const struct bcm_run_io *r){
     bcm_hw_quarantine(h);
     if(!r->set_master(r->ctx,0))return 0;
     if(!h->io.read||!h->io.write||!r->owned(r->ctx))return 0;
+    uint32_t grc;
+    if(!read_reg(h,BCM_MMIO,GRC_MODE,&grc))return 0;
+    if(grc==BCM_GRC_LIVE_MODE&&!run_write(h,r,GRC_MODE,BCM_GRC_DMA_MODE))return 0;
     static const unsigned regs[]={0x468,0x45c,0x400,0x2c00,0x2000,0x2400,
         0x2800,0x3000,0x1400,0x1800,0x0c00,0x4800,0x1000,0x1c00,0x3c00,0x4c00};
     for(unsigned i=0;i<sizeof(regs)/sizeof(regs[0]);i++){
@@ -524,7 +532,7 @@ int bcm_hw_start(struct bcm_hw *h,const struct bcm_hw_io *io,const struct bcm_ru
     h->io=*io;h->chip_id=chip;h->phase="BUFFER MANAGER AND FTQ";
     /* No host DMA yet. Buffer manager and flow-through queues first. */
     static const struct {unsigned reg;uint32_t v;} init[]={
-        {0x6800,0x04120034},{0x4410,0},{0x4414,0x2a},{0x4418,0xa0}
+        {0x6800,BCM_GRC_DMA_MODE},{0x4410,0},{0x4414,0x2a},{0x4418,0xa0}
     };
     for(unsigned i=0;i<sizeof(init)/sizeof(init[0]);i++)
         if(!pre_dma_owned(h,r)||!run_write(h,r,init[i].reg,init[i].v))goto bad;
@@ -563,6 +571,9 @@ int bcm_hw_start(struct bcm_hw *h,const struct bcm_hw_io *io,const struct bcm_ru
        !mac_backoff(h,r,backoff,0))goto bad;
     for(unsigned i=0;i<sizeof(mac_config)/sizeof(mac_config[0]);i++)
         if(!mac_config_check(h,r,mac_config[i].reg,mac_config[i].v,0))goto bad;
+    h->phase="HOST STACK READY";
+    if(!pre_dma_owned(h,r)||!run_write(h,r,GRC_MODE,BCM_GRC_LIVE_MODE)||
+       !pre_dma_owned(h,r))goto bad;
     h->phase="PCI BUS MASTER ENABLE";
     uint32_t ftq;
     if(!buffer_manager_ready(h,r)||
@@ -615,4 +626,23 @@ bad:
     if(r->record_failure)r->record_failure(r->ctx);
     bcm_hw_stop(h,r);
     return 0;
+}
+
+/* TG3's periodic MAC statistics reads separate wire-side MAC activity
+ * from host DMA indices. Never write counters, never use them as a DMA
+ * safety proof; an unreadable counter is unavailable, not zero. */
+void bcm_hw_mac_counters(struct bcm_hw *h,struct bcm_mac_counters *out){
+    static const unsigned reg[BCM_MAC_COUNTER_COUNT]={
+        0x86c,0x874,0x88c,0x894,0x898,0x224c,0x2250
+    };
+    if(!out)return;
+    *out=(struct bcm_mac_counters){0};
+    if(!h||h->state!=BCM_HW_LIVE||h->rings.fault)return;
+    for(unsigned i=0;i<BCM_MAC_COUNTER_COUNT;i++){
+        uint32_t v;
+        if(!h->io.ready(h->io.ctx))return;
+        if(read_reg(h,BCM_MMIO,reg[i],&v)){
+            out->value[i]=v;out->valid|=1u<<i;
+        }
+    }
 }

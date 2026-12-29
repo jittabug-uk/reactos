@@ -63,6 +63,10 @@ static int peer_send(void *ctx,const uint8_t *p,size_t length){
     if(peer->tx_fault)return -1;
     if(length>=42&&get16(p+12)==0x0806)peer->arp++;
     unsigned type=dhcp_type(p,length);
+    if(type==1||type==3){
+        static const uint8_t broadcast[]={255,255,255,255,255,255};
+        assert(!memcmp(p,broadcast,6)&&!memcmp(p+6,client_mac,6));
+    }
     if(type==1){peer->discover++;if(!peer->silent)reply(peer,p,2);}
     if(type==3){peer->request++;if(!peer->silent)reply(peer,p,5);}
     return 0;
@@ -164,8 +168,9 @@ static int bcm_peer_bell(void *ctx,enum bcm_mailbox mb,unsigned index){
         assert(rx!=p->rx_prod&&(ret+1)%BCM_RX_COUNT!=p->ret_cons);
         struct bcm_rx_bd b=bcm_dma_fixture.rx[rx];
         unsigned id=b.index_len>>16;
+        assert(b.type_flags==4&&(b.index_len&0xffff)==BCM_RX_DMA_BYTES);
         assert(id<BCM_RX_BUFFERS&&b.addr_lo==0x400000+offsetof(struct bcm_dma,rx_buf)+id*BCM_BUF_BYTES);
-        assert(p->peer.length+4<=BCM_BUF_BYTES);
+        assert(p->peer.length+4<=BCM_RX_DMA_BYTES);
         memcpy(bcm_dma_fixture.rx_buf[id],p->peer.frame,p->peer.length);
         memset(bcm_dma_fixture.rx_buf[id]+p->peer.length,0,4);
         b.index_len=(id<<16)|(uint32_t)(p->peer.length+4);
@@ -192,6 +197,8 @@ static void test_bcm_link(void){
     assert(network_link_poll(&lease)==NETWORK_LINK_LEASED);
     assert(p.peer.discover&&p.peer.request&&p.peer.arp);
     assert(!memcmp(lease.address,address,4)&&!memcmp(lease.gateway,gateway,4));
+    assert(bcm_rings_poll(&bcm_rings_fixture));
+    assert(bcm_rings_fixture.tx_completed==bcm_rings_fixture.tx_submitted&&bcm_rings_fixture.rx_delivered>=2);
     network_link_stop();bcm_rings_detach(&bcm_rings_fixture);
     puts("PASS: BCM57785 RAM descriptor transport carries real lwIP DHCP exchange");
 }

@@ -11,6 +11,8 @@
 #define BCM_TX_COUNT 512u
 #define BCM_RX_COUNT 512u
 #define BCM_BUF_BYTES 2048u
+/* Standard receive DMA transfer limit, independent of backing stride. */
+#define BCM_RX_DMA_BYTES 1536u
 #define BCM_MAX_FRAME 1514u
 #define BCM_MIN_FRAME 14u
 #define BCM_RX_BUFFERS (BCM_RX_COUNT - 1u)
@@ -41,6 +43,8 @@ struct bcm_rings {
     struct bcm_ring_io io;
     uint32_t phys, cookie[BCM_RX_BUFFERS], next_cookie;
     unsigned tx_prod, tx_cons, rx_prod, rx_cons, ret_cons, rx_inflight;
+    uint32_t tx_submitted,tx_completed,rx_fetched,rx_completed,rx_delivered,rx_dropped;
+    unsigned ret_prod;
     /* 0: free, 1: descriptor offered, 2: descriptor fetched by NIC */
     uint8_t rx_owner[BCM_RX_BUFFERS];
     uint16_t rx_id[BCM_RX_COUNT];
@@ -51,6 +55,8 @@ struct bcm_rings {
 int bcm_rings_prepare(struct bcm_rings *, volatile struct bcm_dma *, uint64_t phys,
                       const struct bcm_ring_io *);
 int bcm_rings_link(struct bcm_rings *, const uint8_t mac[6], struct network_link *);
+/* Read final indices without publishing or consuming a descriptor. */
+int bcm_rings_poll(struct bcm_rings *);
 void bcm_rings_detach(struct bcm_rings *); /* blocks callbacks; NOT a device shutdown */
 int bcm_legacy_status(const volatile uint32_t words[8], struct bcm_snapshot *);
 #endif

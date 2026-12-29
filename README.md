@@ -1517,3 +1517,60 @@ difference for all queue modes on A0 and B0, receive
 engine incompatibilities, send initiator error status,
 live drift/quarantine and stuck stop. Successful model TX/RX
 does not establish physical DMA or wire traffic.
+
+### Build 66: packet path and host-stack readiness
+
+Physical Build 65: BCM57785 B0 DMA online at 1000 Mbps, TX producer
+4 / TX hardware consumer 4, RX completion consumer 0, DHCP no lease,
+safe shutdown. This establishes descriptor consumption, not Ethernet
+wire transmission. Preserve all of Build 65's reset, PHY, ownership,
+queue mode, DMA addresses, status and shutdown guards.
+
+Audit: Linux TG3 v6.12 (tg3_init_rings, tg3_reset_hw, tg3_rx,
+__tg3_set_rx_mode, tg3_periodic_fetch_stats, tg3.h) and OpenBSD BGE
+(bge_newbuf_std, bge_blockinit, bge_init, bge_iff, if_bgereg.h).
+Reference register facts only for new changes; existing OpenBSD
+attribution/licenses retained. Two definite initialization differences:
+the host stack ready bit GRC_MODE[16] was not set, and standard RX
+offers omitted the END flag (both references set it, respectively
+before or after engine setup and on every single-buffer receive
+descriptor). Assert HOST_STACKUP under the existing pre-BME guard
+after successful RCB/MAC verification, exact readback, verify live,
+clear during BME-off rollback. Do not enable APE, interrupt delivery,
+offloads or promiscuous mode. Adopt TG3's 1536-byte standard receive
+DMA limit in both the BCM57765-class RCB and every RX descriptor,
+while keeping the allocated 2048-byte buffers, MTU, FCS trimming and
+generation/address checks unchanged. These are source-verified
+differences, not proof that any one caused the physical no-lease.
+
+TX frame byte/word swap (0x34), descriptor length/end/coalesce
+flags and network byte-order payload, standard producer and return
+consumer low-dword mailboxes, 32-byte coalescing layout and bounded
+producer increments match the reference layouts; retain them.
+Station/broadcast reception needs no promiscuous or multicast-all
+mode. Explicitly clear the four multicast hashes and disable rules
+0, 1, 4..7 (TG3 5705+; do not touch reserved rules 2/3).
+Keep default class 0x08, unicast address, VLAN policy and frame limit.
+Neither reference requires changing the working TX/RX mode enable
+or WDMA/RDMA controls for this symptom.
+
+Before DHCP, read-to-clear MAC counters as in the reference
+statistics routines; at close, take one final guarded, ordered
+status snapshot and sample MAC TX/RX unicast and broadcast,
+RX FCS, no-buffer and discard counters. Unreadable or unavailable
+counters are identified, never converted to zero. Counters are
+diagnostic and not DMA safety predicates. Report RX standard
+producer, hardware consumer, return producer/consumer, delivered
+and dropped completions in addition to the existing TX indexes.
+Counter sampling makes no new DMA publication. Physical MAC
+counters are not a substitute for an independent network capture.
+
+Regression: exact 4/4/0 observation with no RX completion, every
+initial posted descriptor END/1536/arena layout, valid and
+errored receive completions, final polling counters, stack-ready
+write refusal with BME still off, stale classifier/hash reset,
+post-stop stack flag clear, counter validity and unavailable reads.
+The existing actual lwIP DHCP exchange over RAM-only descriptor
+transport also checks broadcast TX MAC and the changed RX offer
+format. Real wire packet transmission, receive and lease still
+require the Acer hardware test.

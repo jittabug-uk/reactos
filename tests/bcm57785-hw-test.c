@@ -39,7 +39,7 @@ struct model {
     uint32_t stats_initial,stats_final;
     unsigned lag_reg,lag_reads,lag_count;
     uint32_t lag_extra,sbd_extra,sbd_last;
-    int sbd_stuck_stop;
+    int sbd_stuck_stop,stack_drop;
 };
 static struct model m;
 static uint32_t *reg(struct model *p,enum bcm_space s,unsigned r){
@@ -126,6 +126,7 @@ static int wr(void *ctx,enum bcm_space s,unsigned r,uint32_t v){
         assert(p->live&&(p->mmio[0x4c00/4]&2u)&&p->mmio[0x400/4]==0x00e04808u);
     if(p->offline)return 0;
     if(p->drop_write==p->writes)return 1;
+    if(s==BCM_MMIO&&r==0x6800&&v==BCM_GRC_LIVE_MODE&&p->stack_drop)return 1;
     if(s==BCM_MMIO&&(r==0x4434||r==0x4438)){
         assert(!p->live&&v==(r==0x4434?5u:10u));p->watermark_writes++;
     }
@@ -172,6 +173,7 @@ static int idle(void *ctx){
 static int ready(void *ctx){
     struct model *p=ctx;
     static const unsigned queues[]={0x3c00,0x3000,0x2000,0x2800,0x2c00,0x2400,0x1c00,0x1000,0xc00,0x1800,0x1400};
+    if(p->managed&&p->mmio[0x6800/4]!=BCM_GRC_LIVE_MODE)return 0;
     if(p->managed)for(unsigned i=0;i<sizeof(queues)/sizeof(queues[0]);i++){
         unsigned r=queues[i];uint32_t v=p->mmio[r/4]|(r==0x1800?p->sbd_extra:0);
         if(!bcm_hw_queue_mode_live(h.chip_id,r,v)){p->last_reg=r;p->last_value=v;return 0;}
@@ -186,6 +188,8 @@ static int master(void *ctx,int on){
     if(on){
         assert(!p->live&&p->mmio[0x4400/4]==0x12&&p->mmio[0x5c00/4]==0);
         assert(p->watermark_writes==2&&p->ftq_asserted&&p->ftq_deasserted&&p->ftq_reads>p->ftq_delay);
+        assert(p->mmio[0x6800/4]==BCM_GRC_LIVE_MODE);
+        assert(p->mmio[0x2458/4]==0x02001800u);
         assert(p->mmio[0x3c3c/4]==base+offsetof(struct bcm_dma,status));
         assert(p->hc_idle_writes==1&&p->hc_status_address_writes==2&&p->replenish_writes==2);
         assert(p->mmio[0x2c18/4]==8&&p->mmio[0x3c00/4]==0x100);
@@ -210,6 +214,9 @@ static const struct bcm_hw_io ops={&m,rd,wr,idle,ready,sample};
 static void reset(void){
     memset(&h,0,sizeof(h));memset(&m,0,sizeof(m));
     m.mmio[0x6800/4]=0x20034;
+    /* Stale classifier enables and hash bits must not survive start. */
+    for(unsigned i=0;i<4;i++)m.mmio[(0x470+4*i)/4]=UINT32_MAX;
+    for(unsigned i=0;i<8;i++)if(i!=2&&i!=3)m.mmio[(0x480+8*i)/4]=0x80000000;
     /* Poison unused queues and mailboxes to catch reliance on zero reset values. */
     for(unsigned i=1;i<2;i++)m.sram[(0x100+16*i+8)/4]=0x12340000;
     for(unsigned i=1;i<4;i++){m.sram[(0x200+16*i+8)/4]=0x12340000;m.mmio[(0x284+8*i)/4]=7;}
@@ -217,7 +224,7 @@ static void reset(void){
 static void stage(void){
     reset();assert(bcm_hw_stage(&h,&ops,&dma,base,0x57785000u));assert(h.state==BCM_HW_STAGED);
     assert(m.mmio[0x2450/4]==0&&m.mmio[0x2454/4]==base+offsetof(struct bcm_dma,rx));
-    assert(m.mmio[0x2458/4]==((512u<<16)|(1518u<<2))&&m.mmio[0x245c/4]==0x6000);
+    assert(m.mmio[0x2458/4]==BCM_STD_RCB_FLAGS&&m.mmio[0x245c/4]==0x6000);
     assert(m.mmio[0x2448/4]==2);
     assert(!m.mmio[0x2440/4]&&!m.mmio[0x2444/4]&&!m.mmio[0x244c/4]&&!m.mmio[0x274/4]&&!m.mmio[0x30c/4]);
     assert(m.sram[0x104/4]==base+offsetof(struct bcm_dma,tx)&&m.sram[0x108/4]==BCM_TX_COUNT<<16);
@@ -284,14 +291,29 @@ int main(void){
     reset();m.managed=1;
     assert(bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
     assert(m.enabled==1&&m.live&&m.mmio[0x4900/4]==4&&m.mmio[0x3668/4]==0x40000);
+    assert(m.mmio[0x6800/4]==BCM_GRC_LIVE_MODE);
+    for(unsigned i=0;i<4;i++)assert(!m.mmio[(0x470+4*i)/4]);
+    for(unsigned i=0;i<8;i++)if(i!=2&&i!=3)assert(!m.mmio[(0x480+8*i)/4]);
+    struct bcm_mac_counters counters;
+    m.mmio[0x874/4]=4;m.mmio[0x224c/4]=7;m.mmio[0x898/4]=UINT32_MAX;
+    bcm_hw_mac_counters(&h,&counters);
+    assert(counters.value[BCM_MAC_TX_BCAST]==4&&counters.value[BCM_MAC_RX_NO_BD]==7);
+    assert(counters.valid==((1u<<BCM_MAC_COUNTER_COUNT)-1u-(1u<<BCM_MAC_RX_FCS)));
+
     assert(!link.send(link.context,frame,60));
     m.status[4]=1u<<16;
     dma.ret[0]=dma.rx[0];dma.ret[0].index_len=64;dma.ret[0].type_flags=4;
     memcpy(dma.rx_buf[0],frame,64);m.status[2]=1u<<16;m.status[4]|=1;
     assert(link.recv(link.context,out,sizeof(out))==60&&h.rings.tx_cons==1);
     assert(bcm_hw_stop(&h,&run)&&!m.live&&m.disabled>=1&&h.state==BCM_HW_FAULT);
+    assert(m.mmio[0x6800/4]==BCM_GRC_DMA_MODE);
+    bcm_hw_mac_counters(&h,&counters);assert(!counters.valid);
     assert(!(m.mmio[0x4800/4]&2)&&!(m.mmio[0x4c00/4]&2)&&link.send(link.context,frame,60)<0);
     unsigned first_live_write=m.enabled_at+1;
+    reset();m.managed=1;m.stack_drop=1;
+    assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
+    assert(!m.enabled&&!m.rx_writes&&m.failed_reg==0x6800&&m.failed_value==BCM_GRC_DMA_MODE);
+    assert(!strcmp(h.phase,"HOST STACK READY"));
     reset();m.managed=1;m.drop_write=first_live_write;
     assert(!bcm_hw_start(&h,&ops,&run,&dma,base,0x57785100,mac,1000,1,&link));
     assert(m.enabled==1&&m.disabled>=1&&!m.live&&h.state==BCM_HW_FAULT);
@@ -499,7 +521,7 @@ int main(void){
     }
     static const struct {unsigned r;uint32_t v;} mac_drift[]={
         {0x410,0},{0x414,0},{0x438,0x400},{0x43c,0},{0x464,0},
-        {0x500,0},{0x2010,0},{0x2018,0x40000},{0x2014,0},{0xc0c,0x800000},{0xc08,0}
+        {0x470,1},{0x480,0x80000000},{0x500,0},{0x2010,0},{0x2018,0x40000},{0x2014,0},{0xc0c,0x800000},{0xc08,0}
     };
     for(unsigned i=0;i<sizeof(mac_drift)/sizeof(mac_drift[0]);i++){
         reset();m.managed=1;m.drift_space=BCM_MMIO;m.drift_reg=mac_drift[i].r;

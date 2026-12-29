@@ -40,7 +40,7 @@ static unsigned enqueue_rx(const uint8_t *frame,unsigned bytes,unsigned flags){
     assert(rx!=f.rx_prod);
     struct bcm_rx_bd d=dma.rx[rx];unsigned id=d.index_len>>16;
     assert(d.addr_lo==base+offsetof(struct bcm_dma,rx_buf)+id*BCM_BUF_BYTES);
-    assert((d.index_len&65535)==BCM_BUF_BYTES&&id<BCM_RX_BUFFERS);
+    assert((d.index_len&65535)==BCM_RX_DMA_BYTES&&d.type_flags==4&&id<BCM_RX_BUFFERS);
     if(bytes<=BCM_BUF_BYTES)memcpy(dma.rx_buf[id],frame,bytes);
     dma.ret[ret]=d;dma.ret[ret].index_len=(id<<16)|bytes;
     dma.ret[ret].type_flags=flags;
@@ -49,6 +49,23 @@ static unsigned enqueue_rx(const uint8_t *frame,unsigned bytes,unsigned flags){
 }
 int main(void){
     uint8_t data[BCM_BUF_BYTES],out[BCM_BUF_BYTES];memset(data,0x5a,sizeof(data));
+    /* Build 65's exact four TX descriptors consumed, zero receive
+     * completions. Verify new offers require END and the RCB DMA size. */
+    reset();
+    for(unsigned i=0;i<BCM_RX_BUFFERS;i++){
+        assert(dma.rx[i].index_len==((i<<16)|1536u)&&dma.rx[i].type_flags==4);
+        assert(dma.rx[i].addr_hi==0&&dma.rx[i].addr_lo==
+            base+offsetof(struct bcm_dma,rx_buf)+i*BCM_BUF_BYTES);
+    }
+    for(unsigned i=0;i<4;i++)assert(!link.send(link.context,data,64));
+    f.s.tx_cons=4;assert(bcm_rings_poll(&rings));
+    assert(rings.tx_prod==4&&rings.tx_cons==4&&rings.tx_submitted==4&&rings.tx_completed==4);
+    assert(!rings.ret_cons&&!rings.ret_prod&&!rings.rx_fetched&&!rings.rx_delivered&&!rings.rx_dropped);
+    assert(link.recv(link.context,out,sizeof(out))==0);
+    enqueue_rx(data,64,4);assert(link.recv(link.context,out,sizeof(out))==60);
+    assert(rings.rx_fetched==1&&rings.rx_completed==1&&rings.rx_delivered==1&&rings.ret_prod==1);
+    enqueue_rx(data,64,0x404);assert(link.recv(link.context,out,sizeof(out))==0);
+    assert(rings.rx_fetched==2&&rings.rx_completed==2&&rings.rx_dropped==1);
     reset();
     for(unsigned i=0;i<BCM_TX_COUNT-1;i++)assert(!link.send(link.context,data,14));
     assert(f.tx_prod==BCM_TX_COUNT-1&&link.send(link.context,data,14)<0);

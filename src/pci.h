@@ -1,6 +1,7 @@
 #ifndef NINJA_PCI_H
 #define NINJA_PCI_H
 #include <stdint.h>
+#include "bcm57785-hw.h"
 struct pci_device {
     uint16_t vendor, device_id, command;
     uint8_t bus, slot, function, class_code, subclass, interface, header;
@@ -22,7 +23,9 @@ int bcm_pci_dma_prepare(struct bcm_dma_result *);
 struct network_link;
 enum bcm_net_stage { BCM_NET_NO_LINK, BCM_NET_ISOLATION, BCM_NET_RESET, BCM_NET_LINK,
     BCM_NET_MEMORY, BCM_NET_ENGINES, BCM_NET_OPEN, BCM_NET_REBOOT };
-struct bcm_net_result { enum bcm_net_stage stage; uint32_t reg,observed,mbps,tx,tx_done,rx; int isolated; const char *reset_phase,*dma_phase; };
+struct bcm_net_result { enum bcm_net_stage stage; uint32_t reg,observed,mbps,tx,tx_done,rx; int isolated; const char *reset_phase,*dma_phase;
+    uint32_t rx_posted,rx_hw,ret_hw,rx_good,rx_drop,tx_packets,tx_completed;
+    int ring_fault;struct bcm_mac_counters mac; };
 int bcm_pci_net_open(struct network_link *,struct bcm_net_result *);
 int bcm_pci_net_close(struct bcm_net_result *);
 #endif

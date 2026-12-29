@@ -5,6 +5,11 @@
 /* Register backend only. No PCI binding, reset, bus-master enable or DMA
  * engine start. All callbacks require sole ownership and serialization.
  * SRAM addresses are NIC offsets, NOT BAR offsets. */
+/* Host-stack indication is separate from reset and endian setup. */
+#define BCM_GRC_DMA_MODE 0x04120034u
+#define BCM_GRC_HOST_STACK 0x00010000u
+#define BCM_GRC_LIVE_MODE (BCM_GRC_DMA_MODE|BCM_GRC_HOST_STACK)
+#define BCM_STD_RCB_FLAGS ((BCM_RX_COUNT<<16)|(BCM_RX_DMA_BYTES<<2))
 enum bcm_space { BCM_MMIO, BCM_SRAM };
 struct bcm_hw_io {
     void *ctx;
@@ -41,6 +46,12 @@ struct bcm_hw {
 int bcm_hw_stage(struct bcm_hw *,const struct bcm_hw_io *,
                  volatile struct bcm_dma *,uint64_t phys,uint32_t chip_id);
 int bcm_hw_attach(struct bcm_hw *,const uint8_t mac[6],struct network_link *);
+/* Read-only MAC counters; bitmap marks successful reads. Counters are
+ * clear-on-read in the reference statistics routines. */
+enum bcm_mac_counter { BCM_MAC_TX_UCAST, BCM_MAC_TX_BCAST, BCM_MAC_RX_UCAST,
+    BCM_MAC_RX_BCAST, BCM_MAC_RX_FCS, BCM_MAC_RX_NO_BD, BCM_MAC_RX_DISCARDS, BCM_MAC_COUNTER_COUNT };
+struct bcm_mac_counters { uint32_t value[BCM_MAC_COUNTER_COUNT],valid; };
+void bcm_hw_mac_counters(struct bcm_hw *,struct bcm_mac_counters *);
 void bcm_hw_quarantine(struct bcm_hw *);
 /* Explicit start/stop transaction after complete controller reset and PCI
  * restoration. owned() must validate exact device and mappings, and allow

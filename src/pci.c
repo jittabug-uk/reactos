@@ -978,6 +978,7 @@ struct bcm_net_context {
     int reset_issued,master,claimed,opened;
     uint32_t last_reg,last_value,failed_reg,failed_value;
     int failure_recorded;
+    uint32_t mac_baseline;
 };
 static struct bcm_net_context bcm_net;
 static int bcm_net_cfg16(struct bcm_net_context *n,unsigned reg,uint16_t expected,uint16_t next){
@@ -1063,7 +1064,7 @@ static int bcm_net_reg_allowed(unsigned r){
         0x4418,0x4434,0x4438,0x4400,0x5c00,0x3668,0x4900,0x2440,0x2444,0x2448,0x274,0x30c,0x2450,0x2454,
         0x2458,0x245c,0x2c18,0x2d00,0x2d04,0x3c08,0x3c0c,0x3c10,0x3c14,
         0x3c20,0x3c24,0x3c00,0x3c38,0x3c3c,0x26c,0x304,0x284,0x28c,0x294,0x29c,
-        0x410,0x414,0x438,0x43c,0x464,0x500,0x2010,0x2018,0x2014,0xc0c,0xc08,
+        0x410,0x414,0x438,0x43c,0x464,0x470,0x474,0x478,0x47c,0x480,0x488,0x4a0,0x4a8,0x4b0,0x4b8,0x500,0x2010,0x2018,0x2014,0xc0c,0xc08,
         0x504,0x3000,0x2000,0x4c00,0x4800,0x2800,0x2c00,0x2400,0x1c00,0x1000,
         0x0c00,0x1800,0x1400,0x400,0x45c,0x468};
     for(unsigned i=0;i<sizeof(allowed)/sizeof(allowed[0]);i++)if(allowed[i]==r)return 1;
@@ -1175,7 +1176,7 @@ static int bcm_net_ready(void *arg){
        bcm_net_live_reg(n,0x274,UINT32_MAX,0)&&
        bcm_net_live_reg(n,0x2450,UINT32_MAX,0)&&
        bcm_net_live_reg(n,0x2454,UINT32_MAX,(uint32_t)n->arena+offsetof(struct bcm_dma,rx))&&
-       bcm_net_live_reg(n,0x2458,UINT32_MAX,(BCM_RX_COUNT<<16)|(1518u<<2))&&
+       bcm_net_live_reg(n,0x2458,UINT32_MAX,BCM_STD_RCB_FLAGS)&&
        bcm_net_live_reg(n,0x245c,UINT32_MAX,0x6000)&&
        bcm_net_live_reg(n,0x3c00,0x183u,0x102u)&&
        bcm_net_live_reg(n,0x3c04,4u,0)&&
@@ -1194,7 +1195,7 @@ static int bcm_net_ready(void *arg){
        bcm_net_live_reg(n,0x4c04,0x3fcu,0)&&
        bcm_net_live_reg(n,0x4804,0x3fcu,0)&&
        bcm_net_live_reg(n,0x400,0x18e00001u,0x00e00000u)&&
-       bcm_net_live_reg(n,0x6800,UINT32_MAX,0x04120034u);
+       bcm_net_live_reg(n,0x6800,UINT32_MAX,BCM_GRC_LIVE_MODE);
 }
 static int bcm_net_snapshot(void *arg,uint32_t out[8]){
     struct bcm_net_context *n=arg;
@@ -1268,6 +1269,10 @@ int bcm_pci_net_open(struct network_link *link,struct bcm_net_result *r){
        !bcm_hw_start(&n->hw,&bcm_net_hw_io,&bcm_net_run_io,
           (volatile struct bcm_dma *)(uintptr_t)n->arena,n->arena,n->c.chip,
           mac,lr.link.mbps,lr.link.full_duplex,link))goto bad;
+    /* MAC counters are read-to-clear; discard pre-session sample. */
+    struct bcm_mac_counters baseline;
+    bcm_hw_mac_counters(&n->hw,&baseline);
+    n->mac_baseline=baseline.valid;
     n->opened=1;n->c.start=timer_ticks();r->stage=BCM_NET_OPEN;r->mbps=lr.link.mbps;
     return 1;
 bad:
@@ -1283,7 +1288,18 @@ bad:
 int bcm_pci_net_close(struct bcm_net_result *r){
     struct bcm_net_context *n=&bcm_net;
     if(!n->opened)return 0;
-    if(r){r->tx=n->hw.rings.tx_prod;r->tx_done=n->hw.rings.tx_cons;r->rx=n->hw.rings.ret_cons;}
+    /* Final ordered status sampling before BME off, no new descriptors. */
+    if(n->hw.rings.active)(void)bcm_rings_poll(&n->hw.rings);
+    if(r){
+        r->tx=n->hw.rings.tx_prod;r->tx_done=n->hw.rings.tx_cons;r->rx=n->hw.rings.ret_cons;
+        r->rx_posted=n->hw.rings.rx_prod;r->rx_hw=n->hw.rings.rx_cons;
+        r->ret_hw=n->hw.rings.ret_prod;r->rx_good=n->hw.rings.rx_delivered;
+        r->rx_drop=n->hw.rings.rx_dropped;r->ring_fault=n->hw.rings.fault;
+        r->tx_packets=n->hw.rings.tx_submitted;r->tx_completed=n->hw.rings.tx_completed;
+        if(r->ring_fault){r->reg=n->last_reg;r->observed=n->last_value;}
+        bcm_hw_mac_counters(&n->hw,&r->mac);
+        r->mac.valid&=n->mac_baseline;
+    }
     int ok=bcm_hw_stop(&n->hw,&bcm_net_run_io);
     /* Even on failed engine readback retry only the PCI isolation write,
      * never release or reuse descriptors. */

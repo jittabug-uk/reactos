@@ -37,7 +37,9 @@ static int post(struct bcm_rings *r,unsigned id){
     volatile struct bcm_rx_bd *d=&r->dma->rx[slot];
     uint32_t cookie=++r->next_cookie;
     d->addr_hi=0;d->addr_lo=rx_addr(r,id);
-    d->index_len=(id<<16)|BCM_BUF_BYTES;d->type_flags=0;
+    /* Both reference drivers set END on each single-buffer RX offer.
+     * Match the 57765-family TG3 standard DMA length in the RCB. */
+    d->index_len=(id<<16)|BCM_RX_DMA_BYTES;d->type_flags=BCM_END;
     d->checksums=0;d->error_vlan=0;d->rss=0;d->opaque=cookie;
     r->cookie[id]=cookie;r->rx_owner[id]=1;r->rx_id[slot]=(uint16_t)id;
     r->rx_prod=advance(slot,BCM_RX_COUNT);return 1;
@@ -68,14 +70,19 @@ static int refresh(struct bcm_rings *r,struct bcm_snapshot *s){
        distance(r->tx_cons,s->tx_cons,BCM_TX_COUNT)>distance(r->tx_cons,r->tx_prod,BCM_TX_COUNT)||
        distance(r->rx_cons,s->rx_cons,BCM_RX_COUNT)>distance(r->rx_cons,r->rx_prod,BCM_RX_COUNT))return fail(r);
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    r->tx_completed+=distance(r->tx_cons,s->tx_cons,BCM_TX_COUNT);
     r->tx_cons=s->tx_cons;
     while(r->rx_cons!=s->rx_cons){
         unsigned id=r->rx_id[r->rx_cons];
         if(id>=BCM_RX_BUFFERS||r->rx_owner[id]!=1)return fail(r);
-        r->rx_owner[id]=2;r->rx_inflight++;r->rx_cons=advance(r->rx_cons,BCM_RX_COUNT);
+        r->rx_owner[id]=2;r->rx_fetched++;r->rx_inflight++;r->rx_cons=advance(r->rx_cons,BCM_RX_COUNT);
     }
     if(distance(r->ret_cons,s->ret_prod,BCM_RX_COUNT)>r->rx_inflight)return fail(r);
+    r->ret_prod=s->ret_prod;
     return 1;
+}
+int bcm_rings_poll(struct bcm_rings *r){
+    struct bcm_snapshot s;return r&&refresh(r,&s);
 }
 static int send(void *ctx,const uint8_t *p,size_t n){
     struct bcm_rings *r=ctx;struct bcm_snapshot s;
@@ -90,7 +97,8 @@ static int send(void *ctx,const uint8_t *p,size_t n){
     d->addr_hi=0;d->addr_lo=tx_addr(r,slot);
     d->len_flags=((uint32_t)n<<16)|BCM_END|BCM_COAL_NOW;d->vlan=0;
     r->tx_prod=next;
-    return bell(r,BCM_TX_PRODUCER,next)?0:-1;
+    if(!bell(r,BCM_TX_PRODUCER,next))return -1;
+    r->tx_submitted++;return 0;
 }
 static int recv(void *ctx,uint8_t *p,size_t capacity){
     struct bcm_rings *r=ctx;struct bcm_snapshot s;
@@ -114,6 +122,8 @@ static int recv(void *ctx,uint8_t *p,size_t capacity){
         if(type==0x8100u||type==0x88a8u)valid=0;
     }
     if(valid)for(unsigned i=0;i<n-BCM_FCS;i++)p[i]=r->dma->rx_buf[id][i];
+    r->rx_completed++;
+    if(valid)r->rx_delivered++;else r->rx_dropped++;
     r->rx_owner[id]=0;r->rx_inflight--;
     r->ret_cons=advance(r->ret_cons,BCM_RX_COUNT);
     if(!post(r,id)||!bell(r,BCM_RETURN_CONSUMER,r->ret_cons)||

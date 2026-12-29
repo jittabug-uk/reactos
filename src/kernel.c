@@ -224,7 +224,7 @@ static void shell_bcmdma(void){
 }
 static void shell_bcmnet(void){
     struct network_link link;struct bcm_net_result r;
-    logstr("BCMNET BUILD 65: GUARDED RESET AND POLLING ETHERNET\n");
+    logstr("BCMNET BUILD 66: GUARDED RESET AND POLLING ETHERNET\n");
     if(!bcm_pci_net_open(&link,&r)){
         static const char *const reasons[]={"LINK INITIALIZATION REFUSED","PCI OR OWNERSHIP ISOLATION",
             "CONTROLLER RESET OR FIRMWARE HANDOVER","LINK NOT RESOLVED AFTER RESET",
@@ -257,6 +257,17 @@ static void shell_bcmnet(void){
     network_link_stop();int closed=bcm_pci_net_close(&r);
     field("TX QUEUE PRODUCER: ",r.tx);field("TX HARDWARE CONSUMER: ",r.tx_done);
     field("RX COMPLETION CONSUMER: ",r.rx);
+    field("RX BUFFER PRODUCER: ",r.rx_posted);field("RX HARDWARE CONSUMER: ",r.rx_hw);
+    field("RX RETURN PRODUCER: ",r.ret_hw);
+    field("RX DELIVERED: ",r.rx_good);field("RX DROPPED: ",r.rx_drop);
+    static const char *const names[BCM_MAC_COUNTER_COUNT]={
+        "MAC TX UNICAST: ","MAC TX BROADCAST: ","MAC RX UNICAST: ",
+        "MAC RX BROADCAST: ","MAC RX FCS ERRORS: ","RX NO BUFFER: ","RX DISCARDS: "};
+    for(unsigned i=0;i<BCM_MAC_COUNTER_COUNT;i++){
+        if(r.mac.valid&(1u<<i))field(names[i],r.mac.value[i]);
+        else {logstr(names[i]);logstr("UNAVAILABLE\n");}
+    }
+    if(r.ring_fault){logstr("RING OR LIVE GUARD FAULT\n");field("REGISTER: ",r.reg);field("OBSERVED: ",r.observed);}
     logstr(closed?"[OK] BCM57785 DETACHED; DMA DISABLED\n":
            r.isolated?"DMA ENGINES NOT FULLY STOPPED; BUS MASTERING OFF; ARENA PINNED\n":
            "DMA ISOLATION COULD NOT BE VERIFIED; REBOOT REQUIRED\n");
