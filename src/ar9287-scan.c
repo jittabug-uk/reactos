@@ -270,3 +270,24 @@ enum ar9287_radio_state ar9287_radio_sample(const struct ar9287_rom *r,
 done:
     *out=result;return result.state;
 }
+
+/* Candidate passive survey only. Calibration piers are not regulatory
+ * permission. Restrict candidates to calibrated centres 1..13; no
+ * channel may be programmed until regulatory and platform gates exist. */
+int ar9287_survey_plan(const struct ar9287_rom *rom,struct ar9287_survey *out){
+    if(!out)return 0;
+    struct ar9287_survey plan={0};struct ar9287_board board;
+    if(!ar9287_board_decode(rom,&board)){*out=plan;return 0;}
+    unsigned low=board.pier[0],high=low;
+    for(unsigned i=1;i<3&&board.pier[i]!=255;i++)high=board.pier[i];
+    for(unsigned ch=1;ch<=13;ch++){
+        unsigned freq=2412+5*(ch-1);
+        if(freq>=2300+low&&freq<=2300+high){
+            plan.channel[plan.count]=(uint8_t)ch;plan.mhz[plan.count++]=(uint16_t)freq;
+        }
+    }
+    plan.regulatory[0]=board.reg_domain[0];plan.regulatory[1]=board.reg_domain[1];
+    plan.radio=rom->radio.state;plan.board_valid=1;
+    /* Cached sample is historical: never authorizes RX or TX. */
+    *out=plan;return plan.count!=0;
+}

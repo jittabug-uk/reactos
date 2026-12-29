@@ -247,7 +247,15 @@ static void activate(void){
     stage();m.live=1;assert(bcm_hw_attach(&h,mac,&link));
     assert(h.state==BCM_HW_LIVE&&m.rx_writes==64&&m.mmio[0x26c/4]==511);
 }
+static void reconnect_policy(void){
+    assert(bcm_reconnect_permitted(1,1,1,1,1,0));
+    assert(bcm_reconnect_permitted(1,1,1,1,1,1));
+    assert(!bcm_reconnect_permitted(1,1,1,1,1,2));
+    for(unsigned mask=0;mask<31;mask++)
+        assert(!bcm_reconnect_permitted(mask&1,mask&2,mask&4,mask&8,mask&16,0));
+}
 int main(void){
+    reconnect_policy();
     uint8_t frame[64]={0},out[64];
     reset();assert(!bcm_hw_stage(&h,&ops,&dma,base,0x57780000u)&&!m.writes);
     stage();assert(!bcm_hw_attach(&h,mac,&link)&&h.state==BCM_HW_FAULT);

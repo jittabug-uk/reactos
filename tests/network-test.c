@@ -19,7 +19,7 @@ static const uint8_t address[]={10,0,2,15},gateway[]={10,0,2,2},mask[]={255,255,
 struct peer {
     uint8_t frame[600];
     size_t length;
-    unsigned discover,request,arp,send_count,recv_count,ping,dns,tcp;
+    unsigned discover,request,arp,send_count,recv_count,ping,dns,tcp,tcp_data,udp_data,http_get;
     int silent,tx_fault,rx_fault,oversized,flood;
 };
 static unsigned get16(const uint8_t *p){return (unsigned)p[0]*256+p[1];}
@@ -65,6 +65,21 @@ static void ip_reply(struct peer *peer,const uint8_t *req,unsigned proto,unsigne
     uint16_t sum=inet_chksum(p+14,20);memcpy(p+24,&sum,2);
     peer->length=34+payload;
 }
+static unsigned get32(const uint8_t *p){
+    return ((unsigned)p[0]<<24)|((unsigned)p[1]<<16)|((unsigned)p[2]<<8)|p[3];
+}
+static void put32(uint8_t *p,unsigned v){
+    p[0]=(uint8_t)(v>>24);p[1]=(uint8_t)(v>>16);p[2]=(uint8_t)(v>>8);p[3]=(uint8_t)v;
+}
+static void tcp_payload_reply(struct peer *peer,const uint8_t *p,const uint8_t *payload,unsigned n,unsigned sent){
+    assert(n<=400);
+    ip_reply(peer,p,6,20+n);uint8_t *r=peer->frame+34;
+    memcpy(r,p+36,2);memcpy(r+2,p+34,2);
+    put32(r+4,43);put32(r+8,get32(p+38)+sent);
+    r[12]=0x50;r[13]=0x18;put16(r+14,16384);memcpy(r+20,payload,n);
+    uint8_t pseudo[432]={0};memcpy(pseudo,peer->frame+26,8);pseudo[9]=6;put16(pseudo+10,20+n);
+    memcpy(pseudo+12,r,20+n);uint16_t sum=inet_chksum(pseudo,32+n);memcpy(r+16,&sum,2);
+}
 static void service_reply(struct peer *peer,const uint8_t *p,size_t length){
     static const uint8_t dns_ip[]={10,0,2,3};
     if(length>=42&&get16(p+12)==0x0806&&get16(p+20)==1&&
@@ -99,6 +114,26 @@ static void service_reply(struct peer *peer,const uint8_t *p,size_t length){
         r[12]=0x50;r[13]=0x12;put16(r+14,16384);
         uint8_t pseudo[32]={0};memcpy(pseudo,peer->frame+26,8);pseudo[9]=6;pseudo[11]=20;
         memcpy(pseudo+12,r,20);uint16_t sum=inet_chksum(pseudo,sizeof(pseudo));memcpy(r+16,&sum,2);
+    }else if(p[23]==6&&length>=54&&(p[47]&0x14)==0x10){
+        unsigned th=(p[46]>>4)*4u,total=get16(p+16);
+        if(th<20||total<20+th||14+total>length)return;
+        unsigned sent=total-20-th;
+        if(!sent)return;
+        peer->tcp_data++;if(peer->silent)return;
+        if(get16(p+36)==80){
+            static const uint8_t reply[]="HTTP/1.0 200 OK\r\nContent-Length: 5\r\n\r\nNINJA";
+            assert(sent>=19&&!memcmp(p+34+th,"GET /CaseSensitive ",19));
+            peer->http_get++;tcp_payload_reply(peer,p,reply,sizeof(reply)-1,sent);
+        }else if(get16(p+36)==7){
+            tcp_payload_reply(peer,p,p+34+th,sent,sent);
+        }
+    }else if(p[23]==17&&get16(p+36)==7){
+        unsigned n=get16(p+38);
+        if(n<8||n>400||34+n>length)return;
+        peer->udp_data++;if(peer->silent)return;
+        ip_reply(peer,p,17,n);uint8_t *r=peer->frame+34;
+        put16(r,7);put16(r+2,get16(p+34));put16(r+4,n);memcpy(r+8,p+42,n-8);
+
     }
 }
 static int peer_send(void *ctx,const uint8_t *p,size_t length){
@@ -141,6 +176,58 @@ static void check_probe(enum network_probe_kind kind,const char *host,uint16_t p
     if(ok)assert(!memcmp(r.address,gateway,4));
     network_probe_cancel();
 }
+static void http_parser(void){
+    static const char good[]="HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nNINJA";
+    size_t off=0,n=0;
+    for(size_t i=0;i<sizeof(good)-1;i++)
+        assert(network_http_decode((const uint8_t *)good,i,0,&off,&n)==0);
+    assert(network_http_decode((const uint8_t *)good,sizeof(good)-1,0,&off,&n)==1&&n==5&&!memcmp(good+off,"NINJA",5));
+    assert(network_http_decode((const uint8_t *)good,sizeof(good)-2,1,&off,&n)==-1);
+    const char *bad[]={"HTTP/1.1 302 Found\r\n\r\n","HTTP/1.0 200 OK\r\nContent-Length: 4\r\nContent-Length: 4\r\n\r\n1234",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 9999999999999\r\n\r\n",
+        "HTTP/1.0 200 OK\r\nContent-Length: 1\r\n\r\n12",
+        "HTTP/1.0 200 OK\r\nContent-Encoding: gzip\r\n\r\nabc"};
+    for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);i++)
+        assert(network_http_decode((const uint8_t *)bad[i],strlen(bad[i]),1,&off,&n)==-1);
+    static const char close[]="HTTP/1.0 200 OK\r\nServer: test\r\n\r\nabc";
+    assert(network_http_decode((const uint8_t *)close,sizeof(close)-1,0,&off,&n)==0);
+    assert(network_http_decode((const uint8_t *)close,sizeof(close)-1,1,&off,&n)==1&&n==3);
+    puts("PASS: HTTP split headers, exact framing, truncation, redirect/chunk/compression rejection");
+}
+static void app_services(struct peer *p){
+    uint8_t data[32];struct network_tls_bio bio;
+    assert(network_app_open(NETWORK_APP_TCP,gateway,7,5000));
+    for(unsigned i=0;i<30&&network_app_status()==NETWORK_APP_CONNECTING;i++){
+        now+=100;assert(network_link_poll(NULL)==NETWORK_LINK_LEASED);
+    }
+    assert(network_app_status()==NETWORK_APP_OPEN&&network_tls_bio_init(&bio));
+    assert(network_tls_bio_recv(&bio,data,sizeof(data))==-0x6900);
+    assert(network_tls_bio_send(&bio,(const unsigned char *)"DATA",4)==4);
+    now+=100;assert(network_link_poll(NULL)==NETWORK_LINK_LEASED);
+    assert(network_tls_bio_recv(&bio,data,2)==2&&!memcmp(data,"DA",2));
+    assert(network_app_read(data,sizeof(data))==2&&!memcmp(data,"TA",2));
+    network_app_close();assert(network_tls_bio_send(&bio,data,1)==-0x6c00);
+    assert(network_app_open(NETWORK_APP_UDP,gateway,7,5000));
+    assert(!network_tls_bio_init(&bio));
+    assert(network_app_send("UDP",3)==3);
+    now+=100;assert(network_link_poll(NULL)==NETWORK_LINK_LEASED);
+    assert(network_app_read(data,2)==-1);
+    assert(network_app_read(data,sizeof(data))==3&&!memcmp(data,"UDP",3));
+    network_app_close();
+    assert(!network_http_start("10.0.2.2","/bad\r\n"));
+    assert(network_http_start("10.0.2.2","/CaseSensitive"));
+    for(unsigned i=0;i<100&&network_http_poll()==NETWORK_HTTP_WAIT;i++){
+        now+=100;assert(network_link_poll(NULL)==NETWORK_LINK_LEASED);
+    }
+    assert(network_http_poll()==NETWORK_HTTP_OK);
+    size_t len;const uint8_t *body=network_http_body(&len);
+    assert(body&&len==5&&!memcmp(body,"NINJA",5));
+    assert(p->http_get&&p->tcp_data>=2&&p->udp_data);
+    assert(network_app_open(NETWORK_APP_UDP,gateway,7,500));
+    now+=500;assert(network_app_status()==NETWORK_APP_ERROR);network_app_close();
+    puts("PASS: native TCP/UDP payloads, Mbed TLS BIO semantics, actual HTTP RAM download and timeout");
+}
 static void test_services(struct peer *p){
     assert(!network_probe_start(NETWORK_PROBE_PING,"invalid host",0,1000));
     check_probe(NETWORK_PROBE_DNS,"ninja.test",0,1);
@@ -177,6 +264,7 @@ static void test_link(void){
     assert(ip_addr_cmp(dns_getserver(0),&leased_dns));
     assert(!memcmp(lease.dns,"\x0a\x00\x02\x03",4));
     test_services(&p);
+    app_services(&p);
     network_link_stop();
     assert(ip_addr_cmp(dns_getserver(0),&old_dns));
     assert(network_link_poll(&lease)==NETWORK_LINK_IDLE);
@@ -273,6 +361,7 @@ static void test_bcm_link(void){
     puts("PASS: BCM57785 RAM descriptor transport carries real lwIP DHCP exchange");
 }
 int main(void){
+    http_parser();
     unsigned expected=NET_TEST_ARP|NET_TEST_ICMP|NET_TEST_BAD_CHECKSUM|NET_TEST_UDP|NET_TEST_DHCP;
     for(unsigned i=0;i<5;i++){
         unsigned result=network_selftest();

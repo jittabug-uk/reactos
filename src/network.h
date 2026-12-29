@@ -37,5 +37,29 @@ int network_probe_start(enum network_probe_kind,const char *host,uint16_t port,u
 enum network_probe_state network_probe_get(struct network_probe_result *);
 void network_probe_cancel(void);
 
+/* One bounded client endpoint, numeric IPv4 destination (resolve via probe).
+ * Send returns accepted byte count, 0 would-block or -1 failure. TCP reads
+ * return bytes or 0 would-block/EOF (check status); UDP preserves datagrams. */
+enum network_app_kind { NETWORK_APP_TCP, NETWORK_APP_UDP };
+enum network_app_state { NETWORK_APP_IDLE, NETWORK_APP_CONNECTING, NETWORK_APP_OPEN,
+    NETWORK_APP_EOF, NETWORK_APP_ERROR };
+int network_app_open(enum network_app_kind,const uint8_t [4],uint16_t,uint32_t);
+enum network_app_state network_app_status(void);
+int network_app_send(const void *,size_t);
+int network_app_read(void *,size_t);
+void network_app_close(void);
+/* Nonblocking Mbed TLS BIO adapter only, not a TLS implementation. */
+struct network_tls_bio { uint32_t generation; };
+int network_tls_bio_init(struct network_tls_bio *);
+int network_tls_bio_send(void *,const unsigned char *,size_t);
+int network_tls_bio_recv(void *,unsigned char *,size_t);
+#define NETWORK_HTTP_HEADER_MAX 2048u
+#define NETWORK_HTTP_BODY_MAX 16384u
+enum network_http_state { NETWORK_HTTP_IDLE, NETWORK_HTTP_WAIT, NETWORK_HTTP_OK, NETWORK_HTTP_ERROR };
+int network_http_decode(const uint8_t *,size_t,int,size_t *,size_t *);
+int network_http_start(const char *,const char *);
+enum network_http_state network_http_poll(void);
+const uint8_t *network_http_body(size_t *);
+
 #endif
 

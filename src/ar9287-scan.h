@@ -65,4 +65,14 @@ struct ar9287_radio_io {
 };
 enum ar9287_radio_state ar9287_radio_sample(const struct ar9287_rom *,
     const struct ar9287_radio_io *,struct ar9287_radio_status *);
+/* Offline candidate channel plan only; region/platform/RF/DMA execution
+ * are intentionally not authorized by this structure. */
+struct ar9287_survey {
+    uint8_t channel[13];
+    uint16_t mhz[13],regulatory[2];
+    unsigned count,board_valid;
+    enum ar9287_radio_state radio;
+};
+int ar9287_survey_plan(const struct ar9287_rom *,struct ar9287_survey *);
 #endif
+

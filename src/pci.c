@@ -975,7 +975,8 @@ struct bcm_net_context {
     uint16_t isolated_cmd;
     unsigned pcie;
     uint16_t devctl,cache;
-    int reset_issued,master,claimed,opened;
+    int reset_issued,master,claimed,opened,reconnect_allowed;
+    unsigned reconnects;
     uint32_t last_reg,last_value,failed_reg,failed_value;
     int failure_recorded;
     uint32_t mac_baseline;
@@ -1221,12 +1222,21 @@ int bcm_pci_net_open(struct network_link *link,struct bcm_net_result *r){
     if(!r||!link)return 0;
     *r=(struct bcm_net_result){0};
     struct bcm_net_context *n=&bcm_net;
-    if(n->claimed){r->stage=BCM_NET_REBOOT;return 0;}
-    if(!bcm_link_session_valid){
+    int reconnect=n->claimed;
+    if(reconnect){
+        if(!n->reconnect_allowed||n->opened||n->master||n->reconnects>=2){
+            r->stage=BCM_NET_REBOOT;return 0;
+        }
+        /* Consume the authorization before any new hardware action. The
+         * old DMA arena remains pinned, even if this new open fails. */
+        struct bcm_link_context saved=n->c;unsigned attempts=n->reconnects+1;
+        *n=(struct bcm_net_context){0};n->c=saved;n->claimed=1;n->reconnects=attempts;
+    }
+    if(!reconnect&&!bcm_link_session_valid){
         struct bcm_link_result lr;
         if(!bcm_pci_link_start(&lr)||!bcm_link_session_valid)return 0;
     }
-    n->c=bcm_link_session;
+    if(!reconnect)n->c=bcm_link_session;
     n->c.start=timer_ticks();
     n->isolated_cmd=n->c.cmd;
     uint64_t base;
@@ -1262,7 +1272,7 @@ int bcm_pci_net_open(struct network_link *link,struct bcm_net_result *r){
        !lr.link.link_up||!lr.link.resolved))goto bad;
     r->stage=BCM_NET_MEMORY;
     unsigned pages=(sizeof(struct bcm_dma)+PMM_PAGE-1)/PMM_PAGE;
-    n->arena=bcm_physical_arena?bcm_physical_arena:pmm_alloc_contiguous(0x100000u,PMM_LOW_LIMIT,pages);
+    n->arena=!reconnect&&bcm_physical_arena?bcm_physical_arena:pmm_alloc_contiguous(0x100000u,PMM_LOW_LIMIT,pages);
     if(!n->arena)goto bad;
     bcm_physical_arena=n->arena; /* pinned for remainder of boot */
     r->stage=BCM_NET_ENGINES;n->c.start=timer_ticks();
@@ -1302,17 +1312,32 @@ int bcm_pci_net_snapshot(struct bcm_net_result *r){
     if(!r||!bcm_pci_net_service()||!bcm_rings_poll(&n->hw.rings))return 0;
     *r=(struct bcm_net_result){0};bcm_net_snapshot_fields(n,r);return 1;
 }
-int bcm_pci_net_close(struct bcm_net_result *r){
+int bcm_pci_net_close(struct bcm_net_result *r,int explicit_disconnect){
     struct bcm_net_context *n=&bcm_net;
     if(!n->opened)return 0;
     /* Final ordered status sampling before BME off, no new descriptors. */
-    if(n->hw.rings.active)(void)bcm_rings_poll(&n->hw.rings);
+    int healthy=n->hw.rings.active&&!n->hw.rings.fault&&bcm_net_ready(n);
+    if(healthy){
+        healthy=bcm_rings_poll(&n->hw.rings);
+        /* Allow final already-posted TX, e.g. DHCP release, to finish.
+         * No new descriptors are published, bounded by PIT and iteration. */
+        if(explicit_disconnect)for(unsigned i=0;healthy&&i<10&&
+             n->hw.rings.tx_submitted!=n->hw.rings.tx_completed;i++){
+            bcm_net_delay(n,100);healthy=bcm_rings_poll(&n->hw.rings);
+        }
+    }
+    int drained=healthy&&!n->hw.rings.fault&&n->hw.rings.tx_submitted==n->hw.rings.tx_completed;
     if(r){bcm_net_snapshot_fields(n,r);bcm_hw_mac_counters(&n->hw,&r->mac);r->mac.valid&=n->mac_baseline;}
     int ok=bcm_hw_stop(&n->hw,&bcm_net_run_io);
     /* Even on failed engine readback retry only the PCI isolation write,
      * never release or reuse descriptors. */
     int isolated=bcm_net_master(n,0);
-    if(r)r->isolated=isolated;
+    /* Only an explicitly requested clean stop can authorize a new reset.
+     * Exact PCI identity/command, no pending PCIe traffic and full idle
+     * ownership remain mandatory; a fresh pinned arena is used next time. */
+    int idle=ok&&isolated&&drained&&bcm_link_safe(&n->c);
+    n->reconnect_allowed=bcm_reconnect_permitted(explicit_disconnect,drained,ok,isolated,idle,n->reconnects);
+    if(r){r->isolated=isolated;r->reconnect_allowed=n->reconnect_allowed;}
     n->opened=0;vm_mmio_bcm_run_unmap();n->c.mmio=NULL;
     return ok&&isolated;
 }

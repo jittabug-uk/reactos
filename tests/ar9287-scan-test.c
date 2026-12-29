@@ -148,4 +148,13 @@ static void radio(void){
     r.valid=0;old=g.reads;assert(ar9287_radio_sample(&r,&io,&result)==AR_RADIO_UNKNOWN&&g.reads==old);
     puts("AR9287 RF switch: native/swapped polarity, unstable level, output pin, inaccessible device and unwired board cases passed");
 }
-int main(void){beacons();rings();board();radio();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}
+static void survey(void){
+    struct ar9287_rom r;struct ar9287_survey p;
+    seed(&r,0);r.radio.state=AR_RADIO_ON;
+    assert(ar9287_survey_plan(&r,&p)&&p.count==11&&p.channel[0]==1&&p.channel[10]==11);
+    assert(p.mhz[0]==2412&&p.mhz[10]==2462&&p.regulatory[0]==0x65&&p.radio==AR_RADIO_ON);
+    r.radio.state=AR_RADIO_OFF;assert(ar9287_survey_plan(&r,&p)&&p.radio==AR_RADIO_OFF);
+    r.valid=0;assert(!ar9287_survey_plan(&r,&p)&&!p.count&&!p.board_valid);
+    puts("PASS: AR9287 calibration-bounded offline survey; no regulatory authorization");
+}
+int main(void){beacons();rings();board();radio();survey();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}

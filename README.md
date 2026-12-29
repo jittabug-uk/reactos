@@ -1623,3 +1623,70 @@ time; timeout and disconnect refusal; desktop state and offline shell
 commands. The native service boundary is a foundation for future
 applications but not a POSIX or Chromium sockets ABI, HTTP/TLS, browser
 sandbox, or user-process implementation. No Helium executable is included.
+
+### Build 68: native application transports and bounded HTTP download
+
+Physical Build 67: Acer BCM57785 B0, gigabit DHCP 192.168.0.123,
+gateway 192.168.0.1, external ICMP/DNS and TCP port 443 to ebay.com,
+21 TX completions, 18 RX delivered, zero drops/FCS errors, safe shutdown.
+Build 68 preserves the proven first-open BCM initialization and DMA guards.
+
+Native application API in network.h: one bounded IPv4 TCP byte stream or
+connected UDP datagram endpoint, explicit open/send/read/status/close,
+TCP backpressure and receive-window accounting, one UDP datagram with
+source/port checks, timeout and lease-loss teardown. No POSIX sockets,
+user-mode ABI, task isolation or TLS credentials. The compatibility BIO
+adapter implements Mbed TLS's nonblocking send/recv return conventions
+(WANT_READ, WANT_WRITE, EOF and errors) and rejects stale session handles.
+Public callback contract reference: Mbed TLS 3.6.4,
+https://github.com/Mbed-TLS/mbedtls/blob/mbedtls-3.6.4/include/mbedtls/ssl.h
+(Mbed TLS upstream is Apache-2.0 OR GPL-2.0-or-later; no cryptographic
+implementation or upstream source file is copied into this change).
+The cryptographic provider, securely seeded DRBG, trusted CA store,
+certificate/hostname validation, and validated wall clock are NOT
+integrated. HTTPSGET explicitly refuses and never falls back to plaintext.
+A future provider must install the BIO callbacks and perform mandatory
+certificate and hostname verification; no insecure verification mode.
+
+    BCMNET
+    HTTPGET example.com /
+    HTTPREAD
+    UDPSEND 192.168.0.1 7 hello
+    HTTPSGET example.com /
+    NETDOWN
+    BCMNET
+
+HTTPGET performs a real HTTP/1.0 GET on port 80 using DNS and native TCP.
+The response body stays in RAM (max 16 KiB, headers max 2 KiB); HTTPREAD
+prints a sanitized 512-byte preview. No implicit disk writes, credentials,
+redirects, compression, chunking or HTML rendering. Only status 200 with
+exact Content-Length or close-delimited body is accepted. HTTP is not
+HTTPS and example.com may redirect; a plain HTTP test server on the LAN
+can serve a small uncompressed file. UDPSEND sends one printable token
+and waits for a reply; UDP port 7 echo is optional and many routers do not
+provide it.
+
+NETDOWN can authorize up to two additional hardware opens per boot ONLY
+after an explicitly requested clean disconnect, verified healthy/drained
+TX ring, successful engine stop, BME-off readback, unchanged ownership,
+idle DMA and no pending PCIe transaction. A fresh pinned low-memory DMA
+arena is allocated for every reconnect; old arenas remain quarantined
+and are never freed/reused. Reopen consumes authorization before any
+hardware action and re-enters the existing complete reset, firmware and
+DMA-readback path; failed/implicit shutdown or restart requires reboot.
+This is guarded and register-model tested, not yet verified on the Acer.
+
+AR9287: WIFISCAN builds a passive survey candidate plan only from an
+already validated EEPROM snapshot cached during this boot (no repeat
+EEPROM/PCI diagnostics or new hardware access). Candidate channel centres
+are constrained by calibration pier coverage. These are NOT permitted
+channels or a live scan: the platform radio state, regulatory policy,
+channel programming and isolated RX executor are not verified. No radio
+writes, DMA, association or wireless TX. Existing beacon/FCS and board
+fixtures remain intact; the survey planner has a separate regression.
+
+Regression coverage: exact TCP/UDP payloads via lwIP and RAM peer,
+nonblocking BIO semantics and stale handle, actual HTTP GET response,
+strict length/framing/redirect/compression/truncation handling, lease
+and timeout behavior; all prior DMA safety tests and reconnect gate
+truth table, passive survey planning and offline command refusal.

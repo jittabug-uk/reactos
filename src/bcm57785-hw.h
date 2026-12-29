@@ -70,5 +70,11 @@ int bcm_hw_start(struct bcm_hw *,const struct bcm_hw_io *,const struct bcm_run_i
     unsigned mbps,int full_duplex,struct network_link *);
 int bcm_hw_stop(struct bcm_hw *,const struct bcm_run_io *);
 
+/* Reconnect may never be authorized by a fault/implicit close. The
+ * hardware caller separately verifies identity, idle and PCIe drain. */
+static inline int bcm_reconnect_permitted(int explicit_disconnect,int drained,int stop_ok,
+        int isolated,int idle,unsigned prior_reconnects){
+    return explicit_disconnect&&drained&&stop_ok&&isolated&&idle&&prior_reconnects<2;
+}
 #endif
 

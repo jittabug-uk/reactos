@@ -246,24 +246,25 @@ static void bcm_stats(const struct bcm_net_result *r){
     if(r->ring_fault){logstr("RING OR LIVE GUARD FAULT\n");field("REGISTER: ",r->reg);field("OBSERVED: ",r->observed);}
     field("TX PACKETS: ",r->tx_packets);field("TX COMPLETED: ",r->tx_completed);
 }
-static void bcm_session_close(void){
+static void bcm_session_close(int explicit_disconnect){
     if(!bcm_session_active){logstr("NO ACTIVE ETHERNET SESSION\n");return;}
     struct bcm_net_result r={0};
-    network_link_stop();int closed=bcm_pci_net_close(&r);
+    network_link_stop();int closed=bcm_pci_net_close(&r,explicit_disconnect);
     bcm_session_active=0;bcm_state=NETWORK_LINK_IDLE;bcm_lease=(struct network_lease){0};bcm_speed=0;
     bcm_stats(&r);
     logstr(closed?"[OK] BCM57785 DETACHED; DMA DISABLED\n":
            r.isolated?"DMA ENGINES NOT FULLY STOPPED; BUS MASTERING OFF; ARENA PINNED\n":
            "DMA ISOLATION COULD NOT BE VERIFIED; REBOOT REQUIRED\n");
+    if(closed)logstr(r.reconnect_allowed?"RECONNECT AVAILABLE: BCMNET\n":"RECONNECT REQUIRES REBOOT\n");
 }
 static void network_pump(void){
     if(!bcm_session_active)return;
     if(!bcm_pci_net_service()){
-        logstr("ETHERNET LIVE SAFETY CHECK FAILED; DISCONNECTING\n");bcm_session_close();return;
+        logstr("ETHERNET LIVE SAFETY CHECK FAILED; DISCONNECTING\n");bcm_session_close(0);return;
     }
     bcm_state=network_link_poll(&bcm_lease);
     if(bcm_state!=NETWORK_LINK_WAITING&&bcm_state!=NETWORK_LINK_LEASED){
-        logstr("ETHERNET SESSION FAILED; DISCONNECTING\n");bcm_session_close();
+        logstr("ETHERNET SESSION FAILED; DISCONNECTING\n");bcm_session_close(0);
     }
 }
 static void shell_ipconfig(void){
@@ -280,7 +281,7 @@ static void shell_netstat(void){
     if(bcm_session_active){
         struct bcm_net_result r={0};
         if(bcm_pci_net_snapshot(&r))bcm_stats(&r);
-        else {logstr("ETHERNET SNAPSHOT REFUSED; DISCONNECTING\n");bcm_session_close();}
+        else {logstr("ETHERNET SNAPSHOT REFUSED; DISCONNECTING\n");bcm_session_close(0);}
     }
 }
 static void shell_probe(enum network_probe_kind kind,const char *host,unsigned port){
@@ -297,10 +298,51 @@ static void shell_probe(enum network_probe_kind kind,const char *host,unsigned p
     }else logstr("NETWORK REQUEST FAILED OR TIMED OUT\n");
     network_probe_cancel();
 }
+static void shell_http(const char *host,const char *path){
+    if(!bcm_session_active||bcm_state!=NETWORK_LINK_LEASED){logstr("ETHERNET OFFLINE; USE BCMNET\n");return;}
+    if(!network_http_start(host,path)){logstr("HTTP REQUEST REFUSED\n");return;}
+    enum network_http_state s;
+    while((s=network_http_poll())==NETWORK_HTTP_WAIT&&bcm_session_active){
+        network_pump();if(bcm_session_active)__asm__ volatile("hlt");
+    }
+    if(s==NETWORK_HTTP_OK){
+        size_t n;network_http_body(&n);logstr("[OK] HTTP RAM DOWNLOAD: ");logdec(n);logstr(" BYTES; HTTPREAD TO VIEW\n");
+    }else logstr("HTTP DOWNLOAD FAILED OR UNSUPPORTED RESPONSE\n");
+}
+static void shell_httpread(void){
+    size_t n;const uint8_t *data=network_http_body(&n);
+    if(!data){logstr("NO HTTP DOWNLOAD\n");return;}
+    logstr("HTTP BODY BYTES: ");logdec(n);emit('\n');
+    for(size_t i=0;i<n&&i<512;i++){
+        unsigned c=data[i];emit(c>=32&&c<=126?(char)c:c==10?'\n':'.');
+    }
+    emit('\n');if(n>512)logstr("PREVIEW LIMITED TO 512 BYTES\n");
+}
+static void shell_udp(const char *host,unsigned port,const char *message){
+    if(!bcm_session_active||bcm_state!=NETWORK_LINK_LEASED){logstr("ETHERNET OFFLINE; USE BCMNET\n");return;}
+    if(!network_probe_start(NETWORK_PROBE_DNS,host,0,8000)){logstr("UDP TARGET REFUSED\n");return;}
+    struct network_probe_result r;enum network_probe_state st;
+    while((st=network_probe_get(&r))==NETWORK_PROBE_WAIT&&bcm_session_active){network_pump();if(bcm_session_active)__asm__ volatile("hlt");}
+    network_probe_cancel();
+    if(st!=NETWORK_PROBE_OK||!network_app_open(NETWORK_APP_UDP,r.address,(uint16_t)port,5000)){
+        network_app_close();logstr("UDP OPEN FAILED\n");return;
+    }
+    unsigned len=0;while(message[len]&&len<=1472)len++;
+    if(len>1472||network_app_send(message,len)!=(int)len){network_app_close();logstr("UDP SEND FAILED\n");return;}
+    logstr("UDP DATAGRAM SENT; WAITING FOR PEER\n");
+    uint8_t bytes[1472];int n=0;
+    while(bcm_session_active&&network_app_status()==NETWORK_APP_OPEN){
+        network_pump();n=network_app_read(bytes,sizeof(bytes));if(n)break;
+        __asm__ volatile("hlt");
+    }
+    if(n>0){logstr("UDP REPLY BYTES: ");logdec((unsigned)n);emit('\n');}
+    else logstr("NO UDP REPLY\n");
+    network_app_close();
+}
 static void shell_bcmnet(void){
     if(bcm_session_active){logstr("ETHERNET ALREADY ACTIVE; NETDOWN TO DISCONNECT\n");return;}
     struct network_link link;struct bcm_net_result r;
-    logstr("BCMNET BUILD 67: GUARDED RESET AND POLLING ETHERNET\n");
+    logstr("BCMNET BUILD 68: GUARDED RESET AND POLLING ETHERNET\n");
     if(!bcm_pci_net_open(&link,&r)){
         static const char *const reasons[]={"LINK INITIALIZATION REFUSED","PCI OR OWNERSHIP ISOLATION",
             "CONTROLLER RESET OR FIRMWARE HANDOVER","LINK NOT RESOLVED AFTER RESET",
@@ -326,7 +368,7 @@ static void shell_bcmnet(void){
             __asm__ volatile("hlt");
         }
     }
-    logstr("BCM57785 DHCP NO LEASE\n");if(bcm_session_active)bcm_session_close();
+    logstr("BCM57785 DHCP NO LEASE\n");if(bcm_session_active)bcm_session_close(0);
 }
 static void shell_bcmlink(void){
     struct bcm_link_result r;
@@ -383,6 +425,7 @@ static void shell_wifiinfo(void){
     else logstr("AR9287 REVISION UNSUPPORTED OR UNVERIFIED\n");
     logstr("NO EEPROM TRANSACTIONS, RADIO, DMA OR DISK WRITES\n");
 }
+static struct ar9287_rom wifi_cached_rom;
 static void shell_wifirom(void){
     struct ar9287_rom rom={0};
     enum ar9287_gate g=ar9287_pci_rom(&rom);
@@ -411,6 +454,7 @@ static void shell_wifirom(void){
         }
         emit('\n');return;
     }
+    wifi_cached_rom=rom;
     logstr("[OK] AR9287 EEPROM READ AND CHECKSUM VERIFIED\n");
     field("ROM VERSION: ",rom.version);field("ROM LENGTH: ",rom.length);
     field("REGULATORY DOMAIN: ",rom.regulatory[0]);
@@ -430,6 +474,19 @@ static void shell_wifirom(void){
     }else logstr("RF SWITCH STATE UNKNOWN; SCAN NOT ENABLED\n");
     logstr("MAC VALIDATED; NO RX/TX START, DMA ENABLE OR DISK WRITES\n");
 }
+static void shell_wifiscan(void){
+    struct ar9287_survey plan;
+    if(!ar9287_survey_plan(&wifi_cached_rom,&plan)){
+        logstr("WIFISCAN REFUSED: NO CACHED VALID CALIBRATION PLAN\n");return;
+    }
+    logstr("CANDIDATE PASSIVE SURVEY CHANNELS (NOT AUTHORIZED):\n");
+    for(unsigned i=0;i<plan.count;i++){
+        logstr("CHANNEL ");logdec(plan.channel[i]);logstr(" / ");logdec(plan.mhz[i]);logstr(" MHZ\n");
+    }
+    field("REGULATORY DOMAIN: ",plan.regulatory[0]);
+    logstr("RF STATE, REGULATORY POLICY AND RX EXECUTOR NOT VERIFIED; NO RF OR DMA\n");
+}
+
 static void shell_netdevices(void){
     unsigned n=0;
     for(unsigned i=0;i<pci_count();i++){
@@ -1475,7 +1532,7 @@ static void command_execute(char *line){
     if(!cmd)return;
     for(unsigned i=0;cmd[i];i++)if(cmd[i]>='A'&&cmd[i]<='Z')cmd[i]+=32;
     /* Preserve MKFILE payload case; other commands remain case-insensitive. */
-    if(!equal(cmd,"mkfile"))for(unsigned i=0;args[i];i++)if(args[i]>='A'&&args[i]<='Z')args[i]+=32;
+    if(!equal(cmd,"mkfile")&&!equal(cmd,"httpget")&&!equal(cmd,"udpsend"))for(unsigned i=0;args[i];i++)if(args[i]>='A'&&args[i]<='Z')args[i]+=32;
     if(equal(cmd,"appconfirm")){pending_install.active=0;pending.active=0;pending_create.active=0;app_confirm(args);return;}
     pending_app.active=0;
     if(equal(cmd,"deploy")){pending.active=0;pending_create.active=0;install_confirm(args);return;}
@@ -1497,6 +1554,21 @@ static void command_execute(char *line){
         if((arg&&!number(arg,&disk))||next_word(&args)){logstr("USAGE: VOLUMES [DISK]\n");return;}
         shell_volumes(disk);return;
     }
+    if(equal(cmd,"httpget")){
+        char *host=next_word(&args),*path=next_word(&args);
+        if(!host||!path||next_word(&args)){logstr("USAGE: HTTPGET HOST /PATH\n");return;}
+        shell_http(host,path);return;
+    }
+    if(equal(cmd,"httpsget")){
+        logstr("HTTPS REFUSED: TLS PROVIDER, TRUST STORE AND ENTROPY NOT READY\n");return;
+    }
+    if(equal(cmd,"udpsend")){
+        unsigned port;char *host=next_word(&args),*p=next_word(&args),*msg=next_word(&args);
+        if(!host||!p||!number(p,&port)||!port||port>65535||!msg||next_word(&args)){
+            logstr("USAGE: UDPSEND HOST PORT MESSAGE\n");return;
+        }
+        shell_udp(host,port,msg);return;
+    }
     if(equal(cmd,"ping")||equal(cmd,"dns")||equal(cmd,"tcpconnect")){
         int tcp=equal(cmd,"tcpconnect");char *host=next_word(&args),*port=tcp?next_word(&args):NULL;unsigned value=0;
         if(!host||(tcp&&(!port||!number(port,&value)||!value||value>65535))||next_word(&args)){
@@ -1508,7 +1580,7 @@ static void command_execute(char *line){
         logstr("DISCONNECT ETHERNET FIRST (NETDOWN)\n");return;
     }
     if(next_word(&args)){logstr("UNEXPECTED COMMAND ARGUMENT\n");return;}
-    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO BCMLINK BCMDMA BCMNET IPCONFIG PING NETSTAT DNS TCPCONNECT NETDOWN WIFIINFO WIFIROM CANCEL ABOUT CLEAR HALT\n");
+    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO BCMLINK BCMDMA BCMNET IPCONFIG PING NETSTAT DNS TCPCONNECT HTTPGET HTTPREAD HTTPSGET UDPSEND NETDOWN WIFIINFO WIFIROM WIFISCAN CANCEL ABOUT CLEAR HALT\n");
     else if(equal(cmd,"mem"))shell_memory();
     else if(equal(cmd,"ticks")){logstr("PIT TICKS: ");logdec(timer_ticks());emit('\n');}
     else if(equal(cmd,"cpu"))log_cpu();
@@ -1520,9 +1592,11 @@ static void command_execute(char *line){
     else if(equal(cmd,"bcmnet"))shell_bcmnet();
     else if(equal(cmd,"ipconfig"))shell_ipconfig();
     else if(equal(cmd,"netstat"))shell_netstat();
-    else if(equal(cmd,"netdown"))bcm_session_close();
+    else if(equal(cmd,"httpread"))shell_httpread();
+    else if(equal(cmd,"netdown"))bcm_session_close(1);
     else if(equal(cmd,"wifiinfo"))shell_wifiinfo();
     else if(equal(cmd,"wifirom"))shell_wifirom();
+    else if(equal(cmd,"wifiscan"))shell_wifiscan();
     else if(equal(cmd,"nettest"))shell_nettest();
     else if(equal(cmd,"netdhcp"))shell_netdhcp();
     else if(equal(cmd,"disks"))shell_disks();
@@ -1543,7 +1617,7 @@ static void command_execute(char *line){
         else{logstr("USB READ REFUSED: ");logstr(usb_status());emit('\n');}
     }
     else if(equal(cmd,"clear"))console_clear();
-    else if(equal(cmd,"halt")){if(bcm_session_active)bcm_session_close();logstr("HALTING SAFELY.\n");halt_forever();}
+    else if(equal(cmd,"halt")){if(bcm_session_active)bcm_session_close(0);logstr("HALTING SAFELY.\n");halt_forever();}
     else logstr("UNKNOWN COMMAND. TYPE HELP.\n");
 }
 static __attribute__((noreturn)) void shell_loop(void){

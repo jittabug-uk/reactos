@@ -217,8 +217,260 @@ enum network_probe_state network_probe_get(struct network_probe_result *out){
     }
     return probe.state;
 }
+/* Serialized, IPv4-only native application transports. No user-process ABI.
+ * TCP receive backpressure is tied to application consumption. UDP retains
+ * exactly one datagram from the connected peer; excess datagrams are dropped. */
+#define APP_RX_CAP 8192u
+static struct {
+    enum network_app_state state;
+    enum network_app_kind kind;
+    struct tcp_pcb *tcp;
+    struct udp_pcb *udp;
+    uint32_t started,timeout,generation;
+    unsigned length;
+    uint8_t rx[APP_RX_CAP];
+    ip_addr_t peer;
+    uint16_t port;
+} app;
+static void app_release(enum network_app_state state){
+    if(app.tcp){struct tcp_pcb *p=app.tcp;app.tcp=NULL;tcp_err(p,NULL);tcp_recv(p,NULL);tcp_abort(p);}
+    if(app.udp){udp_remove(app.udp);app.udp=NULL;}
+    app.length=0;app.state=state;app.generation++;
+}
+void network_app_close(void){app_release(NETWORK_APP_IDLE);}
+static void app_error(void *arg,err_t e){
+    (void)arg;(void)e;app.tcp=NULL;app.length=0;app.state=NETWORK_APP_ERROR;
+}
+static err_t app_receive(void *arg,struct tcp_pcb *p,struct pbuf *b,err_t e){
+    (void)arg;(void)p;
+    if(e!=ERR_OK){if(b)pbuf_free(b);app_release(NETWORK_APP_ERROR);return ERR_ABRT;}
+    if(!b){app.state=NETWORK_APP_EOF;return ERR_OK;}
+    if(b->tot_len>APP_RX_CAP-app.length)return ERR_MEM;
+    if(pbuf_copy_partial(b,app.rx+app.length,b->tot_len,0)!=b->tot_len)return ERR_MEM;
+    app.length+=b->tot_len;pbuf_free(b);return ERR_OK;
+}
+static err_t app_connected(void *arg,struct tcp_pcb *p,err_t e){
+    (void)arg;(void)p;
+    if(e!=ERR_OK){app_release(NETWORK_APP_ERROR);return ERR_ABRT;}
+    app.state=NETWORK_APP_OPEN;return ERR_OK;
+}
+static void app_udp_receive(void *arg,struct udp_pcb *p,struct pbuf *b,const ip_addr_t *src,u16_t port){
+    (void)arg;(void)p;
+    if(app.state==NETWORK_APP_OPEN&&ip_addr_cmp(src,&app.peer)&&port==app.port&&
+       !app.length&&b->tot_len&&b->tot_len<=1472&&
+       pbuf_copy_partial(b,app.rx,b->tot_len,0)==b->tot_len)app.length=b->tot_len;
+    pbuf_free(b);
+}
+int network_app_open(enum network_app_kind kind,const uint8_t addr[4],uint16_t port,uint32_t timeout){
+    if(link_session.state!=NETWORK_LINK_LEASED||app.state!=NETWORK_APP_IDLE||
+       !addr||!port||!timeout||timeout>60000||
+       (kind!=NETWORK_APP_TCP&&kind!=NETWORK_APP_UDP))return 0;
+    ip_addr_t ip;IP4_ADDR(&ip,addr[0],addr[1],addr[2],addr[3]);
+    if(!address_ok(&ip))return 0;
+    app.generation++;app.kind=kind;app.peer=ip;app.port=port;app.started=sys_now();app.timeout=timeout;
+    app.state=NETWORK_APP_CONNECTING;
+    if(kind==NETWORK_APP_TCP){
+        app.tcp=tcp_new_ip_type(IPADDR_TYPE_V4);
+        if(!app.tcp)goto error;
+        tcp_bind_netif(app.tcp,&link_session.iface);
+        tcp_err(app.tcp,app_error);tcp_recv(app.tcp,app_receive);
+        if(tcp_connect(app.tcp,&ip,port,app_connected)!=ERR_OK)goto error;
+    }else{
+        app.udp=udp_new_ip_type(IPADDR_TYPE_V4);
+        if(!app.udp)goto error;
+        udp_bind_netif(app.udp,&link_session.iface);
+        if(udp_connect(app.udp,&ip,port)!=ERR_OK)goto error;
+        udp_recv(app.udp,app_udp_receive,NULL);app.state=NETWORK_APP_OPEN;
+    }
+    return 1;
+error:
+    app_release(NETWORK_APP_ERROR);return 0;
+}
+enum network_app_state network_app_status(void){
+    if((app.state==NETWORK_APP_CONNECTING||app.state==NETWORK_APP_OPEN)&&
+       (uint32_t)(sys_now()-app.started)>=app.timeout)app_release(NETWORK_APP_ERROR);
+    return app.state;
+}
+int network_app_send(const void *data,size_t length){
+    if(!data||!length||length>1472||network_app_status()!=NETWORK_APP_OPEN)return -1;
+    if(app.kind==NETWORK_APP_TCP){
+        if(length>tcp_sndbuf(app.tcp))return 0;
+        err_t e=tcp_write(app.tcp,data,(u16_t)length,TCP_WRITE_FLAG_COPY);
+        if(e==ERR_MEM)return 0;
+        if(e!=ERR_OK){app_release(NETWORK_APP_ERROR);return -1;}
+        /* Once queued, must not retry the same bytes on an output delay. */
+        (void)tcp_output(app.tcp);return (int)length;
+    }
+    struct pbuf *p=pbuf_alloc(PBUF_TRANSPORT,(u16_t)length,PBUF_RAM);
+    if(!p)return 0;
+    err_t e=pbuf_take(p,data,(u16_t)length);
+    if(e==ERR_OK)e=udp_send(app.udp,p);
+    pbuf_free(p);
+    if(e==ERR_MEM)return 0;
+    if(e!=ERR_OK){app_release(NETWORK_APP_ERROR);return -1;}
+    return (int)length;
+}
+int network_app_read(void *data,size_t capacity){
+    enum network_app_state s=network_app_status();
+    if(!data||!capacity||(s!=NETWORK_APP_OPEN&&s!=NETWORK_APP_EOF))return -1;
+    if(app.kind==NETWORK_APP_UDP&&capacity<app.length)return -1;
+    unsigned n=app.length<capacity?app.length:(unsigned)capacity;
+    if(!n)return 0;
+    memcpy(data,app.rx,n);
+    /* No overlapping memcpy in the freestanding runtime. */
+    for(unsigned i=n;i<app.length;i++)app.rx[i-n]=app.rx[i];
+    app.length-=n;
+    if(app.tcp)tcp_recved(app.tcp,(u16_t)n);
+    return (int)n;
+}
+
+/* Mbed TLS 3.6 BIO adapter; the error values are its public ssl.h ABI.
+ * No cryptography or trust decisions here. An SSL context must install these
+ * callbacks and use verified entropy, clock, CA roots and peer hostname. */
+#define TLS_WANT_READ (-0x6900)
+#define TLS_WANT_WRITE (-0x6880)
+#define TLS_INTERNAL_ERROR (-0x6c00)
+int network_tls_bio_init(struct network_tls_bio *bio){
+    if(!bio||app.kind!=NETWORK_APP_TCP||network_app_status()!=NETWORK_APP_OPEN)return 0;
+    bio->generation=app.generation;return 1;
+}
+int network_tls_bio_send(void *ctx,const unsigned char *buf,size_t len){
+    const struct network_tls_bio *bio=ctx;
+    if(!bio||bio->generation!=app.generation||app.kind!=NETWORK_APP_TCP)return TLS_INTERNAL_ERROR;
+    if(!len)return 0;
+    if(len>1472)len=1472;
+    int n=network_app_send(buf,len);
+    return n<0?TLS_INTERNAL_ERROR:n?n:TLS_WANT_WRITE;
+}
+int network_tls_bio_recv(void *ctx,unsigned char *buf,size_t len){
+    const struct network_tls_bio *bio=ctx;
+    if(!bio||bio->generation!=app.generation||app.kind!=NETWORK_APP_TCP)return TLS_INTERNAL_ERROR;
+    if(!len)return 0;
+    int n=network_app_read(buf,len);
+    return n<0?TLS_INTERNAL_ERROR:n?n:app.state==NETWORK_APP_EOF?0:TLS_WANT_READ;
+}
+
+/* Strict HTTP/1.0 bounded RAM download. HTTP is plaintext; never follow
+ * redirects, interpret markup, accept ambiguous framing or write disks. */
+#define HTTP_RESPONSE_CAP (NETWORK_HTTP_BODY_MAX+NETWORK_HTTP_HEADER_MAX)
+static struct {
+    enum network_http_state state;
+    uint8_t response[HTTP_RESPONSE_CAP];
+    unsigned used,body_offset,body_length;
+    char request[1024];
+    unsigned request_length;
+} http;
+static int http_ci(const uint8_t *p,unsigned n,const char *s){
+    unsigned i=0;
+    for(;i<n&&s[i];i++){
+        unsigned c=p[i];if(c>='A'&&c<='Z')c+=32;
+        if(c!=(unsigned char)s[i])return 0;
+    }
+    return i==n&&!s[i];
+}
+/* Returns 1 complete, 0 incomplete, -1 malformed/unsupported/truncated.
+ * Accept exact Content-Length or close-delimited body, never transfer
+ * encodings, compressed content or non-200 status. */
+int network_http_decode(const uint8_t *p,size_t n,int eof,size_t *offset,size_t *length){
+    if(!p||!offset||!length||n>HTTP_RESPONSE_CAP)return -1;
+    size_t end=0;
+    for(size_t i=0;i+3<n&&i<NETWORK_HTTP_HEADER_MAX;i++)
+        if(p[i]==13&&p[i+1]==10&&p[i+2]==13&&p[i+3]==10){end=i+4;break;}
+    if(!end)return eof||n>=NETWORK_HTTP_HEADER_MAX?-1:0;
+    if(end>NETWORK_HTTP_HEADER_MAX||end<16||
+       (memcmp(p,"HTTP/1.0 200 ",13)&&memcmp(p,"HTTP/1.1 200 ",13)))return -1;
+    size_t pos=0;
+    while(pos+1<end&&!(p[pos]==13&&p[pos+1]==10)){
+        if(p[pos]<32||p[pos]>126)return -1;
+        pos++;
+    }
+    pos+=2;int have_len=0;size_t count=0;
+    while(pos+2<end){
+        size_t a=pos,colon=pos;
+        while(pos+1<end&&!(p[pos]==13&&p[pos+1]==10)){
+            if(p[pos]<32||p[pos]>126)return -1;
+            if(p[pos]==':'&&colon==a)colon=pos;
+            pos++;
+        }
+        if(colon==a||colon>=pos)return -1;
+        for(size_t i=a;i<colon;i++){
+            unsigned c=p[i];
+            if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'))return -1;
+        }
+        size_t v=colon+1,z=pos;while(v<z&&p[v]==' ')v++;while(z>v&&p[z-1]==' ')z--;
+        if(http_ci(p+a,(unsigned)(colon-a),"transfer-encoding")||
+           http_ci(p+a,(unsigned)(colon-a),"content-encoding"))return -1;
+        if(http_ci(p+a,(unsigned)(colon-a),"content-length")){
+            if(have_len||v==z)return -1;
+            have_len=1;
+            for(;v<z;v++){
+                if(p[v]<'0'||p[v]>'9'||count>(NETWORK_HTTP_BODY_MAX-(p[v]-'0'))/10u)return -1;
+                count=count*10u+p[v]-'0';
+            }
+        }
+        pos+=2;
+    }
+    size_t body=n-end;
+    if(body>NETWORK_HTTP_BODY_MAX||(have_len&&body>count))return -1;
+    if(have_len&&body==count){*offset=end;*length=body;return 1;}
+    if(eof){if(have_len)return -1;*offset=end;*length=body;return 1;}
+    return 0;
+}
+static int http_append(const char *s,unsigned *at){
+    for(;*s;s++){if(*at>=sizeof(http.request)-1)return 0;http.request[(*at)++]=*s;}
+    return 1;
+}
+int network_http_start(const char *host,const char *path){
+    if(!host||!path||path[0]!='/'||http.state==NETWORK_HTTP_WAIT||app.state!=NETWORK_APP_IDLE)return 0;
+    for(unsigned i=0;path[i];i++)if(i>=700||(unsigned char)path[i]<=32||(unsigned char)path[i]>=127||path[i]=='#')return 0;
+    unsigned n=0;
+    if(!http_append("GET ",&n)||!http_append(path,&n)||!http_append(" HTTP/1.0\r\nHost: ",&n))return 0;
+    /* DNS validates host too; reject before constructing the request. */
+    for(unsigned i=0;host[i];i++){unsigned c=host[i];if(i>=253||!((c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='.'||c=='-'))return 0;}
+    if(!http_append(host,&n)||!http_append("\r\nConnection: close\r\nAccept-Encoding: identity\r\n\r\n",&n))return 0;
+    if(!network_probe_start(NETWORK_PROBE_DNS,host,0,8000))return 0;
+    http.used=http.body_offset=http.body_length=0;http.request_length=n;http.state=NETWORK_HTTP_WAIT;
+    return 1;
+}
+static void http_abort(void){
+    if(http.state==NETWORK_HTTP_WAIT){network_probe_cancel();network_app_close();http.state=NETWORK_HTTP_ERROR;}
+}
+enum network_http_state network_http_poll(void){
+    if(http.state!=NETWORK_HTTP_WAIT)return http.state;
+    if(app.state==NETWORK_APP_IDLE){
+        struct network_probe_result r;
+        enum network_probe_state s=network_probe_get(&r);
+        if(s==NETWORK_PROBE_WAIT)return http.state;
+        if(s!=NETWORK_PROBE_OK){http_abort();return http.state;}
+        network_probe_cancel();
+        if(!network_app_open(NETWORK_APP_TCP,r.address,80,20000)){http_abort();return http.state;}
+    }
+    enum network_app_state s=network_app_status();
+    if(s==NETWORK_APP_CONNECTING)return http.state;
+    if(s!=NETWORK_APP_OPEN&&s!=NETWORK_APP_EOF){http_abort();return http.state;}
+    if(http.request_length){
+        int sent=network_app_send(http.request,http.request_length);
+        if(sent<0){http_abort();return http.state;}
+        if(!sent)return http.state;
+        http.request_length=0;
+    }
+    uint8_t piece[1024];
+    int n=network_app_read(piece,sizeof(piece));
+    if(n<0||(unsigned)n>sizeof(http.response)-http.used){http_abort();return http.state;}
+    if(n){memcpy(http.response+http.used,piece,(unsigned)n);http.used+=(unsigned)n;}
+    size_t off,len;
+    int decoded=network_http_decode(http.response,http.used,s==NETWORK_APP_EOF&&!app.length,&off,&len);
+    if(decoded<0)http_abort();
+    else if(decoded>0){http.body_offset=(unsigned)off;http.body_length=(unsigned)len;
+        network_app_close();http.state=NETWORK_HTTP_OK;}
+    return http.state;
+}
+const uint8_t *network_http_body(size_t *len){
+    if(len)*len=http.state==NETWORK_HTTP_OK?http.body_length:0;
+    return http.state==NETWORK_HTTP_OK?http.response+http.body_offset:NULL;
+}
 void network_link_stop(void){
-    network_probe_cancel();
+    http_abort();network_app_close();network_probe_cancel();
     if(link_session.attached){
         if(netif_default==&link_session.iface)netif_set_default(link_session.previous_default);
         dhcp_stop(&link_session.iface);dhcp_cleanup(&link_session.iface);
@@ -284,9 +536,10 @@ enum network_link_state network_link_poll(struct network_lease *lease){
             if(IP_IS_V4(dns))memcpy(lease->dns,&ip_2_ip4(dns)->addr,4);
         }
     }else if(link_session.state==NETWORK_LINK_LEASED){
-        network_probe_cancel();link_session.state=NETWORK_LINK_WAITING;link_session.started=sys_now();
+        http_abort();network_app_close();network_probe_cancel();link_session.state=NETWORK_LINK_WAITING;link_session.started=sys_now();
     }
     (void)network_probe_get(NULL);
+    (void)network_app_status();
     return link_session.state;
 }
 
