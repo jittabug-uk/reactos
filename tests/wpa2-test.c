@@ -1,4 +1,5 @@
 #include "wpa2.h"
+#include "wifi-crypto.h"
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
 #include <assert.h>
@@ -12,13 +13,24 @@ static int hm(void *ctx,const uint8_t *k,unsigned kn,const uint8_t *p,unsigned n
     if(ctx&&!--*(unsigned *)ctx){memset(out,0xff,20);return 0;}
     return HMAC(EVP_sha1(),k,(int)kn,p,n,out,&len)!=NULL&&len==20;
 }
-static const struct wpa2_crypto crypto={NULL,pb,hm};
+#define crypto ninja_wpa2_crypto
 static const uint8_t rsn[]={1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,2};
 static const uint8_t ap[]={2,0,0,0,0,1},sta[]={2,0,0,0,0,2};
 static uint8_t nonce[32],m1[99],m3[123],m2[WPA2_M2_BYTES];
 static void decode(const char *s,uint8_t *out,unsigned n){
     assert(strlen(s)==n*2);
     for(unsigned i=0;i<n;i++){unsigned v;assert(sscanf(s+2*i,"%2x",&v)==1);out[i]=(uint8_t)v;}
+}
+static void provider_vectors(void){
+    uint8_t pass[63],salt[32],a[32],b[32],ha[20],hb[20];
+    for(unsigned i=0;i<sizeof(pass);i++)pass[i]=(uint8_t)('!'+i);
+    for(unsigned i=0;i<sizeof(salt);i++)salt[i]=(uint8_t)i;
+    assert(pb(NULL,pass,sizeof(pass),salt,sizeof(salt),a));
+    assert(crypto.pbkdf2_sha1(NULL,pass,sizeof(pass),salt,sizeof(salt),b)&&!memcmp(a,b,32));
+    assert(hm(NULL,pass,sizeof(pass),salt,sizeof(salt),ha));
+    assert(crypto.hmac_sha1(NULL,pass,sizeof(pass),salt,sizeof(salt),hb)&&!memcmp(ha,hb,20));
+    assert(!crypto.pbkdf2_sha1(NULL,pass,7,salt,sizeof(salt),b)&&!memcmp(b,(uint8_t[32]){0},32));
+    puts("PASS: kernel BearSSL WPA2 PBKDF2/HMAC cross-provider vectors");
 }
 static void cleared(const struct wpa2_session *s,enum wpa2_phase phase){
     struct wpa2_session expect={0};expect.phase=phase;
@@ -54,7 +66,7 @@ struct key_model {
 };
 static int unwrap_key(void *ctx,const uint8_t k[16],const uint8_t *in,unsigned len,uint8_t *out){
     struct key_model *m=ctx;m->unwraps++;
-    return m->fault!=KEY_UNWRAP&&wrap128(0,k,in,len,out);
+    return m->fault!=KEY_UNWRAP&&ninja_aes_unwrap(NULL,k,in,len,out);
 }
 static int key_guard(void *ctx,uint64_t g,const uint8_t *a,const uint8_t *s){
     struct key_model *m=ctx;m->guards++;
@@ -132,7 +144,9 @@ static void install_tests(void){
     decode("1fa68b0a8112b447aef34bd8fb5a7b829d3e862371d2cfe5",expected,24);
     assert(wrap128(1,k,plain,16,wrapped)&&!memcmp(expected,wrapped,24));
     assert(wrap128(0,k,wrapped,24,out)&&!memcmp(plain,out,16));
+    assert(ninja_aes_unwrap(NULL,k,wrapped,24,out)&&!memcmp(plain,out,16));
     wrapped[0]^=1;assert(!wrap128(0,k,wrapped,24,out));
+    assert(!ninja_aes_unwrap(NULL,k,wrapped,24,out)&&!memcmp(out,(uint8_t[16]){0},16));
     for(unsigned failure=KEY_OK;failure<=KEY_M4_MIC;failure++){
         struct wpa2_session s={0};struct wpa2_keys keys={0};
         struct key_model m={.fault=failure};
@@ -264,6 +278,7 @@ static void join_exchange(void){
     puts("PASS: WPA2 management association, exact requests, peer/FCS/AID, timeout, downgrade and teardown fixtures; no live RF");
 }
 int main(void){
+    provider_vectors();
     join_exchange();
     uint8_t pmk[32],expected[48],ie[26]={0};memcpy(ie,rsn,18);
     assert(wpa2_rsn_profile(ie,18)&&wpa2_rsn_profile(ie,20)&&wpa2_rsn_profile(ie,22));

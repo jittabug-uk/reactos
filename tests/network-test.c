@@ -1,6 +1,7 @@
 #include "network.h"
 #include "wifi-net.h"
 #include "wifi-ccmp.h"
+#include "wifi-crypto.h"
 #include "ar9287-link.h"
 #include "ar9287-tx.h"
 #include "ar9287-scan.h"
@@ -423,6 +424,13 @@ static void ccmp_vectors(void){
     uint64_t tx=UINT64_C(0x010203040505),rx=0;
     assert(wifi_ccmp_seal(&ccmp,tk,0,&tx,plain,sizeof(plain),wire,sizeof(wire))==sizeof(wire));
     assert(!memcmp(wire,expected,sizeof(wire)));
+    uint64_t kernel_tx=UINT64_C(0x010203040505),kernel_rx=0;
+    uint8_t kernel_wire[sizeof(wire)];
+    assert(wifi_ccmp_seal(&ninja_ccmp_crypto,tk,0,&kernel_tx,plain,sizeof(plain),kernel_wire,sizeof(kernel_wire))==sizeof(wire));
+    assert(!memcmp(kernel_wire,wire,sizeof(wire)));
+    assert(wifi_ccmp_open(&ninja_ccmp_crypto,tk,0,&kernel_rx,wire,sizeof(wire),out,sizeof(out))==sizeof(out)&&!memcmp(out,plain,sizeof(out)));
+    kernel_rx=0;kernel_wire[sizeof(kernel_wire)-1]^=1;
+    assert(!wifi_ccmp_open(&ninja_ccmp_crypto,tk,0,&kernel_rx,kernel_wire,sizeof(kernel_wire),out,sizeof(out))&&!kernel_rx);
     assert(wifi_ccmp_open(&ccmp,tk,0,&rx,wire,sizeof(wire),out,sizeof(out))==sizeof(out));
     assert(rx==tx&&!memcmp(out,plain,sizeof(out)));
     assert(!wifi_ccmp_open(&ccmp,tk,0,&rx,wire,sizeof(wire),out,sizeof(out)));
@@ -668,9 +676,9 @@ static void driver_bridge(void){
     struct ar9287_link_keybank bank={.generation=10,.gtk_index=2};
     memcpy(bank.tk,tk,16);memcpy(bank.gtk,gtk,16);
     const struct ar9287_link_io io={&p,radio_guard,radio_tx,radio_rx,radio_revoke};
-    assert(!ar9287_link_start(&a,&join,&keys,&bank,&ccmp,&io,15000)&&!p.tx_calls);
+    assert(!ar9287_link_start(&a,&join,&keys,&bank,&ninja_ccmp_crypto,&io,15000)&&!p.tx_calls);
     keys.phase=WPA2_KEYS_READY;
-    assert(ar9287_link_start(&a,&join,&keys,&bank,&ccmp,&io,15000));
+    assert(ar9287_link_start(&a,&join,&keys,&bank,&ninja_ccmp_crypto,&io,15000));
     for(unsigned i=0;i<140;i++){
         now+=100;if(ar9287_link_poll(&a,&lease)==NETWORK_LINK_LEASED)break;
     }
@@ -685,7 +693,7 @@ static void driver_bridge(void){
     assert(ar9287_link_poll(&a,&lease)==NETWORK_LINK_FAILED&&!a.active&&!network_link_owned_by(&a.net));
     assert(p.revoked_on_rx==1&&!p.authorized);
     keys.phase=WPA2_KEYS_READY;
-    assert(!ar9287_link_start(&a,&join,&keys,&bank,&ccmp,&io,1000)); /* no replayed session */
+    assert(!ar9287_link_start(&a,&join,&keys,&bank,&ninja_ccmp_crypto,&io,1000)); /* no replayed session */
     puts("PASS: AR9287 descriptor/CCMP/lwIP bridge DHCP, DNS, ping, TCP, UDP, HTTP and key revocation (RAM radio only)");
 }
 static void autostart_policy(void){

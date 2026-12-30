@@ -2737,3 +2737,31 @@ active regulatory policy, duplex MAC/ACK handling, physical association,
 kernel crypto/entropy and live key-store binding remain blockers.
 No on-air frames or physical internet connection claimed; no hardware
 retest requested.
+
+### Build 98: freestanding WPA2 crypto provider
+
+Build 97 passed all 16 CI jobs. Add the pinned, MIT-licensed BearSSL
+constant-time integer AES, CCM, SHA-1 and HMAC subset from snapshot
+3c040368f6791553610e362401db1efff4b4c5b8. Retain upstream notices,
+verify every imported file against its Git blob hash and add a SHA-256
+manifest checked by make test. No TLS or platform entropy code is linked.
+Compile with the kernel's general-register-only flags and explicitly
+disable SSE, AES-NI and unaligned word casts. The initial sanitizer run
+found an unaligned word access in the upstream fast path; disabling that
+path and rerunning with halt-on-error passed.
+
+Add native provider wrappers for WPA2 PBKDF2-HMAC-SHA1 (4096 iterations),
+HMAC-SHA1, RFC3394 AES-128 unwrap and CCMP AES-CCM-128. Wipe temporary
+contexts, refuse bounds violations and fail closed on unwrap/tag failure.
+Use the same provider in the WPA2 host fixtures and the station side of
+the AR9287 driver bridge; keep OpenSSL as the independent AP/reference
+provider. Verified PMK/PTK/M2/M3/M4, wrapped key/GTK and replay/refusal
+fixtures, CCMP reference and tampering, and real lwIP DHCP/DNS/ping/
+TCP/UDP/HTTP on the simulated radio. Crypto sources also compile and
+link relocatably with freestanding AMD64 flags.
+
+This is an actual kernel-capable crypto provider, not a live WPA2
+connection. Entropy, secure key lifecycle, calibrated TX power, active
+regulatory authorization and duplex MAC/automatic ACK/physical DMA
+integration remain. The Acer passive receiver and Ethernet are
+unchanged; no hardware test requested.
