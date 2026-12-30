@@ -126,4 +126,34 @@ int wpa2_join_run(struct wpa2_join *,const struct wpa2_join_io *,uint64_t,
     const struct wpa2_join_peer *,const uint8_t *fresh_beacon,unsigned,
     unsigned initial_sequence);
 int wpa2_join_disconnect(struct wpa2_join *,const struct wpa2_join_io *);
+/* End-to-end narrow association + pairwise four-way handshake coordinator.
+ * RX supplies current-generation 802.11 frames WITH FCS; the transport
+ * must verify DMA ownership, channel and hardware crypto bypass. Only
+ * exact unfragmented FromDS EAPOL frames from our chosen AP are accepted.
+ * send_m2 must confirm ACK of the exact payload, no ordinary plaintext.
+ * nonce must use a trusted CSPRNG (no timestamp or weak fallback).
+ * All I/O objects must outlive the connection; no physical caller yet. */
+#define WPA2_CONNECT_POLLS 50u
+struct wpa2_eapol_io {
+    void *ctx;
+    int (*guard)(void *,uint64_t,const struct wpa2_join_peer *);
+    int (*nonce)(void *,uint64_t,uint8_t [32]);
+    int (*recv)(void *,uint64_t,uint8_t *,unsigned);
+    int (*send_m2)(void *,uint64_t,const uint8_t *,unsigned);
+    int (*wait)(void *);
+};
+enum wpa2_connect_phase { WPA2_CONNECT_IDLE,WPA2_CONNECT_JOIN,
+    WPA2_CONNECT_M1,WPA2_CONNECT_M3,WPA2_CONNECT_SECURE,
+    WPA2_CONNECT_FAILED,WPA2_CONNECT_QUARANTINED };
+struct wpa2_connection {
+    struct wpa2_join join;
+    struct wpa2_keys keys;
+    uint64_t generation;
+    enum wpa2_connect_phase phase;
+};
+int wpa2_connect(struct wpa2_connection *,const struct wpa2_crypto *,
+    const struct wpa2_join_io *,const struct wpa2_key_io *,const struct wpa2_eapol_io *,
+    uint64_t,const struct wpa2_join_peer *,const uint8_t *beacon,unsigned beacon_len,
+    unsigned sequence,const uint8_t *password,unsigned password_len);
+int wpa2_connect_stop(struct wpa2_connection *);
 #endif

@@ -2840,3 +2840,21 @@ isolation. No automatic response power, active channel permission or
 live radio association granted. Both new suites pass host tests and
 freestanding compilation; earlier physical Ethernet/passive survey
 paths are unchanged.
+
+### Build 103: bounded WPA2 association and key-exchange coordinator
+
+Build 102 passed all 16 CI jobs. Connect fresh-beacon association to the
+existing WPA2 M1/M2 and M3/M4 key-install functions through explicit
+transport and trusted nonce callbacks. Check raw infrastructure EAPOL
+frame addressing, direction, FCS and fragmentation; bound polling and
+refuse stale generations. Close the controlled port before aborting
+association, preserve quarantine if either revocation fails, and erase
+transient nonce, EAPOL and session secrets.
+
+Host fixtures cover a complete simulated exchange, missing entropy,
+foreign peer, bad FCS/MIC, both receive timeouts, M2 failure, guard loss,
+key revocation failure and association abort failure. Host UBSan/bounds
+suite and direct freestanding AMD64 compilation pass. No physical AR9287
+backend, CSPRNG binding, rekey or wireless DHCP authorization is added;
+no claim of live WPA2 or Internet connectivity. Ethernet and passive
+scan paths are unchanged. Do not request intermediate hardware testing.

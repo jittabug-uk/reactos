@@ -277,6 +277,82 @@ static void join_exchange(void){
     }
     puts("PASS: WPA2 management association, exact requests, peer/FCS/AID, timeout, downgrade and teardown fixtures; no live RF");
 }
+enum connect_fault { CONNECT_OK,CONNECT_NONCE,CONNECT_M1_TIMEOUT,CONNECT_FOREIGN,
+    CONNECT_FCS,CONNECT_M2_FAIL,CONNECT_M3_TIMEOUT,CONNECT_MIC,CONNECT_GUARD,
+    CONNECT_REVOKE,CONNECT_ABORT };
+struct connect_model {
+    struct join_model join;
+    struct key_model keys;
+    uint8_t m3[TEST_WRAPPED_M3];
+    unsigned fault,sends,reads,waits;
+};
+static int cg(void *a,uint64_t g,const struct wpa2_join_peer *p){
+    struct connect_model *m=a;
+    assert(g==1&&m->join.sends==2&&!m->keys.port&&!memcmp(p,&m->join.peer,sizeof(*p)));
+    return !(m->fault==CONNECT_GUARD&&m->sends);
+}
+static int cn(void *a,uint64_t g,uint8_t n[32]){
+    struct connect_model *m=a;assert(g==1&&!m->join.sends);
+    memcpy(n,nonce,32);return m->fault!=CONNECT_NONCE;
+}
+static int cr(void *a,uint64_t g,uint8_t *f,unsigned cap){
+    struct connect_model *m=a;assert(g==1&&cap>=TEST_WRAPPED_M3+36&&!m->keys.port);
+    m->reads++;
+    if((!m->sends&&m->fault==CONNECT_M1_TIMEOUT)||(m->sends&&m->fault==CONNECT_M3_TIMEOUT))return 0;
+    unsigned n=m->sends?TEST_WRAPPED_M3:sizeof(m1);
+    memset(f,0,n+36);f[0]=8;f[1]=2;
+    memcpy(f+4,sta,6);memcpy(f+10,ap,6);memcpy(f+16,ap,6);
+    memcpy(f+24,(uint8_t[]){0xaa,0xaa,3,0,0,0,0x88,0x8e},8);
+    memcpy(f+32,m->sends?m->m3:m1,n);
+    if(m->fault==CONNECT_FOREIGN)f[10]^=4;
+    if(m->sends&&m->fault==CONNECT_MIC)f[32+81]^=1;
+    n=jc(f,n+32);
+    if(m->fault==CONNECT_FCS)f[n-1]^=1;
+    return (int)n;
+}
+static int cs(void *a,uint64_t g,const uint8_t *p,unsigned n){
+    struct connect_model *m=a;assert(g==1&&!m->sends&&!m->keys.port&&n==sizeof(m2)&&!memcmp(p,m2,n));
+    m->sends++;return m->fault!=CONNECT_M2_FAIL;
+}
+static int cw(void *a){struct connect_model *m=a;m->waits++;return 1;}
+static int ca(void *a,uint64_t g){
+    struct connect_model *m=a;assert(!m->keys.port);
+    return ja(&m->join,g)&&m->fault!=CONNECT_ABORT;
+}
+static int cjg(void *a,uint64_t g,const struct wpa2_join_peer *p){return jg(&((struct connect_model *)a)->join,g,p);}
+static int cjs(void *a,uint64_t g,const uint8_t *f,unsigned n){return js(&((struct connect_model *)a)->join,g,f,n);}
+static int cjr(void *a,uint64_t g,uint8_t *f,unsigned n){return jr(&((struct connect_model *)a)->join,g,f,n);}
+static int cjw(void *a){return jw(&((struct connect_model *)a)->join);}
+static void connect_exchange(void){
+    for(unsigned fault=CONNECT_OK;fault<=CONNECT_ABORT;fault++){
+        struct connect_model m={.fault=fault,.join={.peer={.ap={2,0,0,0,0,1},.station={2,0,0,0,0,2},
+            .ssid={'I','E','E','E'},.ssid_len=4,.channel=6}}};
+        struct wpa2_connection c={0};
+        struct wpa2_join_io j={&m,cjg,cjs,cjr,cjw,ca};
+        struct wpa2_key_io k={&m.keys,unwrap_key,key_guard,key_stage,key_send,key_open,key_revoke};
+        struct wpa2_eapol_io o={&m,cg,cn,cr,cs,cw};
+        struct wpa2_session s={0};ready(&s);wrapped_m3(&s,&m.keys,m.m3,0);wpa2_clear(&s);
+        if(fault==CONNECT_REVOKE)m.keys.fault=KEY_REVOKE;
+        if(fault==CONNECT_ABORT)m.keys.fault=KEY_SEND;
+        uint8_t b[128];unsigned n=jbeacon(b,&m.join.peer);
+        int ok=wpa2_connect(&c,&crypto,&j,&k,&o,1,&m.join.peer,b,n,2,(const uint8_t *)"password",8);
+        if(fault==CONNECT_OK){
+            assert(ok&&c.phase==WPA2_CONNECT_SECURE&&m.keys.port&&m.sends==1&&m.keys.sends==1);
+            assert(!wpa2_connect(&c,&crypto,&j,&k,&o,2,&m.join.peer,b,n,2,(const uint8_t *)"password",8));
+            assert(wpa2_connect_stop(&c)&&c.phase==WPA2_CONNECT_IDLE&&!m.keys.port&&!m.keys.installed&&m.join.aborts==1);
+        }else{
+            assert(!ok&&!m.keys.port);
+            assert(c.phase==((fault==CONNECT_REVOKE||fault==CONNECT_ABORT)?WPA2_CONNECT_QUARANTINED:WPA2_CONNECT_FAILED));
+            assert(m.join.aborts==(fault!=CONNECT_NONCE));
+            if(fault==CONNECT_NONCE)assert(!m.join.sends);
+            if(fault==CONNECT_M1_TIMEOUT||fault==CONNECT_FOREIGN||fault==CONNECT_M3_TIMEOUT)
+                assert(m.waits==WPA2_CONNECT_POLLS);
+            if(fault==CONNECT_REVOKE||fault==CONNECT_ABORT)assert(!wpa2_connect_stop(&c));
+        }
+        assert(c.generation==1&&!wpa2_connect(&c,&crypto,&j,&k,&o,1,&m.join.peer,b,n,2,(const uint8_t *)"password",8));
+    }
+    puts("PASS: bounded WPA2 connection coordinator, association through M4/port, nonce and RX refusal, timeout, rollback and quarantine; simulated transport only");
+}
 int main(void){
     provider_vectors();
     join_exchange();
@@ -331,5 +407,6 @@ int main(void){
     }
     ready(&s);wpa2_clear(&s);cleared(&s,WPA2_IDLE);
     install_tests();
+    connect_exchange();
     puts("PASS: strict WPA2-PSK/CCMP profile, PBKDF2 PMK, PTK and M2 vectors, M3 MIC, replay, truncation, peer binding and erasure; no live authentication");
 }

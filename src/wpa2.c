@@ -344,3 +344,79 @@ int wpa2_join_disconnect(struct wpa2_join *j,const struct wpa2_join_io *o){
     if(j->phase==WPA2_JOIN_QUARANTINED)return 0;
     j->phase=WPA2_JOIN_IDLE;return 1;
 }
+
+
+/* Receive raw infrastructure data only from the associated BSSID and
+ * station. Verify FCS here as well as the DMA backend; ignore unrelated
+ * traffic but never treat a malformed selected-peer handshake as valid. */
+static int connect_guard(const struct wpa2_connection *c,const struct wpa2_eapol_io *o){
+    return c->join.phase==WPA2_JOIN_ACCEPTED&&c->join.generation==c->generation&&
+        o->guard(o->ctx,c->generation,&c->join.peer)==1;
+}
+static int connect_rx(const struct wpa2_connection *c,const struct wpa2_eapol_io *o,
+                      uint8_t *payload,unsigned *bytes){
+    uint8_t f[WPA2_EAPOL_MAX+36];
+    static const uint8_t llc[]={0xaa,0xaa,3,0,0,0,0x88,0x8e};
+    const struct wpa2_join_peer *p=&c->join.peer;
+    int ok=0;
+    for(unsigned i=0;i<WPA2_CONNECT_POLLS;i++){
+        if(!connect_guard(c,o))break;
+        int n=o->recv(o->ctx,c->generation,f,sizeof(f));
+        if(!connect_guard(c,o)||n<0||n>(int)sizeof(f))break;
+        if(n>=36&&f[0]==8&&(f[1]&~8u)==2&&eq(f+4,p->station,6)&&
+           eq(f+10,p->ap,6)&&eq(f+16,p->ap,6)&&!(f[22]&15u)&&
+           eq(f+24,llc,sizeof(llc))){
+            if(!jfcs(f,(unsigned)n)||n<135)break;
+            *bytes=(unsigned)n-36;
+            cp(payload,f+32,*bytes);ok=1;break;
+        }
+        if(o->wait(o->ctx)!=1)break;
+    }
+    wipe(f,sizeof(f));return ok;
+}
+int wpa2_connect_stop(struct wpa2_connection *c){
+    if(!c)return 0;
+    /* Close the controlled port before aborting association, but attempt
+     * both independent revocations even if the first one fails. */
+    int ok=c->keys.phase!=WPA2_KEYS_QUARANTINED;
+    if(ok&&!wpa2_keys_disconnect(&c->keys))ok=0;
+    if(c->join.phase==WPA2_JOIN_ACCEPTED&&
+       !wpa2_join_disconnect(&c->join,c->join.io))ok=0;
+    if(c->join.phase==WPA2_JOIN_QUARANTINED||c->phase==WPA2_CONNECT_QUARANTINED)ok=0;
+    c->phase=ok?WPA2_CONNECT_IDLE:WPA2_CONNECT_QUARANTINED;return ok;
+}
+int wpa2_connect(struct wpa2_connection *c,const struct wpa2_crypto *crypto,
+    const struct wpa2_join_io *jio,const struct wpa2_key_io *kio,const struct wpa2_eapol_io *o,
+    uint64_t generation,const struct wpa2_join_peer *p,const uint8_t *beacon,unsigned n,
+    unsigned sequence,const uint8_t *password,unsigned password_len){
+    if(!c||!crypto||!crypto->hmac_sha1||!jio||!jio->guard||!jio->send||!jio->recv||!jio->wait||!jio->abort||
+       !kio||!kio->unwrap||!kio->guard||!kio->stage||!kio->send_m4||!kio->open_port||!kio->revoke||
+       !o||!o->guard||!o->nonce||
+       !o->recv||!o->send_m2||!o->wait||!p||!password||password_len<8||password_len>64||
+       (c->phase!=WPA2_CONNECT_IDLE&&c->phase!=WPA2_CONNECT_FAILED)||
+       c->keys.phase!=WPA2_KEYS_CLOSED||!generation||generation<=c->generation||
+       generation<=c->join.generation||generation<=c->keys.generation)return 0;
+    struct wpa2_session session={0};
+    uint8_t nonce[32]={0},payload[WPA2_EAPOL_MAX]={0},m2[WPA2_M2_BYTES]={0};
+    unsigned bytes=0;int ok=0;
+    c->generation=generation;c->phase=WPA2_CONNECT_JOIN;
+    /* Entropy refusal before association, never fall back to a clock. */
+    if(o->nonce(o->ctx,generation,nonce)!=1||!nonzero(nonce,sizeof(nonce))||
+       !wpa2_join_run(&c->join,jio,generation,p,beacon,n,sequence)||
+       !connect_guard(c,o))goto done;
+    c->phase=WPA2_CONNECT_M1;
+    if(!wpa2_begin(&session,crypto,c->join.ap_rsn,c->join.ap_rsn_len,
+        p->ssid,p->ssid_len,password,password_len,p->ap,p->station,nonce)||
+       !connect_rx(c,o,payload,&bytes)||
+       !wpa2_m1(&session,crypto,p->ap,p->station,payload,bytes,m2)||
+       !connect_guard(c,o)||o->send_m2(o->ctx,generation,m2,sizeof(m2))!=1||
+       !connect_guard(c,o))goto done;
+    c->phase=WPA2_CONNECT_M3;
+    if(!connect_rx(c,o,payload,&bytes)||!connect_guard(c,o)||
+       !wpa2_install_m3(&session,crypto,&c->keys,kio,generation,p->ap,p->station,payload,bytes))goto done;
+    c->phase=WPA2_CONNECT_SECURE;ok=1;
+done:
+    wipe(nonce,sizeof(nonce));wipe(payload,sizeof(payload));wipe(m2,sizeof(m2));wpa2_clear(&session);
+    if(!ok&&wpa2_connect_stop(c))c->phase=WPA2_CONNECT_FAILED;
+    return ok;
+}
