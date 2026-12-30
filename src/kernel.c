@@ -444,6 +444,11 @@ static struct ar9287_reset_trace wifi_reset_trace;
 static unsigned wifi_ini_claimed;
 static int wifi_ini_ready;
 static struct ar9287_ini_trace wifi_ini_trace;
+static struct ar9287_campaign wifi_campaign;
+static struct ar9287_scan_result wifi_results;
+static unsigned wifi_mask_count(unsigned mask){
+    unsigned n=0;while(mask){n+=mask&1u;mask>>=1;}return n;
+}
 static void shell_wifirom(void){
     if(wifi_cached_rom.valid){logstr("[OK] AR9287 EEPROM ALREADY CACHED THIS BOOT\n");return;}
     wifi_rom_claimed=1;
@@ -509,7 +514,11 @@ static void shell_wifiscan(void){
         emit('\n');
     }
     field("REGULATORY DOMAIN: ",plan.regulatory[0]);
-    logstr("PHY AND RX CONTROL MODELS TESTED; LIVE INIT, PLATFORM, REGULATORY AND DMA BACKEND NOT VERIFIED; NO RF OR DMA\n");
+    field("AUTHORIZED PASSIVE CHANNEL MASK: ",ar9287_passive_mask(&wifi_cached_rom));
+    if(wifi_campaign.state==AR_CAMPAIGN_DONE){
+        field("PASSIVE BEACONS ACCEPTED: ",wifi_results.accepted);
+        field("DROPPED: ",wifi_results.dropped);field("NETWORKS: ",wifi_results.count);
+    }else logstr("NO COMPLETED LIVE SURVEY; USE DESKTOP WI-FI SCAN\n");
 }
 
 static void shell_netdevices(void){
@@ -1499,7 +1508,7 @@ static int auto_endpoint(unsigned vendor,unsigned device,unsigned subclass){
     return matches==1;
 }
 /* Same-boot snapshot. Opening the panel is read-only; explicit Scan
- * may prepare calibration once, using the existing guarded reader. */
+ * prepares once and starts a bounded passive survey. */
 static void desktop_wifi_refresh(void){
     int found=0;
     for(unsigned i=0;i<workspace.pci_count;i++){
@@ -1524,9 +1533,60 @@ static void desktop_wifi_refresh(void){
         state=wifi_reset_ready?DESKTOP_WIFI_RESET_READY:DESKTOP_WIFI_RESET_REFUSED;
     if(found&&wifi_ini_claimed)
         state=wifi_ini_ready?DESKTOP_WIFI_INI_READY:DESKTOP_WIFI_INI_REFUSED;
-    desktop_set_wifi(&workspace,state,count,0);
+    if(wifi_campaign.state!=AR_CAMPAIGN_IDLE){
+        count=wifi_mask_count(wifi_campaign.series.requested);
+        state=wifi_campaign.state==AR_CAMPAIGN_RUNNING?DESKTOP_WIFI_SCANNING:
+            wifi_campaign.state==AR_CAMPAIGN_DONE?DESKTOP_WIFI_RESULTS:DESKTOP_WIFI_FAILED;
+    }
+    desktop_set_wifi(&workspace,state,count,state==DESKTOP_WIFI_RESULTS?&wifi_results:0);
+    workspace.wifi.completed=wifi_mask_count(wifi_campaign.series.completed);
+    workspace.wifi.channel=wifi_campaign.channel;
+    workspace.wifi.phy=wifi_campaign.phy;
+    workspace.wifi.rx=wifi_campaign.rx;
     if(wifi_reset_claimed)workspace.wifi.reset=wifi_reset_trace;
     if(wifi_ini_claimed)workspace.wifi.ini=wifi_ini_trace;
+}
+static int desktop_wifi_receive(void *ctx,const struct ar9287_rom *rom,unsigned channel,
+    unsigned mask,struct ar9287_phy_result *cal,struct ar9287_phy_trace *pt,
+    struct ar9287_scan_result *out,struct ar9287_rx_trace *rt){
+    (void)ctx;
+    return ar9287_pci_receive(rom,channel,mask,cal,pt,out,rt);
+}
+static void desktop_wifi_cancel(void){
+    if(wifi_campaign.state!=AR_CAMPAIGN_RUNNING)return;
+    ar9287_campaign_cancel(&wifi_campaign);
+    ar9287_pci_survey_end();
+    wifi_results=(struct ar9287_scan_result){0};
+    logstr("PASSIVE SURVEY CANCELLED BETWEEN CHANNELS; REBOOT TO RETRY\n");
+    desktop_wifi_refresh();
+}
+/* One channel per main-loop iteration. No background IRQ work or MMIO
+ * mapping survives a step; the normal Ethernet/browser pump runs between
+ * channels, and keyboard/close events can cancel before the next one. */
+static int desktop_wifi_step(void){
+    if(wifi_campaign.state!=AR_CAMPAIGN_RUNNING)return 0;
+    enum ar9287_campaign_state state=ar9287_campaign_step(&wifi_cached_rom,&wifi_campaign,
+        desktop_wifi_receive,0);
+    field("PASSIVE SURVEY CHANNEL: ",wifi_campaign.channel);
+    if(state==AR_CAMPAIGN_DONE){
+        if(!ar9287_series_publish(&wifi_campaign.series,&wifi_results)){
+            ar9287_series_abort(&wifi_campaign.series);wifi_campaign.state=AR_CAMPAIGN_FAILED;
+        }else{
+            logstr("[OK] PASSIVE SURVEY COMPLETE; RX STOPPED / BME OFF / PHY INACTIVE\n");
+            field("NETWORKS: ",wifi_results.count);field("BEACONS ACCEPTED: ",wifi_results.accepted);
+            field("DROPPED: ",wifi_results.dropped);field("LIST OVERFLOW: ",wifi_results.full);
+        }
+    }
+    if(wifi_campaign.state==AR_CAMPAIGN_FAILED){
+        wifi_results=(struct ar9287_scan_result){0};
+        logstr("PASSIVE SURVEY REFUSED; NO PARTIAL RESULTS; REBOOT TO RETRY\n");
+        field("PHY PHASE: ",wifi_campaign.phy.phase);field("PHY REG: ",wifi_campaign.phy.reg);
+        field("PHY OBS: ",wifi_campaign.phy.observed);field("RX PHASE: ",wifi_campaign.rx.phase);
+        field("RX REG: ",wifi_campaign.rx.reg);field("RX OBS: ",wifi_campaign.rx.observed);
+        field("PCI ISOLATED: ",wifi_campaign.phy.isolated&&wifi_campaign.rx.isolated);
+    }
+    if(wifi_campaign.state!=AR_CAMPAIGN_RUNNING)ar9287_pci_survey_end();
+    desktop_wifi_refresh();return 1;
 }
 static void desktop_log(enum desktop_event ev){
     desktop_browser_event(ev);
@@ -1562,6 +1622,16 @@ static void desktop_log(enum desktop_event ev){
         }
         network_pump();
     }
+    if(ev==DESKTOP_WIFI_SCAN&&wifi_ini_ready&&wifi_campaign.state==AR_CAMPAIGN_IDLE){
+        if(ar9287_campaign_start(&wifi_cached_rom,&wifi_campaign)){
+            logstr("DESKTOP WIFI PASSIVE SURVEY STARTED (ONE PER BOOT)\n");
+            field("PASSIVE CHANNEL MASK: ",wifi_campaign.series.requested);
+        }else{
+            ar9287_pci_survey_end();
+            logstr("PASSIVE SURVEY REFUSED: UNSUPPORTED WORLD DOMAIN OR CALIBRATION\n");
+        }
+    }
+    if(ev==DESKTOP_WIFI_CLOSE)desktop_wifi_cancel();
     if(ev==DESKTOP_WIFI_OPEN||ev==DESKTOP_WIFI_SCAN)desktop_wifi_refresh();
     storage_event(ev);
     desktop_app_store_event(ev);
@@ -1582,7 +1652,11 @@ static void desktop_log(enum desktop_event ev){
         case DESKTOP_WIFI_OPEN:logstr("DESKTOP WIFI PANEL OPEN\n");break;
         case DESKTOP_WIFI_CLOSE:logstr("DESKTOP WIFI PANEL CLOSED\n");break;
         case DESKTOP_WIFI_SCAN:
-            logstr("DESKTOP WIFI SCAN REFUSED: LIVE BACKEND NOT READY; NO RF OR DMA\n");break;
+            if(wifi_campaign.state==AR_CAMPAIGN_IDLE)
+                logstr("DESKTOP WIFI SCAN REFUSED: LIVE BACKEND NOT READY; NO RF OR DMA\n");
+            else if(wifi_campaign.state==AR_CAMPAIGN_DONE)
+                logstr("DESKTOP WIFI SURVEY CACHED; REBOOT TO RESCAN\n");
+            break;
         case DESKTOP_BROWSER_OPEN:logstr("DESKTOP WEB BROWSER OPEN\n");break;
         case DESKTOP_BROWSER_GO:
             logstr("DESKTOP WEB BROWSER NAVIGATION\n");
@@ -1643,6 +1717,7 @@ static void desktop_session(void){
         network_pump();
         int redraw=desktop_set_network(&workspace,bcm_session_active?bcm_state:0,bcm_lease.address),pointer=0,key;
         if(desktop_browser_poll())redraw=1;
+        if(desktop_wifi_step())redraw=1;
         while((key=keyboard_read())>=0){
             enum desktop_event ev=desktop_key(&workspace,key);
             if(ev==DESKTOP_QUIT){quit=1;break;}
@@ -1674,6 +1749,7 @@ static void desktop_session(void){
         }
         if(!quit)__asm__ volatile("hlt");
     }
+    desktop_wifi_cancel();
     desktop_browser_stop();
     mouse_stop();
     pending_app.active=0;workspace.app_store_confirm=0;

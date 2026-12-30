@@ -100,6 +100,8 @@ struct ar9287_survey {
     enum ar9287_radio_state radio;
 };
 int ar9287_survey_plan(const struct ar9287_rom *,struct ar9287_survey *);
+/* Exact Acer world-domain profile, passive reception ONLY. Never grants TX. */
+unsigned ar9287_passive_mask(const struct ar9287_rom *);
 /* AR9287 revision 2, 2.4GHz HT20 only. Channel plan does not authorize
  * radio activity. Values are masked words for SYNTH, TIMING3, HALFGI. */
 struct ar9287_channel {
@@ -233,13 +235,13 @@ int ar9287_phy_rx_session(const struct ar9287_rom *,unsigned,const struct ar9287
     const uint8_t *const *,unsigned,struct ar9287_phy_result *,struct ar9287_phy_trace *,
     struct ar9287_scan_result *,struct ar9287_rx_trace *);
 /* Physical one-channel passive session; caller must supply independent
- * regional/board authorization. Not wired to the desktop by default. */
+ * regional/board authorization. One fresh pinned arena per channel. */
 int ar9287_pci_receive(const struct ar9287_rom *,unsigned,unsigned,struct ar9287_phy_result *,
     struct ar9287_phy_trace *,struct ar9287_scan_result *,struct ar9287_rx_trace *);
-/* Multi-channel publication boundary for a future live passive backend.
+/* Multi-channel publication boundary for a live passive backend.
  * The mask is supplied by a separately verified regulatory policy, NOT
  * derived from calibration or the cached GPIO sample. A successful PHY
- * and RX trace from the same channel/session is mandatory. Caller owns
+ * and RX trace from the same channel/session with PHY inactive is mandatory. Caller owns
  * fresh arenas, physical isolation and final shutdown. This helper does
  * not perform hardware actions or authorize RF. No partial publication. */
 struct ar9287_scan_series {
@@ -253,5 +255,20 @@ int ar9287_series_record(struct ar9287_scan_series *,unsigned channel,
     const struct ar9287_scan_result *,const struct ar9287_rx_trace *);
 void ar9287_series_abort(struct ar9287_scan_series *);
 int ar9287_series_publish(const struct ar9287_scan_series *,struct ar9287_scan_result *);
+typedef int (*ar9287_channel_receiver)(void *,const struct ar9287_rom *,unsigned,unsigned,
+    struct ar9287_phy_result *,struct ar9287_phy_trace *,struct ar9287_scan_result *,struct ar9287_rx_trace *);
+enum ar9287_campaign_state { AR_CAMPAIGN_IDLE,AR_CAMPAIGN_RUNNING,AR_CAMPAIGN_DONE,AR_CAMPAIGN_FAILED };
+struct ar9287_campaign {
+    struct ar9287_scan_series series;
+    enum ar9287_campaign_state state;
+    unsigned channel,attempted;
+    struct ar9287_phy_trace phy;
+    struct ar9287_rx_trace rx;
+};
+int ar9287_campaign_start(const struct ar9287_rom *,struct ar9287_campaign *);
+enum ar9287_campaign_state ar9287_campaign_step(const struct ar9287_rom *,struct ar9287_campaign *,
+    ar9287_channel_receiver,void *);
+void ar9287_campaign_cancel(struct ar9287_campaign *);
+void ar9287_pci_survey_end(void);
 #endif
 

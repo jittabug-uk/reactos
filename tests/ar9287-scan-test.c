@@ -261,11 +261,12 @@ struct model {
     uint8_t *buffer;
     uint32_t *phy_active,*phy_dp,*phy_diag,*phy_cr;
     unsigned *phy_master;
-    unsigned fault,master,starts,stops,writes,waits,posted,received,off,invalid;
+    unsigned fault,master,starts,stops,writes,waits,posted,received,off,invalid,channel;
+    uint32_t desc_phys,buf_phys;
 };
 static int mguard(void *p,unsigned ch,int bme){
     struct model *m=p;
-    return ch==6&&(!m->phy_active||*m->phy_active==1)&&m->master==(unsigned)bme&&m->fault!=NO_RF&&
+    return ch==(m->channel?m->channel:6)&&(!m->phy_active||*m->phy_active==1)&&m->master==(unsigned)bme&&m->fault!=NO_RF&&
         !(m->fault==GUARD_LOSS&&m->received);
 }
 static int mread(void *p,unsigned r,uint32_t *v){
@@ -284,7 +285,7 @@ static int mwrite(void *p,unsigned r,uint32_t v){
         return 1;
     }
     assert(r==0x8048||r==0x0034||r==0x810c||r==0x8114||r==0x803c||r==0x000c);
-    if(r==0x000c){assert(!m->master&&(v==0x200000||(!v&&m->stops)));
+    if(r==0x000c){assert(!m->master&&(v==(m->desc_phys?m->desc_phys:0x200000)||(!v&&m->stops)));
         if(v){m->posted++;if(m->fault==BAD_POINTER)v+=64;}}
     if(r==0x8048&&m->fault==DROP_ACK)v&=~2u;
     m->regs[r/4]=v;
@@ -296,7 +297,7 @@ static int mmaster(void *p,int on){
     struct model *m=p;
     if(on){
         assert(!m->master&&m->posted&&m->regs[0x8048/4]==0x0200003e&&
-            m->regs[0x000c/4]==0x200000&&m->regs[0x803c/4]==0x14&&
+            m->regs[0x000c/4]==(m->desc_phys?m->desc_phys:0x200000)&&m->regs[0x803c/4]==0x14&&
             m->regs[0x0034/4]==5&&m->regs[0x810c/4]==0&&m->regs[0x8114/4]==512);
         m->master=1;if(m->phy_master)*m->phy_master=1;return m->fault!=MASTER_FAIL;
     }
@@ -310,13 +311,14 @@ static int mdrained(void *p){
 static int marena(void *p,const struct ar9287_rx_burst *b,
     const struct ar9287_rx_desc *d,const uint8_t *const *buf){
     struct model *m=p;
-    return !m->master&&m->fault!=NO_ARENA&&b->desc_phys==0x200000&&
-        b->count==1&&b->buf_phys[0]==0x210000&&d==m->d&&buf[0]==m->buffer;
+    return !m->master&&m->fault!=NO_ARENA&&b->desc_phys==(m->desc_phys?m->desc_phys:0x200000)&&
+        b->count==1&&b->buf_phys[0]==(m->buf_phys?m->buf_phys:0x210000)&&d==m->d&&buf[0]==m->buffer;
 }
 static int mwait(void *p){
     struct model *m=p;m->waits++;
     if(m->master&&m->starts&&!m->received&&m->regs[0x8048/4]==0x1e){
         m->d->status[1]=frame(m->buffer,10,7);
+        if(m->channel){m->buffer[50]=m->channel;checksum(m->buffer,m->d->status[1]-4);}
         m->d->status[4]=50u<<24;m->d->status[8]=3;m->received++;
         if(m->fault==CORRUPT)m->d->data+=4096;
         if(m->fault==TX_DURING)m->regs[0x0840/4]=1;
@@ -384,23 +386,25 @@ enum phy_fault { PHY_OK, PHY_RF_OFF, PHY_WRONG_SREV, PHY_UNPREPARED, PHY_BME,
     PHY_NF_TIMEOUT, PHY_NF_BAD, PHY_IQ_TIMEOUT, PHY_IQ_BAD, PHY_LOST, PHY_ISOLATE_FAIL, PHY_AGC_IGNORED, PHY_NF_IGNORED, PHY_IQ_IGNORED, PHY_ACT_IGNORED, PHY_STOP_IGNORED, PHY_SPUR_IGNORED };
 struct phy_model {
     uint32_t reg[0xb000/4],srev;
-    unsigned fault,master,writes,delays,isolations,agc,nf,iq,settled,loss,cold,active_count,stop_count,lose_at;
+    unsigned fault,master,writes,delays,isolations,agc,nf,iq,settled,loss,cold,active_count,stop_count,lose_at,channel;
 };
+static unsigned model_channel(const struct phy_model *m){return m->channel?m->channel:6;}
+static uint32_t model_synth(const struct phy_model *m){return 0xf0000000u|(((2412u+5*(model_channel(m)-1))<<16)/15);}
 static int p_safe(void *ctx,unsigned ch){
     struct phy_model *m=ctx;
-    return ch==6&&m->srev==0x001812ff&&!m->master&&!m->loss&&m->fault!=PHY_RF_OFF&&(!m->lose_at||m->writes<m->lose_at)&&
+    return ch==model_channel(m)&&m->srev==0x001812ff&&!m->master&&!m->loss&&m->fault!=PHY_RF_OFF&&(!m->lose_at||m->writes<m->lose_at)&&
         (!m->cold||(!m->reg[0x000c/4]&&!(m->reg[0x0008/4]&4u)));
 }
 static int p_prepared(void *ctx,const struct ar9287_channel *c){
     struct phy_model *m=ctx;
-    return m->fault!=PHY_UNPREPARED&&c->channel==6&&c->rx_mask==3&&c->synth==0x30a27777;
+    return m->fault!=PHY_UNPREPARED&&c->channel==model_channel(m)&&c->rx_mask==3&&c->synth==(model_synth(m)&0x3fffffffu);
 }
 static int p_read(void *ctx,unsigned reg,uint32_t *v){
     struct phy_model *m=ctx;assert(!(reg&3)&&reg<sizeof(m->reg));
     *v=m->reg[reg/4];return 1;
 }
 static int p_write(void *ctx,unsigned reg,uint32_t v){
-    struct phy_model *m=ctx;assert(p_safe(ctx,6));m->writes++;
+    struct phy_model *m=ctx;assert(p_safe(ctx,model_channel(m)));m->writes++;
     assert(!(reg&3)&&reg<sizeof(m->reg));
     /* Explicit register allowlist: no legacy ADC_CTL, MAC/TX or PCI DMA. */
     assert(reg==0x997c||reg==0xa1f4||reg==0xa1f8||reg==0xa1fc||reg==0x9874||
@@ -410,7 +414,7 @@ static int p_write(void *ctx,unsigned reg,uint32_t v){
            reg==0x99d4||reg==0x99d8||(reg>=0xa3a0&&reg<=0xa3c4))));
     if(reg==0x981c){
         assert(m->cold&&v<=1);
-        if(v){assert(m->reg[0x9874/4]==0xf0a27777&&!m->reg[0x997c/4]);m->active_count++;
+        if(v){assert(m->reg[0x9874/4]==model_synth(m)&&!m->reg[0x997c/4]);m->active_count++;
             if(m->fault==PHY_ACT_IGNORED)return 1;
         }else {m->stop_count++;if(m->fault==PHY_STOP_IGNORED)return 1;}
     }
@@ -423,7 +427,7 @@ static int p_write(void *ctx,unsigned reg,uint32_t v){
     if(reg==0xa1f4||reg==0xa1f8||reg==0xa1fc||reg==0x9874)
         assert(m->cold?!m->reg[0x981c/4]&&!m->reg[0x997c/4]:m->reg[0x997c/4]==1&&m->reg[0x9c20/4]==1);
     if(reg==0x9874){
-        assert(v==0xf0a27777&&m->reg[0xa1f4/4]==0x00fffeff&&
+        assert(v==model_synth(m)&&m->reg[0xa1f4/4]==0x00fffeff&&
                m->reg[0xa1f8/4]==0x00f5f9ff&&m->reg[0xa1fc/4]==0xb79f6427);
         if(m->fault==PHY_SYNTH_FAIL)v^=1;
     }
@@ -438,7 +442,7 @@ static int p_delay(void *ctx,unsigned us){
     struct phy_model *m=ctx;m->delays++;
     assert(us==10||us==200);
     if(m->reg[0x997c/4]&&m->fault!=PHY_GRANT_TIMEOUT)m->reg[0x9c20/4]=1;
-    if(us==200){assert(m->reg[0x9874/4]==0xf0a27777);m->settled=1;}
+    if(us==200){assert(m->reg[0x9874/4]==model_synth(m));m->settled=1;}
     if(m->fault==PHY_LOST&&m->settled)m->loss=1;
     if(m->fault!=PHY_AGC_TIMEOUT)m->reg[0x9860/4]&=~1u;
     if(m->fault!=PHY_NF_TIMEOUT)m->reg[0x9860/4]&=~2u;
@@ -584,7 +588,7 @@ static void series(void){
     struct ar9287_scan_series s;
     struct ar9287_scan_result out={.accepted=123},r={.count=1,.accepted=2,.dropped=1};
     struct ar9287_phy_result phy={.agc_done=1,.nf_done=1,.iq_done=1};
-    struct ar9287_phy_trace pt={.phase=AR_PHY_DONE,.isolated=1,.rf_released=1};
+    struct ar9287_phy_trace pt={.phase=AR_PHY_DONE,.isolated=1,.rf_released=1,.phy_inactive=1,.rx_verified=1};
     struct ar9287_rx_trace rt={.phase=AR_RX_DONE,.isolated=1,.stopped=1};
     r.aps[0]=(struct ar9287_ap){.bssid={2,1,2,3,4,5},.ssid={'A'},.ssid_len=1,.channel=1,.rssi=34,.security=AR9287_PRIVACY|AR9287_RSN};
     assert(!ar9287_series_begin(&rom,0,&s)&&s.failed);
@@ -617,7 +621,7 @@ static void series(void){
         if(fault==5)v.aps[0].ssid_len=33;
         if(fault==6)v.accepted=33;
         if(fault==7)ch=2;
-        if(fault==8)t.phy_inactive=1;
+        if(fault==8)t.rx_verified=0;
         assert(!ar9287_series_record(&s,ch,&p,&t,&v,&x)&&s.failed&&!s.cache.count);
         assert(!ar9287_series_publish(&s,&out));
     }
@@ -627,6 +631,94 @@ static void series(void){
     assert(ar9287_series_publish(&s,&out)&&!out.count);
     ar9287_series_abort(&s);assert(!ar9287_series_publish(&s,&out));
     puts("PASS: Acer 13-channel survey publication, explicit mask, no partial/stale results and PHY/RX refusal fixtures");
+}
+/* Exercise the real session executor across all channels without
+ * reseeding the PHY register file; fresh DMA addresses each time. */
+static void consecutive_sessions(void){
+    struct phy_model p;struct ar9287_rom rom;cold_seed(&p,&rom,PHY_OK);
+    byte(&rom,197,172);
+    struct ar9287_scan_series series;
+    assert(ar9287_series_begin(&rom,0x1fff,&series));
+    for(unsigned ch=1;ch<=13;ch++){
+        p.channel=ch;p.settled=0;
+        struct ar9287_rx_desc d;struct ar9287_rx_burst b;
+        uint8_t data[AR9287_RX_BYTES];const uint8_t *buf[]={data};
+        uint32_t base=0x200000+ch*0x20000;uint64_t phys[]={base+4096};
+        assert(ar9287_rx_prepare(&b,&d,base,phys,1));
+        struct model m={.d=&d,.buffer=data,.channel=ch,.desc_phys=base,.buf_phys=base+4096,
+            .phy_active=&p.reg[0x981c/4],.phy_dp=&p.reg[0x000c/4],.phy_diag=&p.reg[0x8048/4],
+            .phy_cr=&p.reg[0x0008/4],.phy_master=&p.master};
+        m.regs[0x8048/4]=p.reg[0x8048/4];
+        struct ar9287_phy_io pi={&p,p_safe,p_prepared,p_read,p_write,p_delay,p_isolate};
+        struct ar9287_rx_io ri={&m,mguard,mread,mwrite,mmaster,mdrained,marena,mwait};
+        struct ar9287_phy_result cal;struct ar9287_phy_trace pt;
+        struct ar9287_scan_result out;struct ar9287_rx_trace rt;
+        assert(ar9287_phy_rx_session(&rom,ch,&pi,&ri,&b,&d,buf,3,&cal,&pt,&out,&rt));
+        assert(out.count==1&&out.aps[0].channel==ch&&p.active_count==ch&&p.stop_count==ch);
+        assert(!p.master&&!p.reg[0x000c/4]&&!p.reg[0x981c/4]&&p.reg[0x8048/4]==0x0200003e);
+        assert(ar9287_series_record(&series,ch,&cal,&pt,&out,&rt));
+    }
+    struct ar9287_scan_result final;
+    assert(ar9287_series_publish(&series,&final)&&final.count==13);
+    puts("PASS: 13 consecutive cold PHY/RX sessions with retained register state and distinct DMA addresses");
+}
+struct survey_model { unsigned calls,fail_ch,bad_trace; };
+static int campaign_rx(void *v,const struct ar9287_rom *rom,unsigned ch,unsigned mask,
+    struct ar9287_phy_result *cal,struct ar9287_phy_trace *pt,
+    struct ar9287_scan_result *result,struct ar9287_rx_trace *rt){
+    struct survey_model *m=v;
+    assert(mask==ar9287_passive_mask(rom)&&ch==++m->calls);
+    assert(ar9287_channel_plan(rom,ch,&cal->channel));
+    cal->agc_done=cal->nf_done=cal->iq_done=1;
+    *pt=(struct ar9287_phy_trace){.phase=AR_PHY_DONE,.isolated=1,.rf_released=1,
+        .phy_inactive=1,.rx_verified=1};
+    *rt=(struct ar9287_rx_trace){.phase=AR_RX_DONE,.isolated=1,.stopped=1};
+    if(ch==m->fail_ch){
+        pt->phase=AR_PHY_RECEIVE;rt->phase=AR_RX_STOP;rt->reg=8;rt->observed=4;
+        rt->quarantine=1;return 0;
+    }
+    if(ch==m->bad_trace)pt->phy_inactive=0;
+    result->count=result->accepted=1;
+    result->aps[0]=(struct ar9287_ap){.bssid={2,1,2,3,4,5},.ssid={'A'},.ssid_len=1,.channel=ch};
+    return 1;
+}
+static void campaign(void){
+    struct ar9287_rom rom;seed(&rom,0);
+    assert(ar9287_passive_mask(&rom)==0x7ff);
+    byte(&rom,197,172);assert(ar9287_passive_mask(&rom)==0x1fff);
+    struct ar9287_campaign c={0};struct survey_model m={0};struct ar9287_scan_result out={.count=19};
+    assert(ar9287_campaign_start(&rom,&c)&&!ar9287_campaign_start(&rom,&c));
+    for(unsigned ch=1;ch<=13;ch++){
+        assert(!ar9287_series_publish(&c.series,&out)&&out.count==19);
+        assert(ar9287_campaign_step(&rom,&c,campaign_rx,&m)==(ch==13?AR_CAMPAIGN_DONE:AR_CAMPAIGN_RUNNING));
+        assert(c.channel==ch&&c.attempted==ch&&m.calls==ch);
+    }
+    assert(ar9287_series_publish(&c.series,&out)&&out.count==13);
+    assert(ar9287_campaign_step(&rom,&c,campaign_rx,&m)==AR_CAMPAIGN_DONE&&m.calls==13);
+    assert(!ar9287_campaign_start(&rom,&c));
+    for(unsigned fail=1;fail<=13;fail++){
+        c=(struct ar9287_campaign){0};m=(struct survey_model){.fail_ch=fail};
+        assert(ar9287_campaign_start(&rom,&c));
+        while(c.state==AR_CAMPAIGN_RUNNING)ar9287_campaign_step(&rom,&c,campaign_rx,&m);
+        assert(c.state==AR_CAMPAIGN_FAILED&&m.calls==fail&&c.rx.reg==8&&c.rx.observed==4);
+        assert(!c.series.cache.count&&!ar9287_series_publish(&c.series,&out));
+        assert(ar9287_campaign_step(&rom,&c,campaign_rx,&m)==AR_CAMPAIGN_FAILED&&m.calls==fail);
+    }
+    c=(struct ar9287_campaign){0};m=(struct survey_model){.bad_trace=2};
+    assert(ar9287_campaign_start(&rom,&c));
+    assert(ar9287_campaign_step(&rom,&c,campaign_rx,&m)==AR_CAMPAIGN_RUNNING);
+    assert(ar9287_campaign_step(&rom,&c,campaign_rx,&m)==AR_CAMPAIGN_FAILED&&!c.series.cache.count);
+    c=(struct ar9287_campaign){0};m=(struct survey_model){0};
+    assert(ar9287_campaign_start(&rom,&c));
+    assert(ar9287_campaign_step(&rom,&c,campaign_rx,&m)==AR_CAMPAIGN_RUNNING);
+    ar9287_campaign_cancel(&c);assert(!c.series.cache.count&&!ar9287_series_publish(&c.series,&out));
+    assert(ar9287_campaign_step(&rom,&c,campaign_rx,&m)==AR_CAMPAIGN_FAILED&&m.calls==1);
+    c=(struct ar9287_campaign){0};assert(ar9287_campaign_start(&rom,&c));
+    rom.regulatory[0]=0x64;assert(!ar9287_passive_mask(&rom));
+    assert(ar9287_campaign_step(&rom,&c,campaign_rx,&m)==AR_CAMPAIGN_FAILED&&m.calls==1);
+    c=(struct ar9287_campaign){0};assert(!ar9287_campaign_start(&rom,&c));
+    rom.regulatory[0]=0x65;rom.regulatory[1]=0;assert(!ar9287_passive_mask(&rom));
+    puts("PASS: exact Acer passive policy, all 13 channels, per-channel abort, cancellation, policy change and no stale results");
 }
 enum prep_fault { PREP_OK, PREP_NO_OWN, PREP_ACTIVE, PREP_REV, PREP_TIMEOUT,
     PREP_WAKE_IGNORED, PREP_AHB_IGNORED, PREP_ASSERT_IGNORED, PREP_RELEASE_STUCK,
@@ -699,4 +791,4 @@ static void reset_prepare(void){
     }
     puts("PASS: AR9287 inactive reset/PLL sequence, exact SREV and 13 refusal fixtures");
 }
-int main(void){beacons();rings();board();ini_executor();radio();survey();executor();channels();phy_executor();cold_phy_executor();cold_rx_session();series();reset_prepare();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}
+int main(void){beacons();rings();board();ini_executor();radio();survey();executor();channels();phy_executor();cold_phy_executor();cold_rx_session();series();campaign();consecutive_sessions();reset_prepare();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}

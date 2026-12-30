@@ -196,6 +196,9 @@ int desktop_set_wifi(struct desktop *d,enum desktop_wifi_state state,unsigned ca
     d->wifi.state=state;d->wifi.candidates=candidates;d->wifi.offset=0;
     d->wifi.reset=(struct ar9287_reset_trace){0};
     d->wifi.ini=(struct ar9287_ini_trace){0};
+    d->wifi.phy=(struct ar9287_phy_trace){0};
+    d->wifi.rx=(struct ar9287_rx_trace){0};
+    d->wifi.completed=state==DESKTOP_WIFI_RESULTS?candidates:0;d->wifi.channel=0;
     if(state==DESKTOP_WIFI_RESULTS)d->wifi.results=*result;
     else d->wifi.results=(struct ar9287_scan_result){0};
     return 1;
@@ -554,7 +557,12 @@ static void draw_wifi(const struct desktop *d){
         default:status="NO SUPPORTED WI-FI ADAPTER";detail="LIVE SCAN NOT ENABLED";break;
     }
     web_label(d,x+14,y+76,status,INK);web_label(d,x+14,y+90,detail,MUTED);
-    if(v->candidates){label(d,x+14,y+106,"CANDIDATE CHANNELS:",1,MUTED);number(d,x+135,y+106,v->candidates,1,MUTED);}
+    if(v->state==DESKTOP_WIFI_SCANNING||v->state==DESKTOP_WIFI_RESULTS||
+       (v->state==DESKTOP_WIFI_FAILED&&v->candidates)){
+        label(d,x+14,y+106,"CHANNELS SCANNED:",1,MUTED);
+        number(d,x+129,y+106,v->completed,1,MUTED);
+        label(d,x+150,y+106,"/",1,MUTED);number(d,x+164,y+106,v->candidates,1,MUTED);
+    }else if(v->candidates){label(d,x+14,y+106,"CANDIDATE CHANNELS:",1,MUTED);number(d,x+135,y+106,v->candidates,1,MUTED);}
     if(v->state==DESKTOP_WIFI_RESULTS){
         label(d,x+14,y+122,"NETWORKS:",1,INK);number(d,x+81,y+122,v->results.count,1,INK);
     }else label(d,x+14,y+122,"AVAILABLE NETWORKS",1,INK);
@@ -565,6 +573,17 @@ static void draw_wifi(const struct desktop *d){
     if(v->state!=DESKTOP_WIFI_RESULTS||!v->results.count){
         label(d,x+23,y+151,v->state==DESKTOP_WIFI_RESULTS?"NO BEACONS RECEIVED":"NO SCAN RESULTS",1,MUTED);
         if(v->state!=DESKTOP_WIFI_RESULTS)label(d,x+23,y+166,"NOT A CONFIRMED EMPTY NETWORK LIST",1,MUTED);
+        if(v->state==DESKTOP_WIFI_SCANNING)
+            label(d,x+23,y+187,"ESC: CANCEL BETWEEN CHANNELS",1,MUTED);
+        if(v->state==DESKTOP_WIFI_FAILED&&v->channel){
+            label(d,x+23,y+187,"CHANNEL:",1,INK);number(d,x+85,y+187,v->channel,1,INK);
+            label(d,x+130,y+187,"PHY:",1,INK);number(d,x+165,y+187,v->phy.phase,1,INK);
+            label(d,x+210,y+187,"RX:",1,INK);number(d,x+239,y+187,v->rx.phase,1,INK);
+            label(d,x+23,y+200,"REG:",1,INK);hex(d,x+55,y+200,
+                v->rx.reg?v->rx.reg:v->phy.reg,4,INK);
+            label(d,x+23,y+213,"OBS:",1,INK);hex(d,x+55,y+213,
+                v->rx.reg?v->rx.observed:v->phy.observed,8,INK);
+        }
         if(v->state==DESKTOP_WIFI_INI_REFUSED){
             label(d,x+23,y+187,"INI PHASE:",1,INK);number(d,x+95,y+187,v->ini.phase,1,INK);
             label(d,x+165,y+187,"INDEX:",1,INK);number(d,x+210,y+187,v->ini.index,1,INK);

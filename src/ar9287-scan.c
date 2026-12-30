@@ -435,6 +435,20 @@ int ar9287_survey_plan(const struct ar9287_rom *rom,struct ar9287_survey *out){
     *out=plan;return plan.count!=0;
 }
 
+/* Linux ath/regd_common.h identifies 0x65 as WOR5_ETSIC; regd.c
+ * ath_world_regdom_63_65 permits 2.4 GHz channels 1..13 (12/13 no IR).
+ * Independent conservative receive-only policy for the observed Acer
+ * 0x65/0x1f board. No country guess, channel 14, 5 GHz, TX or beacon hints.
+ * Unrecognized EEPROM profiles fail closed. Calibration only intersects. */
+unsigned ar9287_passive_mask(const struct ar9287_rom *rom){
+    struct ar9287_survey s;
+    if(!rom||rom->revision!=2||!ar9287_survey_plan(rom,&s)||
+       s.regulatory[0]!=0x65||s.regulatory[1]!=0x1f)return 0;
+    unsigned mask=0;
+    for(unsigned i=0;i<s.count;i++)mask|=1u<<(s.channel[i]-1);
+    return mask;
+}
+
 /* AR9287 1.2 inactive reset/PLL preparation; register semantics from
  * OpenBSD athn_reset and athn_init_pll / Linux ath9k hw.c.
  * Reject host-interface timeout recovery rather than resetting PCIe.
@@ -972,7 +986,7 @@ int ar9287_series_record(struct ar9287_scan_series *s,unsigned ch,
     if(!(s->requested&bit)||(s->completed&bit)||
        phy->channel.channel!=ch||phy->channel.mhz!=2412+5*(ch-1)||
        !phy->agc_done||!phy->nf_done||!phy->iq_done||
-       pt->phase!=AR_PHY_DONE||!pt->isolated||!pt->rf_released||pt->quarantine||(pt->phy_inactive&&!pt->rx_verified)||
+       pt->phase!=AR_PHY_DONE||!pt->isolated||!pt->rf_released||pt->quarantine||!pt->phy_inactive||!pt->rx_verified||
        rt->phase!=AR_RX_DONE||!rt->isolated||!rt->stopped||rt->quarantine||
        r->count>AR9287_AP_MAX||r->count>r->accepted||
        r->accepted>AR9287_RX_MAX||r->dropped>AR9287_RX_MAX||
@@ -1004,4 +1018,39 @@ invalid:
 int ar9287_series_publish(const struct ar9287_scan_series *s,struct ar9287_scan_result *out){
     if(!s||!out||s->failed||!s->requested||s->completed!=s->requested)return 0;
     *out=s->cache;return 1;
+}
+
+/* Advance at most one channel, only from a fresh full policy mask. This
+ * yields to desktop and Ethernet between independently isolated sessions.
+ * Terminal failure/cancel clears the unpublished list and never retries. */
+int ar9287_campaign_start(const struct ar9287_rom *rom,struct ar9287_campaign *c){
+    if(!c||c->state!=AR_CAMPAIGN_IDLE)return 0;
+    if(!ar9287_series_begin(rom,ar9287_passive_mask(rom),&c->series)){
+        c->state=AR_CAMPAIGN_FAILED;return 0;
+    }
+    c->state=AR_CAMPAIGN_RUNNING;return 1;
+}
+void ar9287_campaign_cancel(struct ar9287_campaign *c){
+    if(c&&c->state==AR_CAMPAIGN_RUNNING){
+        ar9287_series_abort(&c->series);c->state=AR_CAMPAIGN_FAILED;
+    }
+}
+enum ar9287_campaign_state ar9287_campaign_step(const struct ar9287_rom *rom,
+    struct ar9287_campaign *c,ar9287_channel_receiver receive,void *ctx){
+    if(!c)return AR_CAMPAIGN_FAILED;
+    if(c->state!=AR_CAMPAIGN_RUNNING)return c->state;
+    if(!receive||ar9287_passive_mask(rom)!=c->series.requested)goto fail;
+    unsigned remaining=c->series.requested&~c->series.completed;
+    if(!remaining||c->attempted>=13)goto fail;
+    unsigned ch=1;
+    while(!(remaining&1u)){remaining>>=1;ch++;}
+    c->channel=ch;c->attempted++;
+    c->phy=(struct ar9287_phy_trace){0};c->rx=(struct ar9287_rx_trace){0};
+    struct ar9287_phy_result cal={0};struct ar9287_scan_result result={0};
+    if(receive(ctx,rom,ch,c->series.requested,&cal,&c->phy,&result,&c->rx)!=1||
+       !ar9287_series_record(&c->series,ch,&cal,&c->phy,&result,&c->rx))goto fail;
+    if(c->series.completed==c->series.requested)c->state=AR_CAMPAIGN_DONE;
+    return c->state;
+fail:
+    ar9287_campaign_cancel(c);return c->state;
 }

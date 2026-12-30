@@ -750,9 +750,11 @@ done:
 /* Receive-only DMA backend. One contiguous, private, low-memory arena,
  * retained for the entire boot even on failure. No IOMMU is configured
  * by Ninja-OS: allocator ownership and trusted endpoint are the boundary. */
-static uint64_t wifi_rx_arena_phys;
+static unsigned wifi_rx_used;
+void ar9287_pci_survey_end(void){wifi_ini_device=NULL;}
 struct wifi_rx_context {
     struct wifi_phy_context *phy;
+    uint64_t phys;
     struct ar9287_rx_burst burst;
     struct ar9287_rx_desc *desc;
     const uint8_t *buf[AR9287_RX_MAX];
@@ -777,7 +779,7 @@ static int wifi_rx_guard(void *arg,unsigned ch,int master){
     struct wifi_rom_context *c=&p->ini.c;
     if(ch!=p->channel||ch<1||ch>13||!(p->authorized&(1u<<(ch-1)))||
        master!=(int)x->master||!x->prepared||
-       !vm_dma_identity_wb(wifi_rx_arena_phys,1+AR9287_RX_MAX)||
+       !vm_dma_identity_wb(x->phys,1+AR9287_RX_MAX)||
        !vm_mmio_ar9287_ini_valid(c->bar&~15u)||!wifi_rx_identity(c)||
        wifi_pci_valid(c)!=AR_GATE_OK||(c->cmd&0x406u)!=(master?0x406u:0x402u))return 0;
     int pending=wifi_pending(c);
@@ -851,20 +853,20 @@ static void wifi_rx_flush(const struct wifi_rx_context *x){
      * Explicit clean/invalidate only this arena, not Ethernet memory. */
     __asm__ volatile("mfence":::"memory");
     for(uint64_t i=0;i<(1u+AR9287_RX_MAX)*4096u;i+=x->cacheline)
-        __asm__ volatile("clflush (%0)"::"r"((uintptr_t)(wifi_rx_arena_phys+i)):"memory");
+        __asm__ volatile("clflush (%0)"::"r"((uintptr_t)(x->phys+i)):"memory");
     __asm__ volatile("mfence":::"memory");
 }
 static int wifi_rx_arena(void *arg,const struct ar9287_rx_burst *b,
     const struct ar9287_rx_desc *d,const uint8_t *const *buf){
     struct wifi_rx_context *x=arg;
     if(x->master||!x->prepared||b!=&x->burst||d!=x->desc||buf!=x->buf||
-       b->count!=AR9287_RX_MAX||b->desc_phys!=wifi_rx_arena_phys||
-       !vm_dma_identity_wb(wifi_rx_arena_phys,1+AR9287_RX_MAX))return 0;
+       b->count!=AR9287_RX_MAX||b->desc_phys!=x->phys||
+       !vm_dma_identity_wb(x->phys,1+AR9287_RX_MAX))return 0;
     wifi_rx_flush(x);
     const uint8_t *tail=(const uint8_t *)d;
     for(unsigned j=b->count*64u;j<4096;j++)if(tail[j]!=0xa5)return 0;
     for(unsigned i=0;i<b->count;i++){
-        uint64_t addr=wifi_rx_arena_phys+(uint64_t)(1+i)*4096;
+        uint64_t addr=x->phys+(uint64_t)(1+i)*4096;
         if(buf[i]!=(const uint8_t *)(uintptr_t)addr||b->buf_phys[i]!=addr)return 0;
         for(unsigned j=AR9287_RX_BYTES;j<4096;j++)if(buf[i][j]!=0xa5)return 0;
     }
@@ -918,17 +920,19 @@ int ar9287_pci_receive(const struct ar9287_rom *rom,unsigned ch,unsigned authori
     const struct pci_device *d=wifi_ini_device;
     struct wifi_phy_context p={0};struct wifi_rx_context x={.phy=&p};
     struct ar9287_channel plan;
-    if(!d||wifi_rx_arena_phys||!cal||!out||!authorized||(authorized&~0x1fffu)||
+    if(!d||!cal||!out||!authorized||authorized!=ar9287_passive_mask(rom)||
        !ar9287_channel_plan(rom,ch,&plan)||!(authorized&(1u<<(ch-1)))||
+       (wifi_rx_used&(1u<<(ch-1)))||
        !ar9287_board_decode(rom,&p.ini.board)||!wifi_rx_cacheline(&x.cacheline))return 0;
+    wifi_rx_used|=1u<<(ch-1);
     unsigned b=d->bus,s=d->slot,f=d->function;
     uint32_t cmd=config(b,s,f,4),bar=config(b,s,f,0x10),hi=config(b,s,f,0x14);
     pt->reg=4;pt->observed=cmd;
     if(cmd==UINT32_MAX||(cmd&0x406u)!=0x402u||!passive_d0(b,s,f,cmd)||
        config(b,s,f,0)!=0x002e168cu||config(b,s,f,0x2c)!=0xe034105bu||
-       bar!=wifi_reset_bar||hi!=wifi_reset_hi||pci_endpoint_pending(d)!=0)return 0;
+       bar!=wifi_reset_bar||hi!=wifi_reset_hi||pci_endpoint_pending(d)!=0){ar9287_pci_survey_end();return 0;}
     volatile uint8_t *mmio=vm_mmio_map_ar9287_ini(bar&~15u);
-    if(!mmio)return 0;
+    if(!mmio){ar9287_pci_survey_end();return 0;}
     p.ini.c=(struct wifi_rom_context){.d=d,.mmio=mmio,.cmd=cmd,.bar=bar,.hi=hi,
         .srev=0x001812ff,.start=timer_ticks(),.gate=AR_GATE_OK};
     p.channel=ch;p.authorized=authorized;p.synth=plan.synth;
@@ -938,32 +942,33 @@ int ar9287_pci_receive(const struct ar9287_rom *rom,unsigned ch,unsigned authori
     if(ar9287_radio_sample(rom,&rio,&radio)!=AR_RADIO_ON)goto done;
     p.ini.pin=radio.pin;p.ini.active_low=radio.active_low;
     if(!wifi_phy_safe(&p,ch))goto done;
-    wifi_rx_arena_phys=pmm_alloc_contiguous(0x100000,PMM_LOW_LIMIT,1+AR9287_RX_MAX);
-    if(!wifi_rx_arena_phys||!vm_dma_identity_wb(wifi_rx_arena_phys,1+AR9287_RX_MAX))goto done;
-    x.desc=(struct ar9287_rx_desc *)(uintptr_t)wifi_rx_arena_phys;
+    x.phys=pmm_alloc_contiguous(0x100000,PMM_LOW_LIMIT,1+AR9287_RX_MAX);
+    if(!x.phys||!vm_dma_identity_wb(x.phys,1+AR9287_RX_MAX))goto done;
+    x.desc=(struct ar9287_rx_desc *)(uintptr_t)x.phys;
     uint8_t *memory=(uint8_t *)x.desc;
     for(unsigned i=0;i<(1+AR9287_RX_MAX)*4096;i++)memory[i]=0xa5;
     uint64_t addr[AR9287_RX_MAX];
     for(unsigned i=0;i<AR9287_RX_MAX;i++){
-        addr[i]=wifi_rx_arena_phys+(uint64_t)(1+i)*4096;
+        addr[i]=x.phys+(uint64_t)(1+i)*4096;
         x.buf[i]=(uint8_t *)(uintptr_t)addr[i];
         for(unsigned j=0;j<AR9287_RX_BYTES;j++)((uint8_t *)(uintptr_t)addr[i])[j]=0;
     }
-    if(!ar9287_rx_prepare(&x.burst,x.desc,wifi_rx_arena_phys,addr,AR9287_RX_MAX))goto done;
+    if(!ar9287_rx_prepare(&x.burst,x.desc,x.phys,addr,AR9287_RX_MAX))goto done;
     x.prepared=1;
     struct ar9287_phy_io phy={&p,wifi_phy_safe,wifi_phy_prepared,wifi_phy_read,
         wifi_phy_write,wifi_phy_delay,wifi_phy_isolate};
     struct ar9287_rx_io rx={&x,wifi_rx_guard,wifi_rx_read,wifi_rx_write,
         wifi_rx_master,wifi_rx_drained,wifi_rx_arena,wifi_rx_wait};
-    /* Ten bounded PIT waits: >=100ms listen, roughly 100-200ms nominal. */
-    ok=ar9287_phy_rx_session(rom,ch,&phy,&rx,&x.burst,x.desc,x.buf,10,cal,pt,out,rt);
+    /* Fifteen bounded PIT waits: >=150ms listen, roughly 150-300ms nominal. */
+    ok=ar9287_phy_rx_session(rom,ch,&phy,&rx,&x.burst,x.desc,x.buf,15,cal,pt,out,rt);
 done:
     if(!ok){
         rt->isolated=wifi_rx_master(&x,0);rt->quarantine=1;
         pt->isolated=rt->isolated;pt->quarantine=1;
     }
     /* Never recycle this arena even if isolation is successful. */
-    wifi_ini_device=NULL;vm_mmio_unmap();return ok;
+    if(!ok||wifi_rx_used==authorized)ar9287_pci_survey_end();
+    vm_mmio_unmap();return ok;
 }
 
 /* Link-only ownership handoff. Do not reset the whole multifunction chip,

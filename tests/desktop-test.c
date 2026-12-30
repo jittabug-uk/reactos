@@ -333,7 +333,11 @@ int main(void){
         ap->ssid_len=5;memcpy(ap->ssid,"Lab-1",5);ap->ssid[4]=(uint8_t)('1'+i);
     }
     results.aps[2].ssid_len=0;results.aps[3].ssid[0]=0x1b;
+    assert(desktop_set_wifi(&d,DESKTOP_WIFI_SCANNING,13,0)&&!d.wifi.results.count);
+    d.wifi.completed=4;d.wifi.channel=4;
+    capture(&d,"build/desktop-wifi-scanning.ppm");
     assert(desktop_set_wifi(&d,DESKTOP_WIFI_RESULTS,11,&results)&&d.wifi.results.count==7);
+    assert(d.wifi.completed==11);
     assert(desktop_key(&d,DESKTOP_KEY_DOWN)==DESKTOP_REDRAW&&d.wifi.offset==1);
     for(unsigned i=0;i<40;i++)desktop_key(&d,DESKTOP_KEY_DOWN);
     assert(d.wifi.offset==2);

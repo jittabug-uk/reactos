@@ -45,10 +45,12 @@ enum desktop_wifi_state {
  * Only a completed, isolated survey may be published as RESULTS. */
 struct desktop_wifi {
     enum desktop_wifi_state state;
-    unsigned candidates,offset;
+    unsigned candidates,offset,completed,channel;
     struct ar9287_scan_result results;
     struct ar9287_reset_trace reset;
     struct ar9287_ini_trace ini;
+    struct ar9287_phy_trace phy;
+    struct ar9287_rx_trace rx;
     int open;
 };
 struct desktop {

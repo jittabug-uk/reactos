@@ -2100,3 +2100,45 @@ desktop suites. Upstream OpenBSD athn.c ea15ca9618cb1108d916da8f7f4ae848152b9d79
 eeadd6eb20daf5f3d94eb51e6025e05e7524ff0b (ar5008_rx_enable),
 and ar5008reg.h 817e90df478224963a7c2ce06e962846791dce11 (RX descriptor)
 reference semantics checked; ISC notices retained.
+
+### Build 79: automatic passive channel survey and desktop publication
+
+The Acer Aspire 5750 physical build 44 reported regulatory pair
+0x65/0x1f. Linux ath/regd_common.h identifies 0x65 as WOR5_ETSIC and
+ath/regd.c ath_world_regdom_63_65 includes 2.4 GHz channels 1–13;
+channels 12/13 are no-IR. Reference:
+https://codebrowser.dev/linux/linux/drivers/net/wireless/ath/regd.c.html
+and https://wireless.docs.kernel.org/en/latest/en/users/drivers/ath.html.
+Independent exact-profile receive-only policy, intersected with validated
+calibration coverage. No country inference, channel 14, 5 GHz, active
+probes, ACKs, association, TX power or any TX authorisation. Unknown
+profiles refuse. Preserve live RF switch, PCI, MAC/PHY, DMA and IRQ gates.
+
+Explicit desktop Scan stages the existing same-boot calibration/reset/INI
+once, then starts a single campaign. Advance one authorised channel per
+main-loop iteration and service existing Ethernet/browser between channels.
+Each cold tune/calibration/listen/stop transaction has fresh low memory
+(33 pages per channel; at most 429 pages / 1716 KiB pinned for the boot).
+All arenas remain pinned even after success; no reuse. Each channel
+listens for 15 bounded PIT waits (>=150 ms, nominal 150–300 ms excluding
+calibration). Each step must prove RX stopped, BME off, descriptor pointer
+detached and PHY inactive before continuing. Revoke the INI token at
+completion, refusal or cancellation; reboot required to run a new survey.
+Closing the panel/desktop cancels at the next channel boundary. Individual
+channel time remains bounded by the existing 25-second PCI deadline;
+UI/network service can pause during one channel. No IOMMU isolation.
+
+Only after every authorized channel succeeds does the desktop display the
+bounded, deduplicated BSSID/channel list (SSID, raw RSSI, channel and
+security hints). Show completed/authorized channel count, useful failure
+phase/register/observed values, and no stale/partial results. No beacons
+received is not proof there are no networks. List capacity and finite
+listen/dma budgets limit discovery. WIFISCAN reports passive mask and
+completed survey counters; hardware scan initiation is via desktop only.
+
+Host regression fixtures cover exact policy, 13 successive real model
+PHY/RX sessions retaining register state using distinct DMA addresses,
+failure at every channel, missing proof, policy change, cancellation,
+no restart, and desktop progress/results. No physical RF/DMA or real
+SSID discovery confirmed. Operational NF history/loading beyond initial
+calibration still unverified; do not mistake CI for a working WLAN.
