@@ -249,6 +249,15 @@ struct ar9287_rx_trace {
     uint32_t rx_dp;
     unsigned rx_dp_valid,early_stop;
 };
+/* Copy one FCS-verified protected data MPDU without FCS after verified
+ * stop, PCI isolation, cache synchronization and drain. Caller owns
+ * trace/arena provenance and must independently certify current peer,
+ * channel, generation and raw (hardware crypto bypass) capture.
+ * -1 corrupt/unowned arena, 0 no acceptable packet, positive bytes.
+ * Does not verify CCMP or authorize a link. Passive scanning unchanged. */
+int ar9287_rx_copy_protected(const struct ar9287_rx_burst *,const struct ar9287_rx_desc *,
+    const uint8_t *const *,const struct ar9287_rx_trace *,unsigned,
+    const uint8_t station[6],const uint8_t bssid[6],uint8_t *,unsigned);
 /* One finite burst, 1..500 ms. Only publish results after verified stop,
  * PCI bus mastering disabled, drain and descriptor validation.
  * No reuse, TX, association or frequency programming. */

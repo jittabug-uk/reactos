@@ -1,6 +1,9 @@
 #include "network.h"
 #include "wifi-net.h"
 #include "wifi-ccmp.h"
+#include "ar9287-link.h"
+#include "ar9287-tx.h"
+#include "ar9287-scan.h"
 #include "https.h"
 void https_tests(void);
 #include "bcm57785-rings.h"
@@ -611,6 +614,80 @@ static void wifi_transport(void){
     network_link_stop();
     puts("PASS: real lwIP DHCP/DNS/ICMP/TCP/UDP/HTTP over AES-CCMP protected RAM WLAN; port, generation, timeout, revocation and Ethernet isolation");
 }
+/* Full driver-facing bridge test. The DMA completion and RF are simulated;
+ * actual descriptor validation, CCMP and lwIP are not stubbed. */
+static int radio_guard(void *ctx,const struct wifi_net_identity *id,unsigned ch){
+    return ch==6&&wifi_authorized(ctx,id);
+}
+static int radio_tx(void *ctx,const struct wifi_net_identity *id,const uint8_t *wire,size_t n){
+    struct wifi_peer *p=ctx;assert(radio_guard(ctx,id,6));
+    struct ar9287_tx_plan plan={.desc_phys=0x100000,.buf_phys=0x101000,.channel=6,.chain=1,.power=20,.airtime=100,
+        .sequence=(uint16_t)((wire[22]>>4)|(wire[23]<<4))};
+    memcpy(plan.station,id->station,6);memcpy(plan.bssid,id->bssid,6);
+    struct ar9287_tx_desc d;
+    assert(ar9287_tx_prepare_protected(&plan,&d,wire,(unsigned)n)&&d.ctl[1]==n);
+    uint8_t plain[WIFI_NET_MPDU_MAX];
+    size_t len=wifi_ccmp_open(&ccmp,tk,0,&p->ap_rx,wire,n,plain,sizeof(plain));
+    assert(len==n-16);p->protected_tx++;
+    return wifi_peer_tx(ctx,id,plain,len)==0;
+}
+static unsigned append_fcs(uint8_t *buf,unsigned n){
+    uint32_t c=~0u;
+    for(unsigned i=0;i<n;i++){c^=buf[i];for(unsigned j=0;j<8;j++)c=(c>>1)^((0u-(c&1u))&0xedb88320u);}
+    c=~c;for(unsigned j=0;j<4;j++)buf[n+j]=(uint8_t)(c>>(8*j));return n+4;
+}
+static int radio_rx(void *ctx,const struct wifi_net_identity *id,uint8_t *wire,size_t cap){
+    struct wifi_peer *p=ctx;assert(radio_guard(ctx,id,6));
+    uint8_t plain[WIFI_NET_MPDU_MAX],dma[AR9287_RX_BYTES];
+    int n=wifi_peer_rx(ctx,id,plain,sizeof(plain));
+    if(n<=0)return n;
+    int group=!!(plain[4]&1u);
+    size_t len=wifi_ccmp_seal(&ccmp,group?gtk:tk,group?2:0,
+        group?&p->group_tx:&p->ap_tx,plain,(size_t)n,dma,sizeof(dma)-4);
+    assert(len==(size_t)n+16);
+    struct ar9287_rx_burst burst;struct ar9287_rx_desc desc;
+    const uint64_t addr=0x201000;const uint8_t *buf=dma;
+    assert(ar9287_rx_prepare(&burst,&desc,0x200000,&addr,1));
+    desc.status[1]=append_fcs(dma,(unsigned)len);desc.status[8]=3;
+    struct ar9287_rx_trace trace={.phase=AR_RX_DONE,.isolated=1,.stopped=1};
+    assert(ar9287_rx_copy_protected(&burst,&desc,&buf,&trace,0,id->station,id->bssid,wire,(unsigned)cap)==(int)len);
+    trace.quarantine=1;assert(ar9287_rx_copy_protected(&burst,&desc,&buf,&trace,0,id->station,id->bssid,wire,(unsigned)cap)==-1);
+    trace.quarantine=0;dma[len]^=1;
+    assert(!ar9287_rx_copy_protected(&burst,&desc,&buf,&trace,0,id->station,id->bssid,wire,(unsigned)cap));
+    p->protected_rx++;return (int)len;
+}
+static int radio_revoke(void *ctx,uint64_t gen){
+    struct wifi_peer *p=ctx;assert(gen==p->generation);p->authorized=0;p->revoked_on_rx++;return 1;
+}
+static void driver_bridge(void){
+    struct wifi_peer p={.generation=10,.authorized=1};
+    struct ar9287_link a={0};struct network_lease lease;
+    struct wpa2_join join={.phase=WPA2_JOIN_ACCEPTED,.generation=10,.aid=1,.peer={.channel=6}};
+    memcpy(join.peer.ap,bssid,6);memcpy(join.peer.station,client_mac,6);
+    struct wpa2_keys keys={.phase=WPA2_KEYS_CLOSED,.generation=10};
+    struct ar9287_link_keybank bank={.generation=10,.gtk_index=2};
+    memcpy(bank.tk,tk,16);memcpy(bank.gtk,gtk,16);
+    const struct ar9287_link_io io={&p,radio_guard,radio_tx,radio_rx,radio_revoke};
+    assert(!ar9287_link_start(&a,&join,&keys,&bank,&ccmp,&io,15000)&&!p.tx_calls);
+    keys.phase=WPA2_KEYS_READY;
+    assert(ar9287_link_start(&a,&join,&keys,&bank,&ccmp,&io,15000));
+    for(unsigned i=0;i<140;i++){
+        now+=100;if(ar9287_link_poll(&a,&lease)==NETWORK_LINK_LEASED)break;
+    }
+    assert(ar9287_link_poll(&a,&lease)==NETWORK_LINK_LEASED&&!memcmp(lease.address,address,4));
+    assert(p.peer.discover&&p.peer.request&&p.protected_tx&&p.protected_rx);
+    check_probe(NETWORK_PROBE_DNS,"ar9287-bridge.test",0,1);
+    check_probe(NETWORK_PROBE_PING,"10.0.2.2",0,1);
+    check_probe(NETWORK_PROBE_TCP,"10.0.2.2",443,1);
+    app_services(&p.peer);
+    assert(bank.tx_pn==p.ap_rx&&bank.pairwise_rx==p.ap_tx&&bank.group_rx==p.group_tx);
+    keys.phase=WPA2_KEYS_CLOSED;
+    assert(ar9287_link_poll(&a,&lease)==NETWORK_LINK_FAILED&&!a.active&&!network_link_owned_by(&a.net));
+    assert(p.revoked_on_rx==1&&!p.authorized);
+    keys.phase=WPA2_KEYS_READY;
+    assert(!ar9287_link_start(&a,&join,&keys,&bank,&ccmp,&io,1000)); /* no replayed session */
+    puts("PASS: AR9287 descriptor/CCMP/lwIP bridge DHCP, DNS, ping, TCP, UDP, HTTP and key revocation (RAM radio only)");
+}
 static void autostart_policy(void){
     unsigned claimed=0;
     assert(!network_autostart_claim(&claimed,0,0)&&!claimed);
@@ -637,6 +714,7 @@ int main(void){
     ccmp_vectors();
     wifi_framing();
     wifi_transport();
+    driver_bridge();
     test_link();
     assert(network_selftest()==expected);
     puts("PASS: ReactOS-bundled lwIP real ARP, ICMP, bad checksum rejection, UDP and DHCP DISCOVER via isolated Ethernet");

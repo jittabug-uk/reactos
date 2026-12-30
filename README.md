@@ -2699,3 +2699,41 @@ authorized live AR9287 TX/RX backend, verified kernel crypto/entropy,
 WPA2 key lifecycle bound to the physical session, controlled-port
 integration, and radio disconnect/reconnect. No hardware retest until
 the integrated wireless connection and DHCP path are implemented.
+
+### Build 97: AR9287 protected data driver bridge
+
+Build 96 passed all 16 CI jobs. Preserve Ethernet and physically verified
+passive survey and its no-ACK RF/DMA constraints. Extend the AR9002
+transmit descriptor and existing guarded one-frame executor for bounded
+already encrypted non-QoS ToDS data (exact station/AP, sequence, CCMP
+key ID zero and nonzero PN). No hardware encryption or key index;
+frame length includes generated FCS, buffer length excludes it. Require
+a separate per-frame authorization before every guarded MMIO access.
+Snapshot immutable ciphertext and compare after verified isolation.
+The legacy authentication frame and its checks are unchanged.
+
+Factor immutable RX chain validation and add a protected MPDU extraction
+path, requiring ordered completions, verified stop/isolation, no
+quarantine, unfragmented FCS-valid FromDS data and matching receiver/AP.
+The caller must provide raw hardware-crypto-bypassed capture from the
+current association. FCS is stripped before software CCMP. Passive
+beacon collection retains its behavior.
+
+Add an AR9287 data bridge compiled into the kernel: connect the accepted
+join and installed-key generation, externally owned persistent PN/key
+bank and raw driver callbacks to the CCMP codec and actual lwIP adapter.
+Enforce independent physical guards every operation, bounded RX, replay
+counters, monotonic attachment generations, explicit revocation and
+quarantine. No DHCP before verified controlled-port authorization.
+Host integration uses simulated AR9002 DMA completions with real
+descriptor validation and AES-CCM; DHCP, DNS, ping, TCP/UDP and HTTP
+passed along with generation/key revocation and existing regressions.
+Register layout checked against ath9k ar9002_mac.c.
+
+No production active-radio caller or kernel crypto provider is wired:
+the PCI receive backend remains passive-only and its guard forbids
+TX/automatic ACK. Do not relax that guard. Calibrated TX power,
+active regulatory policy, duplex MAC/ACK handling, physical association,
+kernel crypto/entropy and live key-store binding remain blockers.
+No on-air frames or physical internet connection claimed; no hardware
+retest requested.

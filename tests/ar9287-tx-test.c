@@ -3,11 +3,11 @@
 #include <stdio.h>
 #include <string.h>
 enum fault { NONE,NOACK,TIMEOUT,GUARD_LOSS,FOREIGN_QUEUE,IMMUTABLE,NO_DONE,CONFIG_ERR,
-    MASTER_REFUSAL,ISOLATE_REFUSAL,PREFLIGHT,ARENA,STALE,CONTRADICT,WR_FAIL,READ_FAIL,QUEUE_IGNORED,QUEUE_GUARD_LOSS };
+    MASTER_REFUSAL,ISOLATE_REFUSAL,PREFLIGHT,ARENA,STALE,CONTRADICT,WR_FAIL,READ_FAIL,QUEUE_IGNORED,QUEUE_GUARD_LOSS,PROTECTED_REFUSAL,PROTECTED_LOSS };
 struct model {
     uint32_t regs[0x1200/4];
     struct ar9287_tx_desc d;
-    uint8_t frame[AR9287_AUTH_BYTES];
+    uint8_t frame[AR9287_TX_WIRE_MAX];
     unsigned master,starts,waits,isolates,syncs,fail,guard_lost,postloss_mmio,queue_writes;
 };
 static int guard(void *c,const struct ar9287_tx_plan *p,unsigned master)
@@ -58,6 +58,36 @@ static struct ar9287_tx_plan plan(void)
         .station={2,1,2,3,4,5},.bssid={4,6,7,8,9,10},.channel=6,.chain=1,
         .power=20,.sequence=0xabc,.airtime=90};
 }
+static int authorize(void *c,const struct ar9287_tx_plan *p,const uint8_t *f,unsigned n){
+    struct model *m=c;(void)p;
+    return n==AR9287_TX_WIRE_MAX&&f[32]==0x55&&m->fail!=PROTECTED_REFUSAL&&
+           !(m->fail==PROTECTED_LOSS&&m->waits);
+}
+static void protected_tx(void){
+    struct ar9287_tx_plan p=plan();struct ar9287_tx_desc d;
+    uint8_t wire[AR9287_TX_WIRE_MAX]={0};
+    wire[0]=8;wire[1]=0x41;memcpy(wire+4,p.bssid,6);memcpy(wire+10,p.station,6);
+    memset(wire+16,255,6);wire[22]=0xc0;wire[23]=0xab;wire[24]=1;wire[27]=0x20;
+    memset(wire+32,0x55,sizeof(wire)-32);
+    assert(ar9287_tx_prepare_protected(&p,&d,wire,sizeof(wire)));
+    assert((d.ctl[0]&0xfff)==sizeof(wire)+4&&d.ctl[1]==sizeof(wire)&&!d.ctl[6]);
+    assert(!ar9287_tx_prepare_protected(&p,&d,wire,47));
+    wire[1]=1;assert(!ar9287_tx_prepare_protected(&p,&d,wire,sizeof(wire)));wire[1]=0x41;
+    wire[27]=0x60;assert(!ar9287_tx_prepare_protected(&p,&d,wire,sizeof(wire)));wire[27]=0x20;
+    wire[24]=0;assert(!ar9287_tx_prepare_protected(&p,&d,wire,sizeof(wire)));wire[24]=1;
+    for(unsigned i=0;i<4;i++){
+        struct model m={.fail=i==1?PROTECTED_REFUSAL:i==2?IMMUTABLE:i==3?PROTECTED_LOSS:NONE};
+        struct ar9287_tx_io io={&m,guard,arena,readreg,writereg,master,drained,syncmem,waitms,isolate};
+        struct ar9287_tx_trace t;
+        enum ar9287_tx_result r=ar9287_tx_run_protected(&p,&m.d,m.frame,&io,&t,wire,sizeof(wire),authorize);
+        assert(r==(i?AR_TX_REFUSED:AR_TX_ACKED)&&!m.master&&!m.postloss_mmio);
+        if(i==0)assert(!memcmp(m.frame,wire,sizeof(wire))&&t.isolated&&!t.quarantine);
+        if(i==1)assert(!m.starts&&!m.syncs);
+        if(i>=2)assert(t.quarantine&&m.isolates);
+        if(i==3)assert(t.phase==AR_TX_WAIT&&m.waits==1);
+    }
+    puts("PASS: protected MPDU descriptor length, peer/key-ID/PN checks and guarded TX");
+}
 int main(void)
 {
     struct ar9287_tx_plan p=plan(),bad;
@@ -100,6 +130,7 @@ int main(void)
         if(fail==QUEUE_IGNORED||fail==QUEUE_GUARD_LOSS)assert(t.phase==AR_TX_QUEUE&&!m.starts);
         if(fail==MASTER_REFUSAL||fail==STALE||fail==PREFLIGHT||fail==ARENA||fail==WR_FAIL||fail==READ_FAIL)assert(!m.starts);
     }
+    protected_tx();
     puts("AR9287 one-frame TX: descriptor, ACK/no-ACK, timeout, ownership and isolation fixtures passed");
     return 0;
 }

@@ -2,6 +2,7 @@
 #define NINJA_AR9287_TX_H
 #include <stdint.h>
 #define AR9287_AUTH_BYTES 30u
+#define AR9287_TX_WIRE_MAX 1548u
 #define AR9287_TX_QUEUE 0u
 #define AR9287_TX_POLLS 50u
 /* AR9002 96-byte hardware descriptor, padded to 128 bytes. */
@@ -17,6 +18,11 @@ struct ar9287_tx_plan {
  * frames. Rate 6 Mbps OFDM; airtime/power/chain must be verified by backend. */
 int ar9287_tx_prepare(const struct ar9287_tx_plan *,struct ar9287_tx_desc *,
                       uint8_t *frame);
+/* Software-CCMP ciphertext MPDU, no FCS. Only ordinary ToDS data,
+ * pairwise key ID zero, exact station/AP and sequence. This checks
+ * geometry, NOT MIC or policy. A protected bit alone proves nothing. */
+int ar9287_tx_prepare_protected(const struct ar9287_tx_plan *,struct ar9287_tx_desc *,
+                               const uint8_t *,unsigned);
 enum ar9287_tx_phase {
     AR_TX_PREFLIGHT=1,AR_TX_STAGE,AR_TX_MASTER,AR_TX_START,AR_TX_WAIT,
     AR_TX_STOP,AR_TX_ISOLATE,AR_TX_COMPLETE,AR_TX_QUEUE
@@ -52,4 +58,14 @@ struct ar9287_tx_io {
 enum ar9287_tx_result ar9287_tx_run(const struct ar9287_tx_plan *,
     struct ar9287_tx_desc *,uint8_t *frame,
     const struct ar9287_tx_io *,struct ar9287_tx_trace *);
+/* Additional independent authorization before EVERY MMIO access:
+ * backend binds exact ciphertext, generation, installed key, PN,
+ * length-specific airtime and kernel-owned approved plaintext. Must
+ * remain true even during stop. Not a substitute for io->guard.
+ * DMA buffer must be pinned and at least AR9287_TX_WIRE_MAX bytes.
+ * No physical active backend exists yet; no live call authorized. */
+typedef int (*ar9287_tx_authorize)(void *,const struct ar9287_tx_plan *,const uint8_t *,unsigned);
+enum ar9287_tx_result ar9287_tx_run_protected(const struct ar9287_tx_plan *,
+    struct ar9287_tx_desc *,uint8_t *,const struct ar9287_tx_io *,struct ar9287_tx_trace *,
+    const uint8_t *,unsigned,ar9287_tx_authorize);
 #endif

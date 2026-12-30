@@ -24,34 +24,52 @@ static int mac(const uint8_t *a)
     return v && !(a[0]&1u);
 }
 static int page(uint32_t p){return p>=0x100000u && !(p&0xfffu);}
-int ar9287_tx_prepare(const struct ar9287_tx_plan *p,struct ar9287_tx_desc *d,uint8_t *f)
-{
-    if(!p||!d||!f||!page(p->desc_phys)||!page(p->buf_phys)||p->desc_phys==p->buf_phys||
-       !mac(p->station)||!mac(p->bssid)||same(p->station,p->bssid,6)||
-       p->channel<1||p->channel>13||(p->chain!=1&&p->chain!=2&&p->chain!=3)||
-       p->power>63||p->sequence>4095||!p->airtime||p->airtime>0x7fff) return 0;
+static int plan_valid(const struct ar9287_tx_plan *p){
+    return p&&page(p->desc_phys)&&page(p->buf_phys)&&p->desc_phys!=p->buf_phys&&
+       mac(p->station)&&mac(p->bssid)&&!same(p->station,p->bssid,6)&&
+       p->channel>=1&&p->channel<=13&&(p->chain==1||p->chain==2||p->chain==3)&&
+       p->power<=63&&p->sequence<=4095&&p->airtime&&p->airtime<=0x7fff;
+}
+static void descriptor(const struct ar9287_tx_plan *p,struct ar9287_tx_desc *d,unsigned n){
     *d=(struct ar9287_tx_desc){0};
-    for(unsigned i=0;i<AR9287_AUTH_BYTES;i++) f[i]=0;
-    f[0]=0xb0; /* management authentication, no DS/protection/fragment flags */
-    for(unsigned i=0;i<6;i++){f[4+i]=p->bssid[i];f[10+i]=p->station[i];f[16+i]=p->bssid[i];}
-    f[22]=(uint8_t)(p->sequence<<4);f[23]=(uint8_t)(p->sequence>>4);
-    f[26]=1; /* open-system algorithm 0, transaction 1, status 0 */
     d->data=p->buf_phys;
-    d->ctl[0]=(AR9287_AUTH_BYTES+4u)|((uint32_t)p->power<<16)|(1u<<24);
-    d->ctl[1]=AR9287_AUTH_BYTES;
+    d->ctl[0]=(n+4u)|((uint32_t)p->power<<16)|(1u<<24);
+    d->ctl[1]=n;
     d->ctl[2]=(1u<<16)|(1u<<15); /* one try, duration update */
     d->ctl[3]=0x0b; /* 6 Mbps OFDM */
     d->ctl[4]=p->airtime;
     d->ctl[7]=(uint32_t)p->chain<<2;
-    return 1;
+    /* No hardware cipher or key index: CCMP already applied by software. */
+}
+int ar9287_tx_prepare(const struct ar9287_tx_plan *p,struct ar9287_tx_desc *d,uint8_t *f){
+    if(!d||!f||!plan_valid(p))return 0;
+    for(unsigned i=0;i<AR9287_AUTH_BYTES;i++)f[i]=0;
+    f[0]=0xb0;
+    for(unsigned i=0;i<6;i++){f[4+i]=p->bssid[i];f[10+i]=p->station[i];f[16+i]=p->bssid[i];}
+    f[22]=(uint8_t)(p->sequence<<4);f[23]=(uint8_t)(p->sequence>>4);
+    f[26]=1;
+    descriptor(p,d,AR9287_AUTH_BYTES);return 1;
+}
+int ar9287_tx_prepare_protected(const struct ar9287_tx_plan *p,struct ar9287_tx_desc *d,
+                               const uint8_t *f,unsigned n){
+    if(!d||!f||!plan_valid(p)||n<48||n>AR9287_TX_WIRE_MAX||
+       f[0]!=8||f[1]!=0x41||!same(f+4,p->bssid,6)||!same(f+10,p->station,6)||
+       f[22]!=(uint8_t)(p->sequence<<4)||f[23]!=(uint8_t)(p->sequence>>4)||
+       f[26]||f[27]!=0x20||!(f[24]|f[25]|f[28]|f[29]|f[30]|f[31]))return 0;
+    unsigned dest=0;for(unsigned i=16;i<22;i++)dest|=f[i];
+    if(!dest)return 0;
+    descriptor(p,d,n);return 1;
 }
 struct tx_exec {
     const struct ar9287_tx_io *io;
     const struct ar9287_tx_plan *p;
     struct ar9287_tx_trace *t;
     unsigned master;
+    const uint8_t *frame;unsigned len;
+    ar9287_tx_authorize authorize;
 };
-static int guarded(struct tx_exec *x){return x->io->guard(x->io->ctx,x->p,x->master)==1;}
+static int guarded(struct tx_exec *x){return x->io->guard(x->io->ctx,x->p,x->master)==1&&
+    (!x->authorize||x->authorize(x->io->ctx,x->p,x->frame,x->len)==1);}
 static int rd(struct tx_exec *x,unsigned reg,uint32_t *v)
 {
     x->t->reg=reg;x->t->observed=UINT32_MAX;
@@ -99,23 +117,22 @@ static int queue_unmap(struct tx_exec *x){
     for(unsigned q=0;q<QUEUES;q++)if(!eq(x,0x1000+4*q,QMASK,0))return 0;
     return 1;
 }
-enum ar9287_tx_result ar9287_tx_run(const struct ar9287_tx_plan *p,
-    struct ar9287_tx_desc *d,uint8_t *f,const struct ar9287_tx_io *io,struct ar9287_tx_trace *t)
+static enum ar9287_tx_result run(const struct ar9287_tx_plan *p,
+    struct ar9287_tx_desc *d,uint8_t *f,const struct ar9287_tx_io *io,struct ar9287_tx_trace *t,
+    const struct ar9287_tx_desc *expected,const uint8_t *frame,unsigned n,ar9287_tx_authorize authorize)
 {
-    struct ar9287_tx_desc expected;
-    uint8_t frame[AR9287_AUTH_BYTES];
     uint32_t v,s;
     if(!t)return AR_TX_REFUSED;
     *t=(struct ar9287_tx_trace){.phase=AR_TX_PREFLIGHT};
     if(!d||!f||!io||!io->guard||!io->arena||!io->read||!io->write||
        !io->set_master||!io->drained||!io->sync||!io->wait_ms||!io->isolate||
-       !ar9287_tx_prepare(p,&expected,frame))return AR_TX_REFUSED;
-    if(!io->guard(io->ctx,p,0)||!io->arena(io->ctx,p,d,f)||!io->drained(io->ctx))return AR_TX_REFUSED;
-    struct tx_exec x={io,p,t,0};
+       !expected||!frame||!n)return AR_TX_REFUSED;
+    struct tx_exec x={.io=io,.p=p,.t=t,.frame=frame,.len=n,.authorize=authorize};
+    if(!guarded(&x)||!io->arena(io->ctx,p,d,f)||!io->drained(io->ctx))return AR_TX_REFUSED;
     if(!idle(&x,0))goto fail;
     t->phase=AR_TX_QUEUE;
     if(!queue_stage(&x))goto fail;
-    *d=expected;for(unsigned i=0;i<sizeof(frame);i++)f[i]=frame[i];
+    *d=*expected;for(unsigned i=0;i<n;i++)f[i]=frame[i];
     t->phase=AR_TX_STAGE;
     if(!io->sync(io->ctx,1)||!guarded(&x)||
        !wr(&x,TXDP(0),p->desc_phys)||!eq(&x,TXDP(0),~0u,p->desc_phys)||
@@ -145,8 +162,8 @@ enum ar9287_tx_result ar9287_tx_run(const struct ar9287_tx_plan *p,
     if(!io->isolate(io->ctx))goto fail;
     t->isolated=1;t->rf_quiet=1;
     t->status1=d->status[1];t->status9=d->status[9];
-    if(!same(d,&expected,offsetof(struct ar9287_tx_desc,status))||
-       !same(d->pad,expected.pad,sizeof(d->pad))||!same(f,frame,sizeof(frame))||
+    if(!same(d,expected,offsetof(struct ar9287_tx_desc,status))||
+       !same(d->pad,expected->pad,sizeof(d->pad))||!same(f,frame,n)||
        !(t->status9&1u)||(t->status9&((3u<<21)|(1u<<17)))||
        (d->status[0]&(1u<<30))||(t->status1&0x000f000cu))goto fail;
     if((t->status1&3u)==1u){t->phase=AR_TX_COMPLETE;return AR_TX_ACKED;}
@@ -158,4 +175,23 @@ fail:
     if(!t->isolated){(void)io->set_master(io->ctx,0);
         if(io->isolate(io->ctx)){t->rf_quiet=1;t->isolated=io->drained(io->ctx)!=0;}}
     return AR_TX_REFUSED;
+}
+
+enum ar9287_tx_result ar9287_tx_run(const struct ar9287_tx_plan *p,
+    struct ar9287_tx_desc *d,uint8_t *f,const struct ar9287_tx_io *io,struct ar9287_tx_trace *t){
+    struct ar9287_tx_desc expected;uint8_t frame[AR9287_AUTH_BYTES];
+    if(t)*t=(struct ar9287_tx_trace){.phase=AR_TX_PREFLIGHT};
+    if(!ar9287_tx_prepare(p,&expected,frame))return AR_TX_REFUSED;
+    return run(p,d,f,io,t,&expected,frame,sizeof(frame),0);
+}
+enum ar9287_tx_result ar9287_tx_run_protected(const struct ar9287_tx_plan *p,
+    struct ar9287_tx_desc *d,uint8_t *f,const struct ar9287_tx_io *io,struct ar9287_tx_trace *t,
+    const uint8_t *wire,unsigned n,ar9287_tx_authorize authorize){
+    struct ar9287_tx_desc expected;
+    uint8_t frame[AR9287_TX_WIRE_MAX];
+    if(t)*t=(struct ar9287_tx_trace){.phase=AR_TX_PREFLIGHT};
+    if(!authorize||wire==f||!ar9287_tx_prepare_protected(p,&expected,wire,n))return AR_TX_REFUSED;
+    /* Snapshot into non-DMA memory; compare after verified stop and drain. */
+    for(unsigned i=0;i<n;i++)frame[i]=wire[i];
+    return run(p,d,f,io,t,&expected,frame,n,authorize);
 }

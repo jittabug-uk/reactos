@@ -146,22 +146,48 @@ static void add_ap(struct ar9287_scan_result *r,const struct ar9287_ap *a){
     if(r->count==AR9287_AP_MAX){r->full++;return;}
     r->aps[r->count++]=*a;r->accepted++;
 }
-int ar9287_rx_collect(const struct ar9287_rx_burst *b,const struct ar9287_rx_desc *d,
-                     const uint8_t *const *buf,unsigned channel,struct ar9287_scan_result *r){
-    if(!plan_valid(b)||!d||!buf||!r||r->count>AR9287_AP_MAX||channel<1||channel>13)return 0;
-    /* Preflight immutable words and require ordered completions. Caller
-     * must quarantine on corruption; no descriptor or buffer is recycled. */
-    unsigned hole=0;
+/* Validate all immutable descriptors before reading any payload. */
+static int rx_prefix(const struct ar9287_rx_burst *b,const struct ar9287_rx_desc *d,
+                     const uint8_t *const *buf,unsigned *completed){
+    if(!plan_valid(b)||!d||!buf||!completed)return 0;
+    unsigned done=0,hole=0;
     for(unsigned i=0;i<b->count;i++){
         if(!buf[i]||d[i].link!=(i+1<b->count?b->desc_phys+64*(i+1):0)||
            d[i].data!=b->buf_phys[i]||d[i].ctl0||d[i].ctl1!=AR9287_RX_BYTES)return 0;
         for(unsigned j=0;j<3;j++)if(d[i].pad[j])return 0;
         if(!(d[i].status[8]&1u))hole=1;
         else if(hole)return 0;
+        else done++;
     }
-    if(!hole)r->saturated++; /* finite chain filled; discovery may be incomplete */
+    *completed=done;return 1;
+}
+int ar9287_rx_copy_protected(const struct ar9287_rx_burst *b,const struct ar9287_rx_desc *d,
+                     const uint8_t *const *buf,const struct ar9287_rx_trace *t,unsigned index,
+                     const uint8_t station[6],const uint8_t bssid[6],uint8_t *out,unsigned cap){
+    unsigned done=0;
+    if(!t||t->phase!=AR_RX_DONE||!t->isolated||!t->stopped||t->quarantine||
+       !station||!bssid||!mac_valid(station)||!mac_valid(bssid)||equal(station,bssid,6)||
+       !out||!rx_prefix(b,d,buf,&done))return -1;
+    if(index>=done)return 0;
+    uint32_t s=d[index].status[8],l=d[index].status[1];
+    unsigned n=l&0xfffu;
+    /* Require complete unfragmented software-encrypted FromDS data.
+     * FCS is still on the DMA buffer. Reject split tails as well. */
+    if((index&&(d[index-1].status[1]&0x1000u))||(l&0x1000u)||
+       !(s&2u)||(s&0xc004007cu)||n<52||n>1552u||n>AR9287_RX_BYTES)return 0;
+    const uint8_t *p=buf[index];n-=4;
+    if(n>cap||p[0]!=8||(p[1]&~0x28u)!=0x42u||(p[22]&15u)||
+       !equal(p+10,bssid,6)||(!equal(p+4,station,6)&&!(p[4]&1u))||
+       !mac_valid(p+16)||fcs(p,n)!=le32(p+n))return 0;
+    copy(out,p,n);return (int)n;
+}
+int ar9287_rx_collect(const struct ar9287_rx_burst *b,const struct ar9287_rx_desc *d,
+                     const uint8_t *const *buf,unsigned channel,struct ar9287_scan_result *r){
+    unsigned done=0;
+    if(!r||r->count>AR9287_AP_MAX||channel<1||channel>13||!rx_prefix(b,d,buf,&done))return 0;
+    if(done==b->count)r->saturated++; /* finite chain filled; discovery may be incomplete */
     int split=0;
-    for(unsigned i=0;i<b->count&&(d[i].status[8]&1u);i++){
+    for(unsigned i=0;i<done;i++){
         uint32_t s=d[i].status[8],l=d[i].status[1];
         unsigned more=!!(l&0x1000u),len=l&0xfffu;
         struct ar9287_ap a;
