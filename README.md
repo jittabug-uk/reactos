@@ -2564,3 +2564,15 @@ Build 90 CI: build, desktop, install/deployment and persistence passed
 HELP marker because KEYMAP was added. Update that marker and exercise
 actual PS/2 UK and US shifted input plus layout switching in the full
 QEMU smoke test before the existing hardware/storage/network checks.
+
+### Build 92: shell KEYMAP argument dispatch
+
+Build 91 produced its ISO and 12/16 jobs passed, including the desktop
+and font tests. The four normal-boot jobs reached the shell and its
+new KEYMAP test but failed with UNEXPECTED COMMAND ARGUMENT. The
+generic no-argument guard was reached before the KEYMAP handler.
+Move KEYMAP to the argument-taking dispatch area; validate at most one
+UK or US token before modifying the current layout, preserve query-only
+KEYMAP, and refuse invalid or extra arguments without state changes.
+Add smoke coverage of the invalid-extra-token refusal and layout
+query. Existing physical Wi-Fi and Ethernet paths are unchanged.

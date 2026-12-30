@@ -1859,6 +1859,18 @@ static void command_execute(char *line){
     if(bcm_session_active&&(equal(cmd,"bcminfo")||equal(cmd,"bcmlink")||equal(cmd,"bcmdma"))){
         logstr("DISCONNECT ETHERNET FIRST (NETDOWN)\n");return;
     }
+    /* Argument-taking commands must dispatch before the no-argument
+     * guard. Parse one bounded layout word before changing state. */
+    if(equal(cmd,"keymap")){
+        char *arg=next_word(&args);
+        if(next_word(&args)||(arg&&!equal(arg,"uk")&&!equal(arg,"us"))){
+            logstr("USAGE: KEYMAP UK OR KEYMAP US\n");return;
+        }
+        if(arg)keyboard_set_layout(equal(arg,"uk")?KEYBOARD_UK:KEYBOARD_US);
+        logstr(keyboard_get_layout()==KEYBOARD_UK?"KEYBOARD: UK (SHIFT + APOSTROPHE FOR @)\n":
+            "KEYBOARD: US (SHIFT + 2 FOR @)\n");
+        return;
+    }
     if(next_word(&args)){logstr("UNEXPECTED COMMAND ARGUMENT\n");return;}
     if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO BCMLINK BCMDMA BCMNET IPCONFIG PING NETSTAT DNS TCPCONNECT HTTPGET HTTPREAD HTTPSGET UDPSEND NETDOWN WIFIINFO WIFIROM WIFISCAN KEYMAP CANCEL ABOUT CLEAR HALT\n");
     else if(equal(cmd,"mem"))shell_memory();
@@ -1874,13 +1886,6 @@ static void command_execute(char *line){
     else if(equal(cmd,"netstat"))shell_netstat();
     else if(equal(cmd,"httpread"))shell_httpread();
     else if(equal(cmd,"netdown"))bcm_session_close(1);
-    else if(equal(cmd,"keymap")){
-        if(equal(args,"uk"))keyboard_set_layout(KEYBOARD_UK);
-        else if(equal(args,"us"))keyboard_set_layout(KEYBOARD_US);
-        else if(*args){logstr("USAGE: KEYMAP UK OR KEYMAP US\n");return;}
-        logstr(keyboard_get_layout()==KEYBOARD_UK?"KEYBOARD: UK (SHIFT + APOSTROPHE FOR @)\n":
-            "KEYBOARD: US (SHIFT + 2 FOR @)\n");
-    }
     else if(equal(cmd,"wifiinfo"))shell_wifiinfo();
     else if(equal(cmd,"wifirom"))shell_wifirom();
     else if(equal(cmd,"wifiscan"))shell_wifiscan();

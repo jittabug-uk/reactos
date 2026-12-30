@@ -178,6 +178,12 @@ with (out/"qemu.log").open("wb") as qlog:
                     start=len(content())
                     send_command(io,"keymap uk")
                     wait_markers(q,["KEYBOARD: UK (SHIFT + APOSTROPHE FOR @)"],10,start)
+                    start=len(content())
+                    send_command(io,"keymap us extra")
+                    wait_markers(q,["USAGE: KEYMAP UK OR KEYMAP US\nNINJA> "],10,start)
+                    start=len(content())
+                    send_command(io,"keymap")
+                    wait_markers(q,["KEYBOARD: UK (SHIFT + APOSTROPHE FOR @)\nNINJA> "],10,start)
                     # The QEMU machine has no matching Acer Broadcom controller.
                     # Explicit probe must refuse rather than touch another NIC.
                     start=len(content())
