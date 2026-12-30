@@ -41,6 +41,8 @@ jobs:
             build/desktop-wifi-compact.ppm
             build/desktop-wifi-empty.ppm
             build/desktop-wifi-scanning.ppm
+            build/desktop-wifi-password.ppm
+            build/desktop-wifi-password-checked.ppm
             build/ntfs-small.ntr
             build/ntfs-acer.ntr
             build/NINJALOG.BIN

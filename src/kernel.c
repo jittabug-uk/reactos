@@ -46,6 +46,7 @@ static struct idt_gate idt[256];
 static int console_ready;
 static int splash_active;
 static int desktop_active;
+static struct desktop workspace;
 static int qemu_debugcon;
 static volatile int in_panic;
 static void outb(uint16_t port,uint8_t val) {
@@ -88,6 +89,8 @@ static void panic_header(void){
     __asm__ volatile("cli":::"memory");
     if(in_panic)halt_forever();
     in_panic=1;
+    desktop_wifi_password_clear(&workspace);
+    keyboard_discard();
     int dma_isolated=bcm_pci_net_emergency_isolate();
     if(desktop_active){desktop_active=0;console_clear();}
     finish_splash();
@@ -111,15 +114,19 @@ __attribute__((noreturn)) void kernel_exception(const struct trap_frame *f){
     uint64_t cr2,cr3;
     __asm__ volatile("mov %%cr2,%0":"=r"(cr2));
     __asm__ volatile("mov %%cr3,%0":"=r"(cr3));
+    int secret_input=workspace.wifi.password.state!=WIFI_PASSWORD_CLOSED;
     panic_header();
     logstr("CPU EXCEPTION: ");logdec(f->vector);emit('\n');
     field("ERROR ",f->error);field("RIP ",f->rip);field("CS ",f->cs);
     field("RFLAGS ",f->rflags);field("CR2 ",cr2);field("CR3 ",cr3);
-    field("RAX ",f->rax);field("RBX ",f->rbx);field("RCX ",f->rcx);
-    field("RDX ",f->rdx);field("RBP ",f->rbp);field("RSI ",f->rsi);
-    field("RDI ",f->rdi);field("R8 ",f->r8);field("R9 ",f->r9);
-    field("R10 ",f->r10);field("R11 ",f->r11);field("R12 ",f->r12);
-    field("R13 ",f->r13);field("R14 ",f->r14);field("R15 ",f->r15);
+    if(secret_input)logstr("GENERAL REGISTERS OMITTED DURING PRIVATE INPUT\n");
+    else{
+        field("RAX ",f->rax);field("RBX ",f->rbx);field("RCX ",f->rcx);
+        field("RDX ",f->rdx);field("RBP ",f->rbp);field("RSI ",f->rsi);
+        field("RDI ",f->rdi);field("R8 ",f->r8);field("R9 ",f->r9);
+        field("R10 ",f->r10);field("R11 ",f->r11);field("R12 ",f->r12);
+        field("R13 ",f->r13);field("R14 ",f->r14);field("R15 ",f->r15);
+    }
     panic_footer();
 }
 /* lwIP runs only in the shell context, never in an interrupt. */
@@ -1368,7 +1375,7 @@ static void app_list(void){
 }
 /* Native graphical session; no storage callbacks. */
 
-static struct desktop workspace;
+
 static struct storage_view storage_view;
 static int storage_initialized;
 static void storage_event(enum desktop_event ev){
@@ -1725,13 +1732,17 @@ static void desktop_session(void){
         if(desktop_browser_poll())redraw=1;
         if(desktop_wifi_step())redraw=1;
         while((key=keyboard_read())>=0){
+            int private_input=workspace.wifi.password.state!=WIFI_PASSWORD_CLOSED;
             enum desktop_event ev=desktop_key(&workspace,key);
+            if(private_input&&workspace.wifi.password.state==WIFI_PASSWORD_CLOSED)keyboard_discard();
             if(ev==DESKTOP_QUIT){quit=1;break;}
             if(ev!=DESKTOP_NONE){desktop_log(ev);redraw=1;}
         }
         struct mouse_event mouse;
         while(!quit&&mouse_read(&mouse)){
+            int private_input=workspace.wifi.password.state!=WIFI_PASSWORD_CLOSED;
             enum desktop_event ev=desktop_mouse(&workspace,mouse.dx,mouse.dy,mouse.buttons);
+            if(private_input&&workspace.wifi.password.state==WIFI_PASSWORD_CLOSED)keyboard_discard();
             if(ev==DESKTOP_QUIT){quit=1;break;}
             if(ev==DESKTOP_MOVED){if(!moved)desktop_log(ev);moved=1;}
             else {desktop_log(ev);if(!(mouse.buttons&1))moved=0;}
@@ -1755,6 +1766,7 @@ static void desktop_session(void){
         }
         if(!quit)__asm__ volatile("hlt");
     }
+    desktop_wifi_password_clear(&workspace);
     desktop_wifi_cancel();
     desktop_browser_stop();
     mouse_stop();

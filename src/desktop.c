@@ -67,7 +67,7 @@ static void focus(struct desktop *d,int id){
 }
 static enum desktop_event open_window(struct desktop *d,int id){
     d->windows[id].open=1;focus(d,id);
-    d->menu=0;d->wifi.open=0;
+    desktop_wifi_password_clear(d);d->menu=0;d->wifi.open=0;
     return id==DESKTOP_BROWSER?DESKTOP_BROWSER_OPEN:id==4?DESKTOP_STORAGE_OPEN:id==3?DESKTOP_APPS_OPEN:(enum desktop_event)(DESKTOP_SYSTEM+id);
 }
 static int visible(const struct desktop_window *v){return v->open&&!v->minimized;}
@@ -82,7 +82,7 @@ static void close_window(struct desktop *d,int id){
     pick_active(d);
 }
 static enum desktop_event show_desktop(struct desktop *d){
-    d->menu=0;d->wifi.open=0;
+    desktop_wifi_password_clear(d);d->menu=0;d->wifi.open=0;
     if(d->hidden_mask){
         for(int i=0;i<DESKTOP_APPS;i++)if(d->hidden_mask&(1u<<i))d->windows[i].minimized=0;
         d->hidden_mask=0;pick_active(d);return DESKTOP_RESTORE_DESKTOP;
@@ -198,11 +198,85 @@ static int wifi_same_ap(const struct ar9287_ap *a,const struct ar9287_ap *b){
     for(unsigned i=0;i<6;i++)if(a->bssid[i]!=b->bssid[i])return 0;
     return 1;
 }
+/* Volatile stores deliberately survive optimization. No credential
+ * is copied to a driver, browser, serial log, disk or saved catalog. */
+static void wifi_password_erase(struct desktop_wifi_password *p){
+    volatile uint8_t *bytes=p->bytes;
+    for(unsigned i=0;i<DESKTOP_WIFI_PASSWORD_MAX;i++)bytes[i]=0;
+    p->length=0;
+}
+void desktop_wifi_password_clear(struct desktop *d){
+    if(!d)return;
+    wifi_password_erase(&d->wifi.password);
+    d->wifi.password.state=WIFI_PASSWORD_CLOSED;
+}
+static const struct ar9287_ap *wifi_selected_ap(const struct desktop *d){
+    int at=d->wifi.selected;
+    if(d->wifi.state!=DESKTOP_WIFI_RESULTS||at<0||
+       (unsigned)at>=d->wifi.results.count||(unsigned)at>=AR9287_AP_MAX)return 0;
+    return &d->wifi.results.aps[at];
+}
+/* An RSN advertisement is NOT evidence of a supported PSK AKM.
+ * Limit the format-only preview to named RSN-protected APs. */
+static int wifi_password_eligible(const struct desktop *d){
+    const struct ar9287_ap *a=wifi_selected_ap(d);
+    if(!a||!a->ssid_len||a->ssid_len>AR9287_SSID_MAX||
+       (a->security&(AR9287_PRIVACY|AR9287_RSN))!=(AR9287_PRIVACY|AR9287_RSN))return 0;
+    unsigned any=0;for(unsigned i=0;i<a->ssid_len;i++)any|=a->ssid[i];
+    return any!=0;
+}
+static enum desktop_event wifi_password_open(struct desktop *d){
+    if(!d->wifi.open||!wifi_password_eligible(d))return DESKTOP_NONE;
+    desktop_wifi_password_clear(d);
+    d->wifi.password.state=WIFI_PASSWORD_EDIT;
+    d->drag=-1;return DESKTOP_REDRAW;
+}
+static int wifi_hex(uint8_t c){return (c>='0'&&c<='9')||(c>='a'&&c<='f')||(c>='A'&&c<='F');}
+static enum desktop_event wifi_password_check(struct desktop *d){
+    struct desktop_wifi_password *p=&d->wifi.password;
+    if(!d->wifi.open||!wifi_password_eligible(d)){
+        desktop_wifi_password_clear(d);return DESKTOP_REDRAW;
+    }
+    enum desktop_wifi_password_state next=WIFI_PASSWORD_FORMAT_OK;
+    /* 8..63 printable ASCII or exactly 64 hexadecimal digits.
+     * A successful check does NOT derive a key or authenticate. */
+    if(p->state==WIFI_PASSWORD_OVERFLOW||p->length>DESKTOP_WIFI_PASSWORD_MAX)next=WIFI_PASSWORD_OVERFLOW;
+    else if(p->length<8)next=WIFI_PASSWORD_LENGTH;
+    else for(unsigned i=0;i<p->length;i++){
+        if(p->length==64&&!wifi_hex(p->bytes[i])){next=WIFI_PASSWORD_HEX;break;}
+        if(p->bytes[i]<32||p->bytes[i]>126){next=WIFI_PASSWORD_LENGTH;break;}
+    }
+    wifi_password_erase(p);p->state=next;
+    return DESKTOP_REDRAW;
+}
+static enum desktop_event wifi_password_key(struct desktop *d,int key){
+    struct desktop_wifi_password *p=&d->wifi.password;
+    if(!d->wifi.open||!wifi_password_eligible(d)||key==27||
+       key==DESKTOP_KEY_F4||key==DESKTOP_KEY_F5||key==DESKTOP_KEY_F6||key==DESKTOP_KEY_F11){
+        desktop_wifi_password_clear(d);return DESKTOP_REDRAW;
+    }
+    if(key=='\n')return wifi_password_check(d);
+    if(key=='\b'){
+        if(p->length&&p->length<=DESKTOP_WIFI_PASSWORD_MAX){
+            volatile uint8_t *bytes=p->bytes;bytes[--p->length]=0;
+        }
+        p->state=WIFI_PASSWORD_EDIT;return DESKTOP_REDRAW;
+    }
+    if(key>=32&&key<=126){
+        if(p->length>=DESKTOP_WIFI_PASSWORD_MAX){p->state=WIFI_PASSWORD_OVERFLOW;return DESKTOP_REDRAW;}
+        p->bytes[p->length++]=(uint8_t)key;p->state=WIFI_PASSWORD_EDIT;
+        return DESKTOP_REDRAW;
+    }
+    /* Modal: no control character, hotkey or credential reaches another app. */
+    return DESKTOP_NONE;
+}
 /* UI copies validated bounded snapshots; stale lists are cleared when
  * no verified results exist, including failed and pending scans. */
 int desktop_set_wifi(struct desktop *d,enum desktop_wifi_state state,unsigned candidates,
                      const struct ar9287_scan_result *result){
-    if(!d||(unsigned)state>DESKTOP_WIFI_FAILED||candidates>13)return 0;
+    if(!d)return 0;
+    desktop_wifi_password_clear(d);
+    if((unsigned)state>DESKTOP_WIFI_FAILED||candidates>13)return 0;
     if(state==DESKTOP_WIFI_RESULTS){
         if(!result||!candidates||result->count>AR9287_AP_MAX||
            result->count>result->accepted||result->saturated>candidates||
@@ -558,6 +632,7 @@ static void wifi_symbol(const struct desktop *d,int x,int y,uint32_t color,int d
     if(disconnected)for(int i=0;i<17;i++)rect(d,x+i,y+16-i,2,2,0x923948);
 }
 static void wifi_select(struct desktop *d,int at){
+    desktop_wifi_password_clear(d);
     if(d->wifi.state!=DESKTOP_WIFI_RESULTS||!d->wifi.results.count)return;
     d->wifi.selected=clamp(at,0,(int)d->wifi.results.count-1);
     if(d->wifi.selected<(int)d->wifi.offset)d->wifi.offset=(unsigned)d->wifi.selected;
@@ -584,8 +659,63 @@ static const char *wifi_security(unsigned security){
     return security&AR9287_PRIVACY?"PROTECTED":"OPEN";
 }
 static enum desktop_event wifi_toggle(struct desktop *d){
+    desktop_wifi_password_clear(d);
     d->wifi.open=!d->wifi.open;d->menu=0;d->drag=-1;
     return d->wifi.open?DESKTOP_WIFI_OPEN:DESKTOP_WIFI_CLOSE;
+}
+static void wifi_ssid_text(const struct ar9287_ap *a,char out[AR9287_SSID_MAX+1]){
+    unsigned n=a->ssid_len<=AR9287_SSID_MAX?a->ssid_len:AR9287_SSID_MAX;
+    for(unsigned i=0;i<n;i++)out[i]=a->ssid[i]>=32&&a->ssid[i]<=126?(char)a->ssid[i]:'?';
+    out[n]=0;
+}
+static void draw_wifi_password(const struct desktop *d){
+    int x=wifi_x(d),y=wifi_y(d);
+    const struct desktop_wifi_password *p=&d->wifi.password;
+    const struct ar9287_ap *a=wifi_selected_ap(d);
+    rect(d,x+3,y+3,WIFI_PANEL_W,WIFI_PANEL_H,0x090b10);
+    rect(d,x,y,WIFI_PANEL_W,WIFI_PANEL_H,EDGE);
+    rect(d,x+1,y+1,WIFI_PANEL_W-2,WIFI_PANEL_H-2,FACE);
+    rect(d,x+3,y+3,WIFI_PANEL_W-6,34,title_colors[d->wallpaper]);
+    wifi_lock(d,x+18,y+13,WHITE);label(d,x+42,y+12,"WI-FI PASSWORD",2,WHITE);
+    button(d,x+WIFI_PANEL_W-32,y+8,24,22,"X");
+    label(d,x+16,y+47,"NETWORK",1,MUTED);
+    if(a){
+        char ssid[AR9287_SSID_MAX+1];wifi_ssid_text(a,ssid);
+        web_label(d,x+16,y+62,ssid,INK);
+        label(d,x+16,y+78,"BSSID:",1,MUTED);
+        for(unsigned j=0;j<6;j++){
+            hex(d,x+58+18*(int)j,y+78,a->bssid[j],2,INK);
+            if(j<5)label(d,x+70+18*(int)j,y+78,":",1,INK);
+        }
+        label(d,x+16,y+91,"RSN ADVERTISED - PSK NOT VERIFIED",1,MUTED);
+    }
+    rect(d,x+14,y+110,WIFI_PANEL_W-28,1,EDGE);
+    label(d,x+16,y+123,"PASSWORD FORMAT TEST",1,INK);
+    label(d,x+16,y+139,"USE A TEST PASSWORD ONLY",1,SELECT);
+    label(d,x+16,y+155,"8-63 ASCII CHARACTERS OR 64 HEX DIGITS",1,MUTED);
+    rect(d,x+15,y+174,WIFI_PANEL_W-30,27,EDGE);
+    rect(d,x+16,y+175,WIFI_PANEL_W-32,25,FIELD);
+    /* The renderer never reads the secret bytes. Only bounded length. */
+    unsigned n=p->length<=DESKTOP_WIFI_PASSWORD_MAX?p->length:0;
+    char mask[44];unsigned at=0;
+    if(n>40){mask[at++]='.';mask[at++]='.';mask[at++]='.';n=40;}
+    while(n--)mask[at++]='*';
+    mask[at]=0;web_label(d,x+20,y+184,mask,INK);
+    number(d,x+16,y+208,p->length,1,MUTED);label(d,x+35,y+208,"/ 64 CHARACTERS",1,MUTED);
+    const char *status="NOT SENT OR SAVED";
+    switch(p->state){
+        case WIFI_PASSWORD_LENGTH:status="INVALID LENGTH - CLEARED";break;
+        case WIFI_PASSWORD_HEX:status="64 CHARACTERS MUST BE HEX - CLEARED";break;
+        case WIFI_PASSWORD_OVERFLOW:status=p->length?"MAX 64 - BACKSPACE TO EDIT":"TOO LONG - CLEARED";break;
+        case WIFI_PASSWORD_FORMAT_OK:status="FORMAT VALID - PASSWORD CLEARED";break;
+        default:break;
+    }
+    web_label(d,x+16,y+230,status,p->state==WIFI_PASSWORD_FORMAT_OK?0x27634f:INK);
+    button(d,x+16,y+254,128,26,"CHECK FORMAT");
+    button(d,x+152,y+254,144,26,"CANCEL");
+    label(d,x+16,y+293,"AUTHENTICATION NOT AVAILABLE YET",1,MUTED);
+    label(d,x+16,y+308,"NO CONNECTION WILL BE ATTEMPTED",1,MUTED);
+    label(d,x+16,y+WIFI_PANEL_H-16,"ENTER: CHECK  ESC: CANCEL",1,MUTED);
 }
 static void draw_wifi(const struct desktop *d){
     int x=wifi_x(d),y=wifi_y(d);
@@ -663,10 +793,7 @@ static void draw_wifi(const struct desktop *d){
     }else for(unsigned row=0;row<WIFI_ROWS;row++){
         unsigned at=v->offset+row;if(at>=v->results.count)break;
         const struct ar9287_ap *a=&v->results.aps[at];int ry=y+142+(int)row*28;
-        char ssid[AR9287_SSID_MAX+1];unsigned n=a->ssid_len;
-        if(n>AR9287_SSID_MAX)n=AR9287_SSID_MAX;
-        for(unsigned j=0;j<n;j++)ssid[j]=a->ssid[j]>=32&&a->ssid[j]<=126?(char)a->ssid[j]:'?';
-        ssid[n]=0;
+        char ssid[AR9287_SSID_MAX+1];wifi_ssid_text(a,ssid);unsigned n=a->ssid_len;
         int selected=(int)at==v->selected;
         uint32_t fg=selected?WHITE:INK,sub=selected?WHITE:MUTED;
         if(selected)rect(d,x+17,ry-2,WIFI_PANEL_W-34,26,SELECT);
@@ -689,11 +816,15 @@ static void draw_wifi(const struct desktop *d){
                 if(j<5)label(d,x+68+18*(int)j,y+290,":",1,INK);
             }
         }
+        if(wifi_password_eligible(d))button(d,x+214,y+285,84,19,"PASSWORD");
+        else if(wifi_selected_ap(d))label(d,x+218,y+290,
+            wifi_selected_ap(d)->security&AR9287_PRIVACY?"UNAVAILABLE":"NO PASSWORD",1,MUTED);
         label(d,x+14,y+304,"BEACONS:",1,MUTED);number(d,x+68,y+304,v->results.accepted,1,INK);
         label(d,x+116,y+304,"DROPPED:",1,MUTED);number(d,x+170,y+304,v->results.dropped,1,INK);
         label(d,x+14,y+316,(v->results.saturated||v->results.full)?
             "LIMIT REACHED - REBOOT TO RESCAN":"REBOOT TO RESCAN",1,MUTED);
-        label(d,x+14,y+WIFI_PANEL_H-16,v->results.count?"UP/DN: SELECT  ESC: CLOSE":"ESC: CLOSE",1,MUTED);
+        label(d,x+14,y+WIFI_PANEL_H-16,wifi_password_eligible(d)?"ENTER: PASSWORD  ESC: CLOSE":
+            v->results.count?"UP/DN: SELECT  ESC: CLOSE":"ESC: CLOSE",1,MUTED);
     }else label(d,x+14,y+WIFI_PANEL_H-16,v->state==DESKTOP_WIFI_SCANNING?
         "ESC: CANCEL":"ENTER: SCAN  ESC: CLOSE",1,MUTED);
 }
@@ -885,19 +1016,27 @@ const uint32_t *desktop_render(const struct desktop *d){
         rect(d,13,top+222,220,1,EDGE);
         button(d,13,top+227,220,27,"CONSOLE     F4");
     }
-    if(d->wifi.open)draw_wifi(d);
+    if(d->wifi.open){
+        if(d->wifi.password.state!=WIFI_PASSWORD_CLOSED)draw_wifi_password(d);
+        else draw_wifi(d);
+    }
     cursor_draw(d);
     return canvas;
 }
 enum desktop_event desktop_key(struct desktop *d,int key){
+    /* Password input takes exclusive keyboard focus. */
+    if(d->wifi.password.state!=WIFI_PASSWORD_CLOSED)return wifi_password_key(d,key);
     /* Modal preview: never pass unrelated input through to the workspace. */
     if(d->app_store_confirm)
         return key=='y'||key=='Y'?DESKTOP_APP_STORE_CONFIRM:DESKTOP_APP_STORE_CANCEL;
     if(d->wifi.open){
         if(key==27||key==DESKTOP_KEY_F5)return wifi_toggle(d);
+        if(key=='\n'&&d->wifi.state==DESKTOP_WIFI_RESULTS)return wifi_password_open(d);
         if(key=='\n'||key=='r'||key=='R')return d->wifi.state==DESKTOP_WIFI_RESULTS||d->wifi.state==DESKTOP_WIFI_SCANNING?DESKTOP_NONE:DESKTOP_WIFI_SCAN;
         if(key==DESKTOP_KEY_UP||key==DESKTOP_KEY_DOWN){wifi_scroll(d,key==DESKTOP_KEY_UP?-1:1);return DESKTOP_REDRAW;}
-        if(key==DESKTOP_KEY_F4||key==DESKTOP_KEY_F11||key==DESKTOP_KEY_F6)d->wifi.open=0;
+        if(key==DESKTOP_KEY_F4||key==DESKTOP_KEY_F11||key==DESKTOP_KEY_F6){
+            desktop_wifi_password_clear(d);d->wifi.open=0;
+        }
         else return DESKTOP_NONE;
     }
     if(key==DESKTOP_KEY_F11)return show_desktop(d);
@@ -994,6 +1133,21 @@ enum desktop_event desktop_mouse(struct desktop *d,int dx,int dy,unsigned button
     int pressed=(buttons&1)&&!(d->buttons&1);
     d->buttons=(int)buttons;
     if(!(buttons&1))d->drag=-1;
+    if(d->wifi.password.state!=WIFI_PASSWORD_CLOSED){
+        if(!d->wifi.open||!wifi_password_eligible(d)){
+            desktop_wifi_password_clear(d);return DESKTOP_REDRAW;
+        }
+        if(pressed){
+            int x=wifi_x(d),y=wifi_y(d);
+            if(hit(d->mx,d->my,x+16,y+254,128,26))return wifi_password_check(d);
+            if(hit(d->mx,d->my,x+152,y+254,144,26)||
+               hit(d->mx,d->my,x+WIFI_PANEL_W-32,y+8,24,22)||
+               !hit(d->mx,d->my,x,y,WIFI_PANEL_W,WIFI_PANEL_H)){
+                desktop_wifi_password_clear(d);return DESKTOP_REDRAW;
+            }
+        }
+        return moved?DESKTOP_CURSOR:DESKTOP_NONE;
+    }
     if(d->app_store_confirm){
         const struct desktop_window *v=&d->windows[3];
         if(pressed){
@@ -1021,6 +1175,7 @@ enum desktop_event desktop_mouse(struct desktop *d,int dx,int dy,unsigned button
             }
             if(d->wifi.state==DESKTOP_WIFI_RESULTS&&d->wifi.results.count>1&&hit(d->mx,d->my,x+WIFI_PANEL_W-70,y+115,26,19)){wifi_scroll(d,-1);return DESKTOP_REDRAW;}
             if(d->wifi.state==DESKTOP_WIFI_RESULTS&&d->wifi.results.count>1&&hit(d->mx,d->my,x+WIFI_PANEL_W-40,y+115,26,19)){wifi_scroll(d,1);return DESKTOP_REDRAW;}
+            if(wifi_password_eligible(d)&&hit(d->mx,d->my,x+214,y+285,84,19))return wifi_password_open(d);
             if(d->wifi.state==DESKTOP_WIFI_RESULTS&&hit(d->mx,d->my,x+17,y+140,WIFI_PANEL_W-34,WIFI_ROWS*28)){
                 unsigned at=d->wifi.offset+(unsigned)(d->my-y-140)/28;
                 if(at<d->wifi.results.count){wifi_select(d,(int)at);return DESKTOP_REDRAW;}

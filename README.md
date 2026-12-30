@@ -2177,3 +2177,29 @@ malformed entries, keyboard/mouse selection, hidden/32-byte SSIDs,
 scan cancellation and minimum 640x400 layout. No DMA or RF sequencing
 or working Ethernet/HTTP path changed. Physical SSID reception,
 operational NF loading, association and WPA remain unverified.
+
+### Build 81: masked Wi-Fi password entry (format preview)
+
+Selecting a named access point advertising RSN enables a password
+dialog. RSN alone does not prove PSK support. Open, hidden and legacy
+WPA-only entries cannot open this preview. The dialog displays the
+selected SSID/BSSID, masks every typed character, and accepts 8–63
+printable ASCII characters or exactly 64 hexadecimal digits for a
+format check; a 65th character is rejected without silently truncating.
+Reference: https://chromium.googlesource.com/chromiumos/third_party/hostap/+/master/wpa_supplicant/wpa_supplicant.conf
+
+Use a disposable test password only. Checking the format does not
+authenticate, derive a key, send a packet, associate, or save a secret.
+The entry buffer is explicitly wiped after checking, cancellation,
+panel closing, snapshot replacement, desktop exit and panic. Consumed
+keyboard queue slots are cleared; leaving the modal discards queued
+keys. Panic register dumps are suppressed while the modal is active.
+This is not a guarantee against forensic recovery from RAM or
+hardware buffers. Keyboard layout remains unchanged.
+
+Host fixtures cover entry length boundaries, invalid hex, overflow,
+backspace, equal-length masking, modal focus, network selection and
+credential clearing. Synthetic screenshots are included in CI.
+No change to wireless RF/DMA or Ethernet/HTTP paths is intended.
+Actual hardware scanning, WPA authentication, key installation,
+association and wireless IP connectivity are not confirmed.

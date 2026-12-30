@@ -18,6 +18,75 @@ static void capture(struct desktop *d,const char *path){
 static enum desktop_event point(struct desktop *d,int x,int y,unsigned b){
     return desktop_mouse(d,x-d->mx,y-d->my,b);
 }
+static void password_bytes_clear(const struct desktop *d){
+    assert(!d->wifi.password.length);
+    for(unsigned i=0;i<DESKTOP_WIFI_PASSWORD_MAX;i++)assert(!d->wifi.password.bytes[i]);
+}
+static void type_test_key(struct desktop *d,const char *test){
+    while(*test)assert(desktop_key(d,(unsigned char)*test++)==DESKTOP_REDRAW);
+}
+static void password_tests(struct desktop *d){
+    assert(d->wifi.open&&d->wifi.selected>=0);
+    const int x=d->w-320,y=d->h-388,selected=d->wifi.selected;
+    struct desktop_wifi_password *p=&d->wifi.password;
+    assert(point(d,x+245,y+294,1)==DESKTOP_REDRAW&&p->state==WIFI_PASSWORD_EDIT);
+    point(d,d->mx,d->my,0);
+    type_test_key(d,"Sample-Key!1");
+    assert(p->length==12);
+    const uint32_t *a=desktop_render(d);
+    static uint32_t mask_image[DESKTOP_W*DESKTOP_H];
+    memcpy(mask_image,a,(size_t)d->w*d->h*sizeof(*a));
+    capture(d,"build/desktop-wifi-password.ppm");
+    assert(desktop_key(d,27)==DESKTOP_REDRAW&&p->state==WIFI_PASSWORD_CLOSED);
+    password_bytes_clear(d);
+    assert(desktop_key(d,'\n')==DESKTOP_REDRAW);
+    type_test_key(d,"Different!23");
+    assert(p->length==12&&!memcmp(mask_image,desktop_render(d),(size_t)d->w*d->h*sizeof(*a)));
+    assert(desktop_key(d,DESKTOP_KEY_F12)==DESKTOP_NONE&&!d->windows[DESKTOP_BROWSER].open);
+    assert(desktop_key(d,DESKTOP_KEY_DOWN)==DESKTOP_NONE&&d->wifi.selected==selected);
+    assert(desktop_key(d,'\b')==DESKTOP_REDRAW&&p->length==11&&!p->bytes[11]);
+    assert(desktop_key(d,'\n')==DESKTOP_REDRAW&&p->state==WIFI_PASSWORD_FORMAT_OK);
+    password_bytes_clear(d);
+    capture(d,"build/desktop-wifi-password-checked.ppm");
+    type_test_key(d,"1234567");
+    assert(desktop_key(d,'\n')==DESKTOP_REDRAW&&p->state==WIFI_PASSWORD_LENGTH);
+    password_bytes_clear(d);
+    type_test_key(d,"12345678");
+    assert(desktop_key(d,'\n')==DESKTOP_REDRAW&&p->state==WIFI_PASSWORD_FORMAT_OK);
+    password_bytes_clear(d);
+    for(unsigned i=0;i<63;i++)desktop_key(d,'?');
+    assert(desktop_key(d,'\n')==DESKTOP_REDRAW&&p->state==WIFI_PASSWORD_FORMAT_OK);
+    password_bytes_clear(d);
+    for(unsigned i=0;i<64;i++)desktop_key(d,"aB09"[i%4]);
+    assert(desktop_key(d,'\n')==DESKTOP_REDRAW&&p->state==WIFI_PASSWORD_FORMAT_OK);
+    password_bytes_clear(d);
+    for(unsigned i=0;i<64;i++)desktop_key(d,'Z');
+    assert(desktop_key(d,'\n')==DESKTOP_REDRAW&&p->state==WIFI_PASSWORD_HEX);
+    password_bytes_clear(d);
+    for(unsigned i=0;i<65;i++)desktop_key(d,'a');
+    assert(p->length==64&&p->state==WIFI_PASSWORD_OVERFLOW);
+    assert(desktop_key(d,'\n')==DESKTOP_REDRAW&&p->state==WIFI_PASSWORD_OVERFLOW);
+    password_bytes_clear(d);
+    for(unsigned i=0;i<65;i++)desktop_key(d,'a');
+    assert(desktop_key(d,'\b')==DESKTOP_REDRAW&&p->length==63&&!p->bytes[63]);
+    assert(point(d,x+75,y+267,1)==DESKTOP_REDRAW&&p->state==WIFI_PASSWORD_FORMAT_OK);
+    point(d,d->mx,d->my,0);password_bytes_clear(d);
+    type_test_key(d,"test-secret");
+    assert(point(d,x+222,y+267,1)==DESKTOP_REDRAW&&p->state==WIFI_PASSWORD_CLOSED);
+    point(d,d->mx,d->my,0);password_bytes_clear(d);
+    assert(desktop_key(d,'\n')==DESKTOP_REDRAW);
+    type_test_key(d,"test-secret");
+    assert(desktop_key(d,DESKTOP_KEY_F4)==DESKTOP_REDRAW&&d->wifi.open&&p->state==WIFI_PASSWORD_CLOSED);
+    password_bytes_clear(d);
+    assert(desktop_key(d,'\n')==DESKTOP_REDRAW);
+    type_test_key(d,"test-secret");
+    assert(point(d,0,0,1)==DESKTOP_REDRAW&&p->state==WIFI_PASSWORD_CLOSED);
+    point(d,d->mx,d->my,0);password_bytes_clear(d);
+    assert(desktop_key(d,'\n')==DESKTOP_REDRAW);
+    type_test_key(d,"test-secret");
+    desktop_wifi_password_clear(d);password_bytes_clear(d);
+    assert(p->state==WIFI_PASSWORD_CLOSED);
+}
 int main(void){
     struct rtc_time t;
     assert(rtc_decode(2,0x23,0x59,0x58,&t)&&t.hour==23&&t.minute==59&&t.second==58);
@@ -360,8 +429,12 @@ int main(void){
     assert(point(&d,d.w-312-8+30,d.h-36-348-4+147,1)==DESKTOP_REDRAW&&d.wifi.selected==2);
     point(&d,d.mx,d.my,0);
     capture(&d,"build/desktop-wifi-selected.ppm");
+    password_tests(&d);
+    assert(desktop_key(&d,'\n')==DESKTOP_REDRAW);
+    type_test_key(&d,"test-secret");
     struct ar9287_scan_result invalid_wifi=results;
     invalid_wifi.aps[1]=invalid_wifi.aps[0];assert(!desktop_set_wifi(&d,DESKTOP_WIFI_RESULTS,11,&invalid_wifi));
+    assert(d.wifi.password.state==WIFI_PASSWORD_CLOSED);password_bytes_clear(&d);
     invalid_wifi=results;invalid_wifi.aps[1].security=AR9287_RSN;assert(!desktop_set_wifi(&d,DESKTOP_WIFI_RESULTS,11,&invalid_wifi));
     invalid_wifi=results;invalid_wifi.aps[1].bssid[0]=1;assert(!desktop_set_wifi(&d,DESKTOP_WIFI_RESULTS,11,&invalid_wifi));
     invalid_wifi=results;invalid_wifi.saturated=12;assert(!desktop_set_wifi(&d,DESKTOP_WIFI_RESULTS,11,&invalid_wifi));
@@ -370,6 +443,21 @@ int main(void){
     assert(desktop_set_wifi(&compact,DESKTOP_WIFI_RESULTS,11,&results));
     compact.wifi.open=1;
     capture(&compact,"build/desktop-wifi-compact.ppm");
+    assert(desktop_key(&compact,'\n')==DESKTOP_NONE); /* open AP */
+    assert(desktop_key(&compact,DESKTOP_KEY_DOWN)==DESKTOP_REDRAW);
+    assert(desktop_key(&compact,DESKTOP_KEY_DOWN)==DESKTOP_REDRAW);
+    assert(desktop_key(&compact,'\n')==DESKTOP_REDRAW);
+    type_test_key(&compact,"test-secret");
+    assert(desktop_set_wifi(&compact,DESKTOP_WIFI_RESULTS,11,&results));
+    assert(compact.wifi.password.state==WIFI_PASSWORD_CLOSED);password_bytes_clear(&compact);
+    /* Hidden RSN and legacy WPA advertisements are not eligible. */
+    struct ar9287_scan_result test=results;test.count=test.accepted=1;test.aps[0]=results.aps[3];
+    test.aps[0].ssid_len=0;
+    assert(desktop_set_wifi(&compact,DESKTOP_WIFI_RESULTS,11,&test)&&desktop_key(&compact,'\n')==DESKTOP_NONE);
+    test.aps[0].ssid_len=5;memset(test.aps[0].ssid,0,5);
+    assert(desktop_set_wifi(&compact,DESKTOP_WIFI_RESULTS,11,&test)&&desktop_key(&compact,'\n')==DESKTOP_NONE);
+    test.aps[0]=results.aps[3];test.aps[0].security=AR9287_PRIVACY|AR9287_WPA;
+    assert(desktop_set_wifi(&compact,DESKTOP_WIFI_RESULTS,11,&test)&&desktop_key(&compact,'\n')==DESKTOP_NONE);
     struct ar9287_scan_result empty={.dropped=32,.saturated=1};
     assert(desktop_set_wifi(&compact,DESKTOP_WIFI_RESULTS,13,&empty)&&compact.wifi.selected==-1&&
         !compact.wifi.results.count&&compact.wifi.completed==13);
@@ -396,5 +484,6 @@ int main(void){
     assert(desktop_key(&d,DESKTOP_KEY_F12)==DESKTOP_BROWSER_OPEN);
     assert(!d.wifi.open&&d.windows[DESKTOP_BROWSER].open);
     puts("PASS: Wi-Fi tray, offline status, scan request, bounded list, scrolling and stale-result clearing");
+    puts("PASS: masked Wi-Fi password format preview, validation boundaries, modal focus and credential erasure");
     puts("PASS: RTC decoding, package validation, Start menu, task switching, app install/launch/remove, native desktop, minimize/maximize/restore, retained notes and window state, show desktop, PCI inventory, scrollable file previews, guarded GUI package import and modal catalog save/load controls, dragging, pointer speed, real UI scaling and refusal, bounded saved-under cursor, pixel-exact redraw and framebuffer clipping");
 }

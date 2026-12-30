@@ -182,9 +182,22 @@ int keyboard_read(void){
     /* Poll fallback for a present keyboard whose IRQ routing is not working. */
     if(keyboard_present&&head==tail)poll_keyboard();
     int c=-1;
-    if(head!=tail){c=(uint8_t)queue[tail];tail=(tail+1)%sizeof(queue);}
+    if(head!=tail){
+        volatile char *slot=&queue[tail];c=(uint8_t)*slot;*slot=0;
+        tail=(tail+1)%sizeof(queue);
+    }
     if(flags&(1u<<9))__asm__ volatile("sti":::"memory");
     return c;
+}
+/* On credential-dialog exit or panic, discard queued input so it
+ * cannot be routed to the shell/browser. No controller I/O here. */
+void keyboard_discard(void){
+    uint64_t flags;
+    __asm__ volatile("pushfq;pop %0;cli":"=r"(flags)::"memory");
+    volatile char *bytes=queue;
+    for(unsigned i=0;i<sizeof(queue);i++)bytes[i]=0;
+    tail=head;
+    if(flags&(1u<<9))__asm__ volatile("sti":::"memory");
 }
 void hardware_irq(uint64_t irq){
     if(irq==0)ticks++;

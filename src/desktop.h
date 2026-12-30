@@ -41,6 +41,16 @@ enum desktop_wifi_state {
     DESKTOP_WIFI_SCANNING,DESKTOP_WIFI_RESULTS,DESKTOP_WIFI_RESET_READY,
     DESKTOP_WIFI_RESET_REFUSED,DESKTOP_WIFI_INI_READY,DESKTOP_WIFI_INI_REFUSED,DESKTOP_WIFI_FAILED
 };
+#define DESKTOP_WIFI_PASSWORD_MAX 64u
+enum desktop_wifi_password_state {
+    WIFI_PASSWORD_CLOSED, WIFI_PASSWORD_EDIT, WIFI_PASSWORD_LENGTH,
+    WIFI_PASSWORD_HEX, WIFI_PASSWORD_OVERFLOW, WIFI_PASSWORD_FORMAT_OK
+};
+struct desktop_wifi_password {
+    enum desktop_wifi_password_state state;
+    unsigned length;
+    uint8_t bytes[DESKTOP_WIFI_PASSWORD_MAX];
+};
 /* A snapshot of verified driver state; no widget manipulates hardware.
  * Only a completed, isolated survey may be published as RESULTS. */
 struct desktop_wifi {
@@ -52,6 +62,7 @@ struct desktop_wifi {
     struct ar9287_ini_trace ini;
     struct ar9287_phy_trace phy;
     struct ar9287_rx_trace rx;
+    struct desktop_wifi_password password;
     int open;
 };
 struct desktop {
@@ -77,6 +88,7 @@ struct desktop {
 int desktop_init(struct desktop *d,unsigned width,unsigned height,unsigned mem,unsigned pci,const char *vendor);
 int desktop_set_network(struct desktop *,unsigned,const uint8_t [4]);
 unsigned desktop_wifi_signal_bars(uint8_t raw);
+void desktop_wifi_password_clear(struct desktop *);
 int desktop_set_wifi(struct desktop *,enum desktop_wifi_state,unsigned,
                      const struct ar9287_scan_result *);
 int desktop_set_clock(struct desktop *,int,const struct rtc_time *);
