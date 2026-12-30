@@ -476,6 +476,50 @@ static void mac_timing(void){
     }
     puts("PASS: guarded 44MHz long-slot MAC timing, exact latency/EIFS, async-FIFO refusal");
 }
+static void join_stage(void){
+    struct ar9287_rom r;struct ini_mock m;struct ar9287_ini_trace t;
+    struct ar9287_join_stage_trace j;
+    struct ar9287_ini_io o={&m,ini_mock_safe,ini_mock_read,ini_mock_write,
+        ini_mock_flush,ini_mock_delay,ini_mock_isolate};
+    struct wpa2_join_peer p={.ap={2,0,0,0,0,1},.station={2,1,2,3,4,5},
+        .ssid={'A','B','C','D'},.ssid_len=4,.channel=6};
+    uint8_t b[AR9287_RX_BYTES];
+    unsigned n=frame(b,4,1)-4;b[n++]=1;b[n++]=1;b[n++]=0x8c;n=checksum(b,n);
+    for(unsigned swap=0;swap<2;swap++){
+        seed(&r,swap);memcpy(r.mac,p.station,6);
+        for(unsigned fail=0;fail<=10;fail++){
+            ini_mock_seed(&m);assert(ar9287_ini_prepare(&r,&o,&t));
+            unsigned prior=m.writes;
+            if(fail)m.lose_at=prior+fail;
+            int ok=ar9287_join_stage(&r,&p,b,n,&o,&j);
+            if(fail){
+                assert(!ok&&j.detail.quarantine&&m.writes==prior+fail);
+                assert(j.phase==(fail<=3?AR_JOIN_TIMING:AR_JOIN_STATION));
+            }else{
+                assert(ok&&j.phase==AR_JOIN_STAGED&&j.detail.isolated&&m.writes==prior+10);
+                assert(m.regs[0x1030/4]==352&&m.regs[0x1070/4]==880);
+                assert(m.regs[0x8000/4]==0x03020102&&m.regs[0x8004/4]==0x80504);
+                assert(m.regs[0x8008/4]==2&&m.regs[0x800c/4]==0x100);
+                assert(!m.regs[0x803c/4]&&!m.regs[0x981c/4]&&!m.regs[0x0840/4]);
+                b[n-1]^=1;assert(!ar9287_join_stage(&r,&p,b,n,&o,&j)&&j.phase==AR_JOIN_PREFLIGHT);
+                b[n-1]^=1;r.mac[5]^=1;
+                assert(!ar9287_join_stage(&r,&p,b,n,&o,&j)&&m.writes==prior+10);
+                r.mac[5]^=1;
+            }
+        }
+    }
+    assert(ar9287_join_write_allowed(&p,0x8004,0x80000000,0x80080504));
+    assert(!ar9287_join_write_allowed(&p,0x8004,0x80000000,0x80504));
+    assert(!ar9287_join_write_allowed(&p,0x8004,0,0x90504));
+    assert(ar9287_join_write_allowed(&p,0x800c,0,0x100));
+    assert(!ar9287_join_write_allowed(&p,0x800c,0,0x10100));
+    assert(ar9287_join_write_allowed(&p,0x80e0,0,0xfffffffe));
+    assert(ar9287_join_write_allowed(&p,0x80e0,0xfffffffe,UINT32_MAX));
+    assert(!ar9287_join_write_allowed(&p,0x80e0,0,UINT32_MAX));
+    assert(!ar9287_join_write_allowed(&p,0x0840,0,1));
+    assert(!ar9287_join_write_allowed(&p,0x981c,0,1));
+    puts("PASS: selected-peer inactive MAC staging, exact write allowlist and every write guard");
+}
 static void ini_executor(void){
     struct ar9287_rom r;struct ini_mock m;struct ar9287_ini_trace t;
     struct ar9287_ini_io o={&m,ini_mock_safe,ini_mock_read,ini_mock_write,
@@ -1235,4 +1279,4 @@ static void reset_prepare(void){
     }
     puts("PASS: AR9287 inactive reset/PLL sequence, exact SREV and 13 refusal fixtures");
 }
-int main(void){beacons();handshake_rx();fresh_beacon();rings();board();ofdm_power();ofdm_table();olpc_reference();olpc_stage();ht20_power();mac_timing();station_stage();ini_executor();radio();survey();executor();tail_pressure();channels();phy_executor();cold_phy_executor();acer_nf_fixture();cold_rx_session();series();campaign();consecutive_sessions();reset_prepare();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}
+int main(void){beacons();handshake_rx();fresh_beacon();rings();board();ofdm_power();ofdm_table();olpc_reference();olpc_stage();ht20_power();mac_timing();station_stage();join_stage();ini_executor();radio();survey();executor();tail_pressure();channels();phy_executor();cold_phy_executor();acer_nf_fixture();cold_rx_session();series();campaign();consecutive_sessions();reset_prepare();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}

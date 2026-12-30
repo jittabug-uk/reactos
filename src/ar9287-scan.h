@@ -144,6 +144,18 @@ int ar9287_mac_timing_stage(const struct ar9287_rom *,const struct ar9287_ini_io
 int ar9287_station_stage(const struct ar9287_rom *,const uint8_t bssid[6],unsigned aid,
     const struct ar9287_ini_io *,struct ar9287_ini_trace *);
 
+/* Selected-peer inactive staging only. A successful stage is not a
+ * transmit permit. Detail preserves the first failed hardware operation. */
+enum ar9287_join_stage_phase {AR_JOIN_PREFLIGHT,AR_JOIN_TIMING,AR_JOIN_STATION,AR_JOIN_STAGED};
+struct ar9287_join_stage_trace {
+    enum ar9287_join_stage_phase phase;
+    struct ar9287_ini_trace detail;
+};
+int ar9287_join_stage(const struct ar9287_rom *,const struct wpa2_join_peer *,
+    const uint8_t *,unsigned,const struct ar9287_ini_io *,struct ar9287_join_stage_trace *);
+/* Exact register/value allowlist for physical pre-association staging. */
+int ar9287_join_write_allowed(const struct wpa2_join_peer *,unsigned,uint32_t,uint32_t);
+
 /* Fresh, valid detector sample only; return masked signed 6-bit compensation.
  * The caller must establish sample freshness. Does not write hardware. */
 int ar9287_olpc_temp(const struct ar9287_olpc_reference *,uint32_t detector,
@@ -329,12 +341,14 @@ struct ar9287_fresh_beacon {
     uint8_t frame[WPA2_JOIN_FRAME_MAX];
 };
 /* One new passive selected-peer capture after a completed isolated
- * survey, using a separate pinned arena. No transmit permission.
+ * survey, using a separate pinned arena, followed by isolated station
+ * and timing staging. No transmit permission.
  * Caller owns software radio enable and current generation; no UI
  * invocation yet. A future active backend must independently check
  * age, peer, generation, ownership and active regulatory permission. */
 int ar9287_pci_fresh_beacon(const struct ar9287_rom *,const struct wpa2_join_peer *,
-    uint64_t,struct ar9287_fresh_beacon *,struct ar9287_phy_trace *,struct ar9287_rx_trace *);
+    uint64_t,struct ar9287_fresh_beacon *,struct ar9287_phy_trace *,struct ar9287_rx_trace *,
+    struct ar9287_join_stage_trace *);
 /* One finite burst, 1..500 ms. Only publish results after verified stop,
  * PCI bus mastering disabled, drain and descriptor validation.
  * No reuse, TX, association or frequency programming. */

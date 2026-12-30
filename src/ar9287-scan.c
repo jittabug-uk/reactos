@@ -807,6 +807,36 @@ int ar9287_station_stage(const struct ar9287_rom *r,const uint8_t bssid[6],unsig
 fail:
     t->isolated=o->isolate(o->ctx)==1;return 0;
 }
+int ar9287_join_write_allowed(const struct wpa2_join_peer *p,unsigned reg,uint32_t before,uint32_t after){
+    if(!p||!mac_valid(p->station)||!mac_valid(p->ap)||equal(p->station,p->ap,6))return 0;
+    uint32_t mask=UINT32_MAX,value;
+    switch(reg){
+    case 0x1030:mask=0xffff;value=352;break;
+    case 0x1070:mask=0xffff;value=880;break;
+    case 0x8014:mask=0x3fff3fff;value=0x08400b00;break;
+    case 0x8000:value=le32(p->station);break;
+    case 0x8004:mask=0x001fffff;value=le16(p->station+4)|0x80000u;break;
+    case 0x8008:value=le32(p->ap);break;
+    case 0x800c:mask=0x07ffffff;value=le16(p->ap+4);break;
+    case 0x80e0:return after==0xfffffffeu||(before==0xfffffffeu&&after==UINT32_MAX);
+    case 0x80e4:mask=0xffff;value=0xffff;break;
+    default:return 0;
+    }
+    return before!=UINT32_MAX&&(after&mask)==value&&((before^after)&~mask)==0;
+}
+int ar9287_join_stage(const struct ar9287_rom *r,const struct wpa2_join_peer *p,
+    const uint8_t *frame,unsigned n,const struct ar9287_ini_io *o,struct ar9287_join_stage_trace *t){
+    if(!t)return 0;
+    *t=(struct ar9287_join_stage_trace){.phase=AR_JOIN_PREFLIGHT,
+        .detail={.phase=AR_INI_PREFLIGHT,.quarantine=1}};
+    if(!r||!p||!frame||n<42||n>WPA2_JOIN_FRAME_MAX||!equal(r->mac,p->station,6)||
+       fcs(frame,n-4)!=le32(frame+n-4)||!wpa2_join_beacon_valid(p,frame,n))return 0;
+    t->phase=AR_JOIN_TIMING;
+    if(!ar9287_mac_timing_stage(r,o,&t->detail))return 0;
+    t->phase=AR_JOIN_STATION;
+    if(!ar9287_station_stage(r,p->ap,0,o,&t->detail))return 0;
+    t->phase=AR_JOIN_STAGED;return 1;
+}
 int ar9287_olpc_temp(const struct ar9287_olpc_reference *r,uint32_t detector,
                      unsigned fresh,uint32_t *field){
     if(!r||!field||fresh!=1||detector==UINT32_MAX||!(detector&1)||

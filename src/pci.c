@@ -952,10 +952,45 @@ static int wifi_rx_drained(void *arg){
 static int wifi_rx_wait(void *arg){
     struct wifi_rx_context *x=arg;return wifi_wait(&x->phy->ini.c);
 }
+/* Dedicated, peer-bound inactive MAC staging. No generic MMIO writes
+ * and no access to queues, RF, interrupts or DMA controls. */
+struct wifi_join_context {struct wifi_ini_context *ini;const struct wpa2_join_peer *peer;};
+static int wifi_join_safe(void *arg){
+    struct wifi_join_context *j=arg;
+    return wifi_ini_safe(j->ini)&&!(wifi_reg(&j->ini->c,0x981c)&1u);
+}
+static int wifi_join_read(void *arg,unsigned r,uint32_t *v){
+    struct wifi_join_context *j=arg;
+    if(!v||(r&3)||!wifi_join_safe(j))return 0;
+    switch(r){
+    case 0x1030:case 0x1070:case 0x8014:case 0x8000:case 0x8004:
+    case 0x8008:case 0x800c:case 0x80e0:case 0x80e4:
+    case 0x9860:case 0xa200:case 0x10f0:case 0x801c:case 0x10b0:case 0x803c:
+    case 0x4020:case 0x7044:case 0x7014:case 0x981c:case 0x0008:case 0x0024:
+    case 0x0840:case 0x0014:case 0x8048:case 0x8240:case 0x832c:case 0x000c:
+    case 0x402c:case 0x4030:case 0x4034:case 0x403c:break;
+    default:if(!((r>=0x800&&r<=0x824)||(r>=0xa00&&r<=0xa24)))return 0;
+    }
+    *v=wifi_reg(&j->ini->c,r);return 1;
+}
+static int wifi_join_write(void *arg,unsigned r,uint32_t v){
+    struct wifi_join_context *j=arg;uint32_t before;
+    if(!wifi_join_read(j,r,&before)||!ar9287_join_write_allowed(j->peer,r,before,v)||
+       !wifi_join_safe(j))return 0;
+    *(volatile uint32_t *)(j->ini->c.mmio+r)=v;
+    return wifi_ini_flush(j->ini)&&wifi_join_safe(j);
+}
+static int wifi_join_flush(void *arg){
+    struct wifi_join_context *j=arg;return wifi_ini_flush(j->ini);
+}
+static int wifi_join_isolate(void *arg){
+    struct wifi_join_context *j=arg;return wifi_ini_isolate(j->ini);
+}
 static int wifi_receive(const struct ar9287_rom *rom,unsigned ch,unsigned authorized,
     struct ar9287_phy_result *cal,struct ar9287_phy_trace *pt,
     struct ar9287_scan_result *out,struct ar9287_rx_trace *rt,
-    const struct wpa2_join_peer *peer,struct ar9287_fresh_beacon *fresh){
+    const struct wpa2_join_peer *peer,struct ar9287_fresh_beacon *fresh,
+    struct ar9287_join_stage_trace *jt){
     if(!pt||!rt)return 0;
     *pt=(struct ar9287_phy_trace){.phase=AR_PHY_PREFLIGHT,.quarantine=1};
     *rt=(struct ar9287_rx_trace){.phase=AR_RX_PREFLIGHT,.quarantine=1};
@@ -1015,8 +1050,13 @@ done:
         if(ok){
             int n=ar9287_rx_select_beacon(&x.burst,x.desc,x.buf,pt,rt,cal,peer,
                                            fresh->frame,sizeof(fresh->frame));
-            if(n>0)fresh->bytes=(unsigned)n;
-            else ok=0;
+            if(n>0){
+                struct wifi_join_context j={&p.ini,peer};
+                struct ar9287_ini_io io={&j,wifi_join_safe,wifi_join_read,wifi_join_write,
+                    wifi_join_flush,NULL,wifi_join_isolate};
+                ok=ar9287_join_stage(rom,peer,fresh->frame,(unsigned)n,&io,jt);
+                if(ok)fresh->bytes=(unsigned)n;
+            }else ok=0;
             if(n<0){rt->quarantine=1;pt->quarantine=1;}
         }
         ar9287_pci_survey_end();
@@ -1029,14 +1069,17 @@ done:
 int ar9287_pci_receive(const struct ar9287_rom *rom,unsigned ch,unsigned authorized,
     struct ar9287_phy_result *cal,struct ar9287_phy_trace *pt,
     struct ar9287_scan_result *out,struct ar9287_rx_trace *rt){
-    return wifi_receive(rom,ch,authorized,cal,pt,out,rt,NULL,NULL);
+    return wifi_receive(rom,ch,authorized,cal,pt,out,rt,NULL,NULL,NULL);
 }
 int ar9287_pci_fresh_beacon(const struct ar9287_rom *rom,const struct wpa2_join_peer *peer,
-    uint64_t generation,struct ar9287_fresh_beacon *fresh,struct ar9287_phy_trace *pt,struct ar9287_rx_trace *rt){
+    uint64_t generation,struct ar9287_fresh_beacon *fresh,struct ar9287_phy_trace *pt,struct ar9287_rx_trace *rt,
+    struct ar9287_join_stage_trace *jt){
+    if(jt)*jt=(struct ar9287_join_stage_trace){.phase=AR_JOIN_PREFLIGHT,
+        .detail={.phase=AR_INI_PREFLIGHT,.quarantine=1}};
     if(fresh)*fresh=(struct ar9287_fresh_beacon){0};
     if(pt)*pt=(struct ar9287_phy_trace){.phase=AR_PHY_PREFLIGHT,.quarantine=1};
     if(rt)*rt=(struct ar9287_rx_trace){.phase=AR_RX_PREFLIGHT,.quarantine=1};
-    if(!fresh||!pt||!rt||!rom||!peer||!generation||!wifi_beacon_device||wifi_ini_device||
+    if(!fresh||!pt||!rt||!jt||!rom||!peer||!generation||!wifi_beacon_device||wifi_ini_device||
        peer->channel<1||peer->channel>13||!peer->ssid_len||peer->ssid_len>32)return 0;
     unsigned mask=ar9287_passive_mask(rom),different=0,ap=0;
     for(unsigned i=0;i<6;i++){
@@ -1051,7 +1094,7 @@ int ar9287_pci_fresh_beacon(const struct ar9287_rom *rom,const struct wpa2_join_
     struct ar9287_phy_result cal;struct ar9287_scan_result ignored;
     /* Conservative lower bound on the actual receive time. */
     uint64_t started=timer_ticks();
-    int ok=wifi_receive(rom,peer->channel,mask,&cal,pt,&ignored,rt,peer,fresh);
+    int ok=wifi_receive(rom,peer->channel,mask,&cal,pt,&ignored,rt,peer,fresh,jt);
     ar9287_pci_survey_end();
     if(ok){fresh->generation=generation;fresh->peer=*peer;fresh->captured_ticks=started;}
     else *fresh=(struct ar9287_fresh_beacon){0};
