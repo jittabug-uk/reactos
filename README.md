@@ -2765,3 +2765,26 @@ connection. Entropy, secure key lifecycle, calibrated TX power, active
 regulatory authorization and duplex MAC/automatic ACK/physical DMA
 integration remain. The Acer passive receiver and Ethernet are
 unchanged; no hardware test requested.
+
+### Build 99: freestanding linker repair and inactive OLPC staging
+
+Build 98 CI exposed fortified hosted libc symbols (__memcpy_chk and
+__memset_chk) in BearSSL's freestanding objects. Use a private string
+declaration header for kernel crypto compilation, backed by the existing
+kernel runtime. Host test builds retain the system C library. Forced
+_FORTIFY_SOURCE=2 compilation and a combined relocatable crypto link
+show only memcpy/memset runtime dependencies.
+
+Implement isolated AR9287 open-loop gain and reference staging based on
+the register definitions and sequencing in Linux v6.12 ath9k
+(eeprom_9287.c, ar9002_phy.h, ar9002_calib.c). Validate both EEPROM chains
+before writes, preserve unrelated register bits, verify each masked
+readback and stop on guard loss. Add bounded signed temperature
+compensation encoding for fresh, valid detector samples. Model tests
+cover both EEPROM byte orders, each write guard-loss point, failed
+readback, active PHY refusal and bad detector samples.
+
+This executor has no physical caller and does not authorize or start
+transmission. Rate and automatic ACK power programming, active-region
+policy, physical TX/RX association and WPA2/DHCP remain unverified.
+No Ethernet or passive scan path changes; no hardware retest requested.

@@ -9,6 +9,7 @@ LWIP_SRC := $(wildcard $(LWIP_DIR)/core/*.c $(LWIP_DIR)/core/ipv4/*.c) $(LWIP_DI
 LWIP_HEADERS := $(shell find $(LWIP_DIR)/include -type f -name '*.h')
 BEAR_DIR := third_party/bearssl
 BEAR_SRC := $(wildcard $(BEAR_DIR)/src/aead/*.c $(BEAR_DIR)/src/symcipher/*.c $(BEAR_DIR)/src/hash/*.c $(BEAR_DIR)/src/mac/*.c $(BEAR_DIR)/src/codec/*.c)
+BEAR_KERNEL_FLAGS := -Icryptport -Inetport/freestanding
 BEAR_HEADERS := $(wildcard $(BEAR_DIR)/inc/*.h $(BEAR_DIR)/src/*.h)
 BEAR_FLAGS := -DBR_AES_X86NI=0 -DBR_SSE2=0 -DBR_LE_UNALIGNED=0 -DBR_BE_UNALIGNED=0 -I$(BEAR_DIR)/inc -I$(BEAR_DIR)/src
 BEAR_OBJS := $(patsubst $(BEAR_DIR)/src/%.c,$(BUILD)/bearssl/%.o,$(BEAR_SRC))
@@ -20,11 +21,11 @@ $(BUILD):
 	mkdir -p $@
 $(BUILD)/%.o: src/%.c src/report.h src/console.h src/memory.h src/devices.h src/pci.h src/ata.h src/ahci.h src/partition.h src/volume.h src/fat32.h src/ntfs_recipe.h src/ntfs.h src/logstore.h src/install.h src/desktop.h src/browser.h src/apps.h src/rtc.h src/usb.h src/usb-hub.h src/fatread.h src/storage.h src/network.h src/rtl8139.h src/bcm57785-rings.h src/bcm57785-control.h src/bcm57785-hw.h src/bcm57785-reset.h src/ar9287-eeprom.h src/ar9287-scan.h src/ar9287-tx.h src/ar9287-ini-data.h src/wpa2.h src/wifi-net.h src/wifi-ccmp.h src/wifi-crypto.h src/ar9287-link.h src/https.h | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
-$(BUILD)/bearssl/%.o: $(BEAR_DIR)/src/%.c $(BEAR_HEADERS) Makefile | $(BUILD)
+$(BUILD)/bearssl/%.o: $(BEAR_DIR)/src/%.c $(BEAR_HEADERS) cryptport/string.h netport/freestanding/stdlib.h Makefile | $(BUILD)
 	mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(BEAR_FLAGS) -c $< -o $@
-$(BUILD)/wifi-crypto.o: src/wifi-crypto.c src/wifi-crypto.h src/wpa2.h src/wifi-ccmp.h $(BEAR_HEADERS) Makefile | $(BUILD)
-	$(CC) $(CFLAGS) $(BEAR_FLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) $(BEAR_KERNEL_FLAGS) $(BEAR_FLAGS) -c $< -o $@
+$(BUILD)/wifi-crypto.o: src/wifi-crypto.c src/wifi-crypto.h src/wpa2.h src/wifi-ccmp.h $(BEAR_HEADERS) cryptport/string.h netport/freestanding/stdlib.h Makefile | $(BUILD)
+	$(CC) $(CFLAGS) $(BEAR_KERNEL_FLAGS) $(BEAR_FLAGS) -c $< -o $@
 $(BUILD)/lwip/%.o: $(LWIP_DIR)/%.c netport/lwipopts.h netport/arch/cc.h netport/freestanding/stdlib.h $(LWIP_HEADERS) | $(BUILD)
 	mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -Inetport/freestanding $(LWIP_INCLUDES) -c $< -o $@

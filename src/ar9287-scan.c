@@ -518,6 +518,57 @@ fail:
     t->isolated=o->isolate(o->ctx)==1;return 0;
 }
 
+/* AR9287-specific field layout verified against Linux v6.12 ath9k
+ * eeprom_9287.c, ar9002_phy.h and ar9002_calib.c. Independent, inactive
+ * implementation: no rate table, transmit authorization or DMA start. */
+int ar9287_olpc_stage(const struct ar9287_rom *r,unsigned ch,
+                      const struct ar9287_ini_io *o,struct ar9287_ini_trace *t){
+    if(!t)return 0;
+    *t=(struct ar9287_ini_trace){.phase=AR_INI_PREFLIGHT,.quarantine=1};
+    struct ar9287_board b;
+    struct ar9287_olpc_reference ref[2];
+    if(!o||!o->safe||!o->read||!o->write||!o->flush||!o->isolate||
+       !r||!ar9287_board_decode(r,&b))return 0;
+    unsigned mask=0;
+    for(unsigned i=0;i<2;i++)if(b.tx_mask&(1u<<i)){
+        if(!ar9287_olpc_reference(r,ch,1u<<i,&ref[i]))return 0;
+        mask=ref[i].xpd_mask;
+    }
+    if(!mask)return 0;
+    unsigned n=0,gains=0;
+    for(int i=3;i>=0;i--)if(mask&(1u<<i)){
+        if(n<3)gains|=(unsigned)i<<(16+2*n);
+        n++;
+    }
+    struct ini_exec x={o,t};
+    if(!ini_idle(&x,1)||!ini_check(&x,0x9860,0x10003,0))goto fail;
+    t->phase=AR_INI_BOARD;
+    if(!ini_set(&x,0xa258,0x003fc000,gains|((n-1u)<<14),0))goto fail;
+    for(unsigned i=0;i<2;i++){
+        if(!ini_set(&x,0xa270+0x1000*i,0x03000000,0x03000000,0))goto fail;
+        if((b.tx_mask&(1u<<i))&&
+           !ini_set(&x,0xa398+0x1000*i,0x00ff0000,
+                    (unsigned)ref[i].reference_half_dbm<<16,0))goto fail;
+    }
+    t->phase=AR_INI_VERIFY;
+    if(!ini_idle(&x,1)||!ini_check(&x,0x9860,0x10003,0)||
+       o->isolate(o->ctx)!=1||!ini_safe(&x))goto fail;
+    t->phase=AR_INI_DONE;t->reg=0;t->observed=0;t->isolated=1;t->quarantine=0;return 1;
+fail:
+    t->isolated=o->isolate(o->ctx)==1;return 0;
+}
+int ar9287_olpc_temp(const struct ar9287_olpc_reference *r,uint32_t detector,
+                     unsigned fresh,uint32_t *field){
+    if(!r||!field||fresh!=1||detector==UINT32_MAX||!(detector&1)||
+       !r->initial_pdadc||r->initial_pdadc>=255||
+       !r->temp_slope||r->temp_slope < -128||r->temp_slope > 127)return 0;
+    unsigned sample=(detector>>1)&255u;
+    if(!sample||sample==255)return 0;
+    int delta=((int)sample-(int)r->initial_pdadc)*4/r->temp_slope;
+    if(delta < -32||delta > 31)return 0;
+    *field=((unsigned)delta&63u)<<10;return 1;
+}
+
 /* OpenBSD ar5008/athn: AR9287 has 11 GPIOs. The input bit is in
  * GPIO_IN_OUT[11 + pin], with polarity specified by EEPROM rfSilent.
  * Do not change GPIO direction (or radio state) merely to inspect it. */

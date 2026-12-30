@@ -220,6 +220,43 @@ static void ini_mock_seed(struct ini_mock *m){
     m->regs[0x4020/4]=0x001812ff;m->regs[0x7044/4]=2;
     m->regs[0x7014/4]=0x142c;
 }
+static void olpc_stage(void){
+    struct ar9287_rom r;struct ini_mock m;struct ar9287_ini_trace t;
+    struct ar9287_ini_io o={&m,ini_mock_safe,ini_mock_read,ini_mock_write,
+        ini_mock_flush,ini_mock_delay,ini_mock_isolate};
+    for(unsigned swapped=0;swapped<2;swapped++){
+        seed(&r,swapped);
+        byte(&r,32,251);byte(&r,33,9);byte(&r,122,3);byte(&r,197,172);
+        for(unsigned c=0;c<2;c++)for(unsigned i=0;i<3;i++){
+            byte(&r,198+120*c+40*i,30+c*4+i*3);
+            byte(&r,208+120*c+40*i,100+c*10+i);
+        }
+        ini_mock_seed(&m);m.regs[0x8048/4]=0x0200003e;
+        m.regs[0xa258/4]=0x80400001;
+        assert(ar9287_olpc_stage(&r,1,&o,&t)&&t.writes==5&&t.isolated&&!t.quarantine);
+        assert(m.regs[0xa258/4]==0x80414001&&m.regs[0xa270/4]==0x03000000&&
+            m.regs[0xb270/4]==0x03000000&&m.regs[0xa398/4]==30u<<16&&
+            m.regs[0xb398/4]==34u<<16);
+        for(unsigned i=1;i<=5;i++){
+            ini_mock_seed(&m);m.regs[0x8048/4]=0x0200003e;m.lose_at=i;
+            assert(!ar9287_olpc_stage(&r,1,&o,&t)&&m.writes==i&&t.isolated&&t.quarantine);
+        }
+        ini_mock_seed(&m);m.regs[0x8048/4]=0x0200003e;m.ignore_reg=0xb398;
+        assert(!ar9287_olpc_stage(&r,1,&o,&t)&&t.reg==0xb398&&t.quarantine);
+        ini_mock_seed(&m);m.regs[0x8048/4]=0x0200003e;m.regs[0x981c/4]=1;
+        assert(!ar9287_olpc_stage(&r,1,&o,&t)&&!m.writes&&t.reg==0x981c);
+        struct ar9287_olpc_reference p;
+        assert(ar9287_olpc_reference(&r,1,1,&p));
+        uint32_t v=0;
+        assert(ar9287_olpc_temp(&p,(109u<<1)|1,1,&v)&&v==4u<<10);
+        assert(ar9287_olpc_temp(&p,(91u<<1)|1,1,&v)&&v==60u<<10);
+        assert(!ar9287_olpc_temp(&p,(109u<<1),1,&v)&&v==60u<<10);
+        assert(!ar9287_olpc_temp(&p,(109u<<1)|1,0,&v));
+        assert(!ar9287_olpc_temp(&p,(200u<<1)|1,1,&v));
+        assert(!ar9287_olpc_temp(&p,UINT32_MAX,1,&v));
+    }
+    puts("PASS: inactive OLPC gain/reference staging, guard loss and signed temperature fields");
+}
 static void ini_executor(void){
     struct ar9287_rom r;struct ini_mock m;struct ar9287_ini_trace t;
     struct ar9287_ini_io o={&m,ini_mock_safe,ini_mock_read,ini_mock_write,
@@ -979,4 +1016,4 @@ static void reset_prepare(void){
     }
     puts("PASS: AR9287 inactive reset/PLL sequence, exact SREV and 13 refusal fixtures");
 }
-int main(void){beacons();rings();board();ofdm_power();olpc_reference();ini_executor();radio();survey();executor();tail_pressure();channels();phy_executor();cold_phy_executor();acer_nf_fixture();cold_rx_session();series();campaign();consecutive_sessions();reset_prepare();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}
+int main(void){beacons();rings();board();ofdm_power();olpc_reference();olpc_stage();ini_executor();radio();survey();executor();tail_pressure();channels();phy_executor();cold_phy_executor();acer_nf_fixture();cold_rx_session();series();campaign();consecutive_sessions();reset_prepare();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}

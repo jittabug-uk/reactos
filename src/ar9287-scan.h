@@ -101,6 +101,15 @@ struct ar9287_ini_io {
 };
 int ar9287_ini_prepare(const struct ar9287_rom *,const struct ar9287_ini_io *,
                        struct ar9287_ini_trace *);
+/* Inactive OLPC calibration staging, following verified INI setup.
+ * Same isolation contract as INI, no physical caller or TX permission. */
+int ar9287_olpc_stage(const struct ar9287_rom *,unsigned channel,
+                      const struct ar9287_ini_io *,struct ar9287_ini_trace *);
+/* Fresh, valid detector sample only; return masked signed 6-bit compensation.
+ * The caller must establish sample freshness. Does not write hardware. */
+int ar9287_olpc_temp(const struct ar9287_olpc_reference *,uint32_t detector,
+                     unsigned fresh,uint32_t *field);
+
 /* Physical backend access allowlist for inactive staging only. */
 int ar9287_ini_write_allowed(const struct ar9287_board *,unsigned);
 int ar9287_pci_ini_prepare(const struct ar9287_rom *,struct ar9287_ini_trace *);
