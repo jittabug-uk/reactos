@@ -161,7 +161,7 @@ with (out/"qemu.log").open("wb") as qlog:
                     if "QMP" not in hello:raise RuntimeError("invalid QMP greeting")
                     qmp_call(io,"qmp_capabilities")
                     send_command(io,"help")
-                    wait_markers(q,["NINJA> help","COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO BCMLINK BCMDMA BCMNET IPCONFIG PING NETSTAT DNS TCPCONNECT HTTPGET HTTPREAD HTTPSGET UDPSEND NETDOWN WIFIINFO WIFIROM WIFISCAN KEYMAP RNGINFO RNGSEED CANCEL ABOUT CLEAR HALT"],10)
+                    wait_markers(q,["NINJA> help","COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO BCMLINK BCMDMA BCMNET IPCONFIG PING NETSTAT DNS TCPCONNECT HTTPGET HTTPREAD HTTPSGET TLSUTC UDPSEND NETDOWN WIFIINFO WIFIROM WIFISCAN KEYMAP RNGINFO RNGSEED CANCEL ABOUT CLEAR HALT"],10)
                     # Seed entry is private, including cancellation and short-input refusal.
                     # Use only a public synthetic fixture in this disposable guest.
                     start=len(content())
@@ -225,7 +225,7 @@ with (out/"qemu.log").open("wb") as qlog:
                     send_command(io,"bcmnet")
                     wait_markers(q,["bcmnet\nBCMNET BUILD 68: GUARDED RESET AND POLLING ETHERNET\nBCMNET REFUSED: LINK INITIALIZATION REFUSED\nNO ETHERNET SESSION STARTED\nNINJA> "],10,start)
                     start=len(content())
-                    for cmd,marker in [("ipconfig","ETHERNET OFFLINE; USE BCMNET"),("netstat","ETHERNET OFFLINE; USE BCMNET"),("ping 1.1.1.1","ETHERNET OFFLINE; USE BCMNET"),("dns example.com","ETHERNET OFFLINE; USE BCMNET"),("tcpconnect 1.1.1.1 443","ETHERNET OFFLINE; USE BCMNET"),("httpget example.com /","ETHERNET OFFLINE; USE BCMNET"),("httpread","NO HTTP DOWNLOAD"),("httpsget example.com /","HTTPS REFUSED: CONFIRM UTC WITH TLSUTC"),("udpsend 1.1.1.1 7 test","ETHERNET OFFLINE; USE BCMNET"),("wifiscan","WIFISCAN REFUSED: NO CACHED VALID CALIBRATION PLAN"),("netdown","NO ACTIVE ETHERNET SESSION")]:
+                    for cmd,marker in [("ipconfig","ETHERNET OFFLINE; USE BCMNET"),("netstat","ETHERNET OFFLINE; USE BCMNET"),("ping 1.1.1.1","ETHERNET OFFLINE; USE BCMNET"),("dns example.com","ETHERNET OFFLINE; USE BCMNET"),("tcpconnect 1.1.1.1 443","ETHERNET OFFLINE; USE BCMNET"),("httpget example.com /","ETHERNET OFFLINE; USE BCMNET"),("httpread","NO HTTP DOWNLOAD"),("httpsget example.com /","HTTPS REFUSED: CONFIRM UTC WITH TLSUTC"),("tlsutc 2026 2 30 0 0 0","UTC REFUSED; DATE INVALID OR TLS ACTIVE"),("udpsend 1.1.1.1 7 test","ETHERNET OFFLINE; USE BCMNET"),("wifiscan","WIFISCAN REFUSED: NO CACHED VALID CALIBRATION PLAN"),("netdown","NO ACTIVE ETHERNET SESSION")]:
                         start=len(content())
                         send_command(io,cmd)
                         wait_markers(q,[cmd+"\n"+marker+"\nNINJA> "],10,start)

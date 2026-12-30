@@ -129,6 +129,40 @@ static void handshake_tx(void){
     }
     puts("PASS: guarded association and M2/M4 EAPOL framing, MIC/profile refusal and isolation");
 }
+static void aperture(void){
+    struct ar9287_tx_plan p=plan();
+    assert(ar9287_tx_pcu_ready(0x1e,0,0,0));
+    assert(ar9287_tx_pcu_ready(0x1e,0x20u<<1,0,0));
+    assert(!ar9287_tx_pcu_ready(0x0200003e,0,0,0)); /* passive */
+    assert(!ar9287_tx_pcu_ready(0x1c,0,0,0)); /* auto ACK */
+    assert(!ar9287_tx_pcu_ready(0x1a,0,0,0)); /* auto CTS */
+    assert(!ar9287_tx_pcu_ready(0x5e,0,0,0)); /* loopback */
+    assert(!ar9287_tx_pcu_ready(0x1000001e,0,0,0)); /* force CCA */
+    assert(!ar9287_tx_pcu_ready(0x1e,4,0,0));
+    assert(!ar9287_tx_pcu_ready(0x1e,0,0x100000,0));
+    assert(!ar9287_tx_pcu_ready(0x1e,0,0,0x14));
+    assert(!ar9287_tx_pcu_ready(UINT32_MAX,0,0,0));
+    assert(ar9287_tx_reg_writable(&p,0,0x800,0,p.desc_phys));
+    assert(!ar9287_tx_reg_writable(&p,0,0x800,0,p.buf_phys));
+    assert(!ar9287_tx_reg_writable(&p,0,0x804,0,p.desc_phys));
+    assert(!ar9287_tx_reg_writable(&p,1,0x800,0,0));
+    assert(ar9287_tx_reg_writable(&p,1,0x840,0,1));
+    assert(!ar9287_tx_reg_writable(&p,0,0x840,0,1));
+    assert(!ar9287_tx_reg_writable(&p,1,0x840,0,3));
+    assert(!ar9287_tx_reg_writable(&p,1,0x840,1,1));
+    assert(ar9287_tx_reg_writable(&p,1,0x880,0,1));
+    assert(ar9287_tx_reg_writable(&p,1,0x880,1,0));
+    assert(!ar9287_tx_reg_writable(&p,1,0x880,0,2));
+    assert(ar9287_tx_reg_writable(&p,0,0x1000,0x80000000,0x80000001));
+    assert(!ar9287_tx_reg_writable(&p,0,0x1000,0x80000000,1));
+    assert(!ar9287_tx_reg_writable(&p,0,0x1004,0,1));
+    assert(ar9287_tx_reg_writable(&p,0,0x1004,1,0));
+    assert(!ar9287_tx_reg_writable(&p,1,0x1000,1,0));
+    assert(!ar9287_tx_reg_readable(0x981c));
+    assert(!ar9287_tx_reg_readable(0x801));
+    assert(!ar9287_tx_reg_writable(&p,0,0x1040,UINT32_MAX,0));
+    puts("PASS: physical TX register aperture and PCU ACK/auto-response gates");
+}
 int main(void)
 {
     struct ar9287_tx_plan p=plan(),bad;
@@ -171,7 +205,7 @@ int main(void)
         if(fail==QUEUE_IGNORED||fail==QUEUE_GUARD_LOSS)assert(t.phase==AR_TX_QUEUE&&!m.starts);
         if(fail==MASTER_REFUSAL||fail==STALE||fail==PREFLIGHT||fail==ARENA||fail==WR_FAIL||fail==READ_FAIL)assert(!m.starts);
     }
-    protected_tx();handshake_tx();
+    aperture();protected_tx();handshake_tx();
     puts("AR9287 one-frame TX: descriptor, ACK/no-ACK, timeout, ownership and isolation fixtures passed");
     return 0;
 }

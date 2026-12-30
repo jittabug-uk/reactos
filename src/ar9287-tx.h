@@ -40,7 +40,7 @@ struct ar9287_tx_trace {
     unsigned phase,reg,polls,quarantine,isolated,rf_quiet;
     uint32_t observed,status1,status9;
 };
-/* MODEL ONLY: no physical backend is wired to this executor.
+/* The backend must enforce its own independent physical authorization.
  * guard independently certifies precise silicon, ownership, awake PHY,
  * active-channel regulatory permission, RF switch, calibrated per-rate
  * power, approved AP/rate/chain/airtime, global MAC timing, blocked
@@ -81,4 +81,28 @@ enum ar9287_tx_result ar9287_tx_run_protected(const struct ar9287_tx_plan *,
 enum ar9287_tx_result ar9287_tx_run_handshake(const struct ar9287_tx_plan *,
     struct ar9287_tx_desc *,uint8_t *,const struct ar9287_tx_io *,struct ar9287_tx_trace *,
     const uint8_t *,unsigned,unsigned eapol,ar9287_tx_authorize);
+/* Physical QCU/DCU aperture: only the single queue can be written.
+ * All writes other than START/STOP require PCI BME off. */
+int ar9287_tx_reg_readable(unsigned reg);
+int ar9287_tx_reg_writable(const struct ar9287_tx_plan *,unsigned master,
+                          unsigned reg,uint32_t before,uint32_t value);
+/* Acknowledgments must reach the PCU while host RX DMA, automatic
+ * ACK/CTS, hardware encryption and loopback remain disabled. */
+int ar9287_tx_pcu_ready(uint32_t diag,uint32_t rx_control,uint32_t rxdp,
+                       uint32_t rx_filter);
+struct ar9287_rom;
+struct ar9287_fresh_beacon;
+/* Kernel-internal, one-shot physical authentication transport.
+ * The active-session owner must independently certify current local
+ * regulatory permission, calibrated TX/temperature, active PHY and
+ * fresh generation on EVERY call. Passive survey is NOT that owner.
+ * After entering the mapped transport, the private fresh-beacon token
+ * is consumed even on error.
+ * No shell/UI command or active session producer is provided here. */
+typedef int (*ar9287_live_tx_permit)(void *,const struct ar9287_tx_plan *,
+                                    const struct ar9287_fresh_beacon *);
+enum ar9287_tx_result ar9287_pci_tx_auth(const struct ar9287_rom *,
+    const struct ar9287_fresh_beacon *,unsigned chain,unsigned power,
+    unsigned sequence,unsigned airtime,ar9287_live_tx_permit,void *,
+    struct ar9287_tx_trace *);
 #endif

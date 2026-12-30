@@ -4,6 +4,7 @@
 #include "bcm57785-hw.h"
 #include "ar9287-eeprom.h"
 #include "ar9287-scan.h"
+#include "ar9287-tx.h"
 #include "memory.h"
 #include "devices.h"
 #include <stddef.h>
@@ -778,6 +779,9 @@ done:
  * by Ninja-OS: allocator ownership and trusted endpoint are the boundary. */
 static unsigned wifi_rx_used;
 static const struct pci_device *wifi_beacon_device;
+/* Private, one-shot token issued only by a complete fresh physical capture. */
+static const struct pci_device *wifi_tx_device;
+static struct ar9287_fresh_beacon wifi_tx_fresh;
 void ar9287_pci_survey_end(void){wifi_ini_device=NULL;}
 struct wifi_rx_context {
     struct wifi_phy_context *phy;
@@ -1096,9 +1100,230 @@ int ar9287_pci_fresh_beacon(const struct ar9287_rom *rom,const struct wpa2_join_
     uint64_t started=timer_ticks();
     int ok=wifi_receive(rom,peer->channel,mask,&cal,pt,&ignored,rt,peer,fresh,jt);
     ar9287_pci_survey_end();
-    if(ok){fresh->generation=generation;fresh->peer=*peer;fresh->captured_ticks=started;}
+    if(ok){fresh->generation=generation;fresh->peer=*peer;fresh->captured_ticks=started;
+        wifi_tx_fresh=*fresh;wifi_tx_device=wifi_reset_device;}
     else *fresh=(struct ar9287_fresh_beacon){0};
     return ok;
+}
+
+/* One-shot physical TX transport. The active radio owner must prepare
+ * the calibrated PHY and explicitly permit transmission; the passive
+ * scanner and its factory-IQ certificate never do so. Independent
+ * PCI, MMIO, descriptor, queue, RF-kill and teardown checks below.
+ * No IOMMU: keep the private two-page arena pinned for the entire boot. */
+struct wifi_tx_context {
+    struct wifi_rom_context c;
+    struct ar9287_board board;
+    struct ar9287_channel channel;
+    struct ar9287_tx_plan plan;
+    const struct ar9287_fresh_beacon *fresh;
+    ar9287_live_tx_permit permit;
+    void *permit_ctx;
+    uint64_t phys;
+    unsigned pin,active_low,cacheline,master,synced,started,quiet;
+};
+static int wifi_tx_equal(const void *a,const void *b,unsigned n){
+    const uint8_t *x=a,*y=b;
+    while(n--)if(*x++!=*y++)return 0;
+    return 1;
+}
+static uint32_t wifi_tx_mac(const uint8_t *v,unsigned n){
+    uint32_t x=0;for(unsigned i=0;i<n;i++)x|=(uint32_t)v[i]<<(8*i);
+    return x;
+}
+/* Identity independent of timer, RF policy and expected command state.
+ * Used for emergency PCI bus-master removal, not normal DMA access. */
+static int wifi_tx_identity(const struct wifi_tx_context *x){
+    const struct wifi_rom_context *c=&x->c;
+    const struct pci_device *d=c->d;
+    unsigned b=d->bus,s=d->slot,f=d->function;
+    return d==wifi_tx_device&&config(b,s,f,0)==0x002e168cu&&
+        config(b,s,f,8)>>16==0x0280u&&config(b,s,f,0x2c)==0xe034105bu&&
+        config(b,s,f,0x10)==c->bar&&config(b,s,f,0x14)==c->hi;
+}
+static int wifi_tx_mapping(struct wifi_tx_context *x){
+    struct wifi_rom_context *c=&x->c;
+    if(!wifi_tx_identity(x)||!vm_mmio_ar9287_ini_valid(c->bar&~15u))return 0;
+    uint32_t cmd=config(c->d->bus,c->d->slot,c->d->function,4);
+    return cmd!=UINT32_MAX&&(cmd&0x402u)==0x402u&&
+        passive_d0(c->d->bus,c->d->slot,c->d->function,cmd)&&
+        wifi_reg(c,0x4020)==c->srev&&(wifi_reg(c,0x7044)&15u)==2u;
+}
+static int wifi_tx_guard(void *arg,const struct ar9287_tx_plan *p,unsigned master){
+    struct wifi_tx_context *x=arg;struct wifi_rom_context *c=&x->c;
+    if(p!=&x->plan||master!=x->master||x->quiet||!x->permit||
+       timer_ticks()-x->fresh->captured_ticks>1000||
+       !wifi_tx_mapping(x)||wifi_pci_valid(c)!=AR_GATE_OK||
+       (c->cmd&0x406u)!=(master?0x406u:0x402u)||
+       !vm_dma_identity_wb(x->phys,2)||!x->permit(x->permit_ctx,p,x->fresh))return 0;
+    int pending=wifi_pending(c);
+    if(pending<0||(!master&&pending))return 0;
+    /* ACK receive at PCU only, no automatic response or host RX DMA. */
+    uint32_t rate=wifi_reg(c,0x9934);
+    if(rate==UINT32_MAX||!ar9287_tx_pcu_ready(wifi_reg(c,0x8048),wifi_reg(c,0x0008),
+        wifi_reg(c,0x000c),wifi_reg(c,0x803c))||
+       (wifi_reg(c,0x4028)&0x3000u)||(wifi_reg(c,0x7014)&0xffffu)!=0x142cu||
+       wifi_reg(c,0x981c)!=1||(wifi_reg(c,0xa200)&0x18fu)!=4u||
+       (wifi_reg(c,0x9874)&0x3fffffffu)!=x->channel.synth||
+       (wifi_reg(c,0x832c)&7u)!=p->chain||
+       (wifi_reg(c,0x99a4)&7u)!=x->board.rx_mask||
+       (wifi_reg(c,0xa39c)&7u)!=x->board.rx_mask||
+       (wifi_reg(c,0x9860)&0x38003u)||(wifi_reg(c,0x9920)&0x10800u)!=0x800u||
+       (wifi_reg(c,0x997c)&1u)||(wifi_reg(c,0x9c20)&1u)||
+       (rate&63u)<p->power||
+       wifi_reg(c,0x8000)!=wifi_tx_mac(p->station,4)||
+       (wifi_reg(c,0x8004)&0x001fffffu)!=(wifi_tx_mac(p->station+4,2)|0x80000u)||
+       wifi_reg(c,0x8008)!=wifi_tx_mac(p->bssid,4)||
+       (wifi_reg(c,0x800c)&0x07ffffffu)!=wifi_tx_mac(p->bssid+4,2)||
+       wifi_reg(c,0x80e0)!=UINT32_MAX||(wifi_reg(c,0x80e4)&0xffffu)!=0xffffu||
+       (wifi_reg(c,0x1030)&0xffffu)!=352||(wifi_reg(c,0x1070)&0xffffu)!=880||
+       (wifi_reg(c,0x8014)&0x3fff3fffu)!=0x08400b00u||
+       (wifi_reg(c,0x0014)&0x1fu)||(wifi_reg(c,0x0024)&1u)||
+       (wifi_reg(c,0x0840)&(master?0x3feu:0x3ffu)))return 0;
+    uint32_t ptr=wifi_reg(c,0x0800);
+    if(ptr&&ptr!=p->desc_phys)return 0;
+    for(unsigned i=1;i<10;i++)if(wifi_reg(c,0x800+4*i)||(wifi_reg(c,0xa00+4*i)&3u))return 0;
+    const unsigned zero_regs[]={0x8240,0x402c,0x4030,0x4034,0x403c};
+    for(unsigned i=0;i<sizeof(zero_regs)/sizeof(zero_regs[0]);i++)if(wifi_reg(c,zero_regs[i]))return 0;
+    uint32_t oe=wifi_reg(c,0x404c),v=wifi_reg(c,0x4048),after=wifi_reg(c,0x404c);
+    return oe!=UINT32_MAX&&v!=UINT32_MAX&&after!=UINT32_MAX&&
+        !((oe|after)&(3u<<(2*x->pin)))&&(((v>>(11+x->pin))&1u)^x->active_low);
+}
+static int wifi_tx_read(void *arg,unsigned r,uint32_t *v){
+    struct wifi_tx_context *x=arg;
+    if(!v||!ar9287_tx_reg_readable(r)||!wifi_tx_guard(x,&x->plan,x->master))return 0;
+    *v=wifi_reg(&x->c,r);return 1;
+}
+static int wifi_tx_write(void *arg,unsigned r,uint32_t v){
+    struct wifi_tx_context *x=arg;uint32_t before;
+    if(!wifi_tx_read(x,r,&before)||!ar9287_tx_reg_writable(&x->plan,x->master,r,before,v))return 0;
+    if(r==0x840&&(!x->synced||x->started||
+       wifi_reg(&x->c,0x800)!=x->plan.desc_phys||(wifi_reg(&x->c,0x1000)&0x3ffu)!=1))return 0;
+    if(r==0x840)x->started=1;
+    *(volatile uint32_t *)(x->c.mmio+r)=v;
+    __asm__ volatile("mfence":::"memory");
+    return wifi_reg(&x->c,0x4020)==x->c.srev;
+}
+static int wifi_tx_master(void *arg,unsigned enable){
+    struct wifi_tx_context *x=arg;struct wifi_rom_context *c=&x->c;
+    const struct pci_device *d=c->d;
+    if(!wifi_tx_identity(x)||enable>1)return 0;
+    if(enable&&(!wifi_tx_guard(x,&x->plan,0)||!x->synced||x->started||
+       wifi_reg(c,0x800)!=x->plan.desc_phys||(wifi_reg(c,0x1000)&0x3ffu)!=1))return 0;
+    uint64_t flags=bcm_cfg_irq_save();
+    uint32_t saved=inl(0xcf8);select_config(d,4);
+    uint32_t current=inl(0xcfc);
+    uint16_t next=(uint16_t)((current&~4u)|0x400u|(enable?4u:0));
+    int ok=current!=UINT32_MAX&&(!enable||(uint16_t)current==(uint16_t)c->cmd);
+    if(ok&&next!=(uint16_t)current)
+        __asm__ volatile("outw %0,%1"::"a"(next),"Nd"((uint16_t)0xcfc));
+    uint32_t observed=inl(0xcfc);
+    outl(0xcf8,saved);bcm_cfg_irq_restore(flags);
+    if(!ok||observed==UINT32_MAX||(uint16_t)observed!=next)return 0;
+    c->cmd=(c->cmd&0xffff0000u)|next;x->master=enable;return 1;
+}
+static int wifi_tx_drained(void *arg){
+    struct wifi_tx_context *x=arg;struct wifi_rom_context *c=&x->c;
+    return !x->master&&wifi_tx_identity(x)&&wifi_prepare_isolate(c)&&
+        wifi_wait(c)&&wifi_tx_identity(x)&&wifi_prepare_isolate(c);
+}
+static int wifi_tx_canaries(const struct wifi_tx_context *x){
+    const uint8_t *d=(const uint8_t *)(uintptr_t)x->phys,*f=d+4096;
+    for(unsigned i=sizeof(struct ar9287_tx_desc);i<4096;i++)if(d[i]!=0xa5)return 0;
+    for(unsigned i=AR9287_AUTH_BYTES;i<4096;i++)if(f[i]!=0xa5)return 0;
+    return 1;
+}
+static int wifi_tx_arena(void *arg,const struct ar9287_tx_plan *p,
+    const struct ar9287_tx_desc *d,const uint8_t *f){
+    struct wifi_tx_context *x=arg;
+    return !x->master&&p==&x->plan&&p->desc_phys==x->phys&&
+        p->buf_phys==x->phys+4096&&(uintptr_t)d==x->phys&&
+        (uintptr_t)f==x->phys+4096&&vm_dma_identity_wb(x->phys,2)&&wifi_tx_canaries(x);
+}
+static int wifi_tx_sync(void *arg,unsigned to){
+    struct wifi_tx_context *x=arg;
+    if(to>1||x->master||!wifi_tx_drained(x)||!vm_dma_identity_wb(x->phys,2)||
+       (to?x->synced:!x->synced))return 0;
+    __asm__ volatile("mfence":::"memory");
+    for(unsigned i=0;i<8192;i+=x->cacheline)
+        __asm__ volatile("clflush (%0)"::"r"((uintptr_t)(x->phys+i)):"memory");
+    __asm__ volatile("mfence":::"memory");
+    if(!wifi_tx_canaries(x))return 0;
+    x->synced=to;return 1;
+}
+static int wifi_tx_wait(void *arg){
+    struct wifi_tx_context *x=arg;return wifi_wait(&x->c);
+}
+static int wifi_tx_isolate(void *arg){
+    struct wifi_tx_context *x=arg;struct wifi_rom_context *c=&x->c;
+    /* First remove PCI BME independently of RF policy. If device identity
+     * or MMIO ownership was lost, never touch MMIO or claim RF silence. */
+    if(!wifi_tx_master(x,0)||!wifi_tx_mapping(x))return 0;
+    if(!x->quiet){
+        *(volatile uint32_t *)(c->mmio+0x981c)=0;
+        __asm__ volatile("mfence":::"memory");
+        if(!wifi_tx_mapping(x)||wifi_reg(c,0x981c)!=0)return 0;
+        uint32_t diag=wifi_reg(c,0x8048),mask=wifi_reg(c,0x832c);
+        if(diag==UINT32_MAX||mask==UINT32_MAX)return 0;
+        *(volatile uint32_t *)(c->mmio+0x8048)=(diag&~0x027000ffu)|0x0200003eu;
+        *(volatile uint32_t *)(c->mmio+0x832c)=mask&~7u;
+        __asm__ volatile("mfence":::"memory");
+    }
+    x->quiet=wifi_tx_mapping(x)&&wifi_reg(c,0x981c)==0&&
+        (wifi_reg(c,0x8048)&0x027000ffu)==0x0200003eu&&!(wifi_reg(c,0x832c)&7u);
+    return x->quiet&&wifi_tx_drained(x);
+}
+enum ar9287_tx_result ar9287_pci_tx_auth(const struct ar9287_rom *rom,
+    const struct ar9287_fresh_beacon *fresh,unsigned chain,unsigned power,
+    unsigned sequence,unsigned airtime,ar9287_live_tx_permit permit,void *arg,
+    struct ar9287_tx_trace *t){
+    if(!t)return AR_TX_REFUSED;
+    *t=(struct ar9287_tx_trace){.phase=AR_TX_PREFLIGHT};
+    static unsigned attempted;
+    const struct pci_device *d=wifi_tx_device;
+    struct wifi_tx_context x={.fresh=&wifi_tx_fresh,.permit=permit,.permit_ctx=arg};
+    if(attempted||wifi_ini_device||!d||!rom||!fresh||!permit||!fresh->generation||
+       fresh->generation!=wifi_tx_fresh.generation||fresh->captured_ticks!=wifi_tx_fresh.captured_ticks||
+       fresh->bytes!=wifi_tx_fresh.bytes||fresh->bytes>sizeof(fresh->frame)||
+       !wifi_tx_equal(fresh->frame,wifi_tx_fresh.frame,fresh->bytes)||
+       !wifi_tx_equal(&fresh->peer,&wifi_tx_fresh.peer,sizeof(fresh->peer))||
+       timer_ticks()-fresh->captured_ticks>1000||
+       !ar9287_board_decode(rom,&x.board)||!wifi_rx_cacheline(&x.cacheline))return AR_TX_REFUSED;
+    unsigned ch=fresh->peer.channel;
+    /* ath9k computetxtime: OFDM SIFS 16 + preamble 20 +
+     * ceil((22 + 8*(30+4))/24)*4 = 88us at 6 Mbps. */
+    if((chain!=1&&chain!=2)||!(chain&x.board.tx_mask)||!power||power>63||sequence>4095||
+       airtime!=88||!ar9287_channel_plan(rom,ch,&x.channel)||
+       !wifi_tx_equal(rom->mac,fresh->peer.station,6))return AR_TX_REFUSED;
+    unsigned b=d->bus,s=d->slot,f=d->function;
+    uint32_t cmd=config(b,s,f,4),bar=config(b,s,f,0x10),hi=config(b,s,f,0x14);
+    if(cmd==UINT32_MAX||(cmd&0x406u)!=0x402u||bar!=wifi_reset_bar||hi!=wifi_reset_hi||
+       !passive_d0(b,s,f,cmd)||pci_endpoint_pending(d)!=0)return AR_TX_REFUSED;
+    attempted=1;
+    volatile uint8_t *mmio=vm_mmio_map_ar9287_ini(bar&~15u);
+    if(!mmio){wifi_tx_device=NULL;return AR_TX_REFUSED;}
+    x.c=(struct wifi_rom_context){.d=d,.mmio=mmio,.cmd=cmd,.bar=bar,.hi=hi,
+        .srev=0x001812ff,.start=timer_ticks(),.gate=AR_GATE_OK};
+    enum ar9287_tx_result result=AR_TX_REFUSED;
+    /* Read RF-silent mapping from validated EEPROM, not user input.
+     * Radio sampling here cannot use the passive idle-only helper. */
+    x.pin=(x.board.rf_silent>>2)&7u;x.active_low=(x.board.rf_silent>>1)&1u;
+    if(!(x.board.rf_silent&1u)||x.board.rf_silent==UINT16_MAX||!wifi_tx_mapping(&x))goto out;
+    x.phys=pmm_alloc_contiguous(0x100000,PMM_LOW_LIMIT,2);
+    if(!x.phys||!vm_dma_identity_wb(x.phys,2))goto out;
+    x.plan=(struct ar9287_tx_plan){.desc_phys=(uint32_t)x.phys,.buf_phys=(uint32_t)(x.phys+4096),
+        .channel=ch,.chain=chain,.power=power,.sequence=sequence,.airtime=airtime};
+    for(unsigned i=0;i<6;i++){x.plan.station[i]=fresh->peer.station[i];x.plan.bssid[i]=fresh->peer.ap[i];}
+    uint8_t *mem=(uint8_t *)(uintptr_t)x.phys;
+    for(unsigned i=0;i<8192;i++)mem[i]=0xa5;
+    struct ar9287_tx_io io={&x,wifi_tx_guard,wifi_tx_arena,wifi_tx_read,wifi_tx_write,
+        wifi_tx_master,wifi_tx_drained,wifi_tx_sync,wifi_tx_wait,wifi_tx_isolate};
+    result=ar9287_tx_run(&x.plan,(struct ar9287_tx_desc *)mem,mem+4096,&io,t);
+out:
+    if(result==AR_TX_REFUSED&&!t->isolated){
+        t->quarantine=1;t->isolated=wifi_tx_isolate(&x);t->rf_quiet=x.quiet;
+    }
+    wifi_tx_device=NULL;vm_mmio_unmap();return result;
 }
 
 /* Link-only ownership handoff. Do not reset the whole multifunction chip,

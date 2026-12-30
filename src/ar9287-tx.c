@@ -1,6 +1,6 @@
 /* Independent implementation of AR9002 register/descriptor facts:
  * Linux ath9k mac.h, ar9002_mac.c, reg.h and mac.c.
- * No physical MMIO backend is authorized by this module. */
+ * Physical MMIO is restricted by the independent backend. */
 #include "ar9287-tx.h"
 #include <stddef.h>
 #define TXDP(q) (0x0800u+4u*(q))
@@ -267,4 +267,44 @@ enum ar9287_tx_result ar9287_tx_run_handshake(const struct ar9287_tx_plan *p,
         for(unsigned i=0;i<n;i++)frame[i]=wire[i];
     }
     return run(p,d,f,io,t,&expected,frame,n,authorize);
+}
+
+/* Independently checked against ath9k v6.12 reg.h and mac.c. A
+ * read-modify-write must preserve bits outside the queue policy mask. */
+int ar9287_tx_reg_readable(unsigned r){
+    if(r&3u)return 0;
+    return (r>=0x800&&r<=0x824)||(r>=0xa00&&r<=0xa24)||
+        (r>=0x1000&&r<=0x1024)||r==0x840||r==0x880||
+        r==0x1040||r==0x1080||r==0x8c0||r==0x900||
+        r==0x10c0||r==0x9c0||r==0x1100;
+}
+int ar9287_tx_reg_writable(const struct ar9287_tx_plan *p,unsigned master,
+                          unsigned r,uint32_t before,uint32_t value){
+    if(!plan_valid(p)||before==UINT32_MAX||!ar9287_tx_reg_readable(r)||master>1)return 0;
+    if(r==TXE)return master&&value==1&&!(before&QMASK);
+    if(r==TXD)return master&&value<=1;
+    if(master)return 0;
+    if(r==TXDP(0))return value==0||value==p->desc_phys;
+    uint32_t mask=0,expected=0;
+    if(r>=0x1000&&r<=0x1024){
+        mask=QMASK;
+        if(r==0x1000&&((value&mask)==1))expected=1;
+    }else switch(r){
+    case 0x1040:mask=0x0fffffff;expected=15u|(1023u<<10)|(2u<<20);break;
+    case 0x1080:mask=0x000fff0f;expected=1u|(1u<<8)|(1u<<14);break;
+    case 0x08c0:mask=UINT32_MAX;break;
+    case 0x0900:mask=0x01ffffff;break;
+    case 0x10c0:mask=0x001fffff;break;
+    case 0x09c0:mask=0xfff;expected=0x800;break;
+    case 0x1100:mask=0x00ffd3ff;expected=0x1102;break;
+    default:return 0;
+    }
+    return value==((before&~mask)|expected);
+}
+int ar9287_tx_pcu_ready(uint32_t diag,uint32_t cr,uint32_t rxdp,uint32_t filter){
+    /* AR_DIAG_RX_DIS/ABORT prevent incoming ACK frames; do not
+     * confuse automatic ACK generation (bit 1) with ACK reception.
+     * No host receive buffer or filter is enabled in this transaction. */
+    return diag!=UINT32_MAX&&cr!=UINT32_MAX&&
+        (diag&0x327000ffu)==0x1eu&&!(cr&0x24u)&&!rxdp&&!filter;
 }
