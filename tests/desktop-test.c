@@ -107,7 +107,26 @@ static void wifi_indicator_tests(struct desktop *d){
     assert(desktop_set_wifi_radio(d,AR_RADIO_ON)&&!wifi_slash_pixels(d));
     assert(desktop_set_wifi_radio(d,AR_RADIO_OFF)&&wifi_slash_pixels(d)>0);
     assert(desktop_set_wifi(d,DESKTOP_WIFI_ABSENT,0,0)&&wifi_slash_pixels(d)>0);
-    puts("PASS: Wi-Fi slash follows confirmed radio off, not connection or scan failure");
+    assert(desktop_set_wifi(d,DESKTOP_WIFI_BACKEND_PENDING,13,0));
+    assert(desktop_set_wifi_radio(d,AR_RADIO_ON));
+    d->wifi.open=1;
+    assert(desktop_key(d,'t')==DESKTOP_WIFI_POWER);
+    assert(desktop_set_wifi_disabled(d,1)&&wifi_slash_pixels(d)>0);
+    assert(d->wifi.radio==AR_RADIO_ON&&d->wifi.state==DESKTOP_WIFI_BACKEND_PENDING);
+    assert(desktop_key(d,'\n')==DESKTOP_NONE&&desktop_key(d,'r')==DESKTOP_NONE);
+    int speed=d->pointer_speed,mx=d->mx,my=d->my;d->pointer_speed=1;
+    assert(point(d,d->w-320+260,d->h-388+52,1)==DESKTOP_NONE);
+    point(d,d->mx,d->my,0);
+    assert(point(d,d->w-320+240,d->h-388+18,1)==DESKTOP_WIFI_POWER);
+    point(d,d->mx,d->my,0);
+    point(d,mx,my,0);d->pointer_speed=speed;
+    assert(desktop_set_wifi_disabled(d,0)&&!wifi_slash_pixels(d));
+    assert(desktop_key(d,'\n')==DESKTOP_WIFI_SCAN);
+    assert(desktop_key(d,27)==DESKTOP_WIFI_CLOSE);
+    assert(desktop_set_wifi(d,DESKTOP_WIFI_ABSENT,0,0));
+    /* Glyph is not rendered as the fallback question mark. */
+    assert(console_glyph_row('@',2)==23&&console_glyph_row('@',2)!=console_glyph_row('?',2));
+    puts("PASS: Wi-Fi slash follows software policy or confirmed radio off, not connection or scan failure");
 }
 int main(void){
     struct rtc_time t;
@@ -454,6 +473,14 @@ int main(void){
     point(&d,d.mx,d.my,0);
     capture(&d,"build/desktop-wifi-selected.ppm");
     password_tests(&d);
+    /* Disable revokes password focus and access; cached scan may be
+     * viewed again only after software re-enable. */
+    assert(desktop_key(&d,'\n')==DESKTOP_REDRAW);
+    assert(desktop_key(&d,'@')==DESKTOP_REDRAW&&d.wifi.password.bytes[0]=='@');
+    assert(desktop_set_wifi_disabled(&d,1)&&d.wifi.password.state==WIFI_PASSWORD_CLOSED);
+    password_bytes_clear(&d);
+    assert(d.wifi.results.count==7&&desktop_key(&d,'\n')==DESKTOP_NONE);
+    assert(desktop_set_wifi_disabled(&d,0)&&d.wifi.results.count==7);
     assert(desktop_key(&d,'\n')==DESKTOP_REDRAW);
     type_test_key(&d,"test-secret");
     struct ar9287_scan_result invalid_wifi=results;

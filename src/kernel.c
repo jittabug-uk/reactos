@@ -452,11 +452,13 @@ static unsigned wifi_ini_claimed;
 static int wifi_ini_ready;
 static struct ar9287_ini_trace wifi_ini_trace;
 static struct ar9287_campaign wifi_campaign;
+static int wifi_software_disabled;
 static struct ar9287_scan_result wifi_results;
 static unsigned wifi_mask_count(unsigned mask){
     unsigned n=0;while(mask){n+=mask&1u;mask>>=1;}return n;
 }
 static void shell_wifirom(void){
+    if(wifi_software_disabled){logstr("WIFIROM REFUSED: WI-FI DISABLED BY OS\n");return;}
     if(wifi_cached_rom.valid){logstr("[OK] AR9287 EEPROM ALREADY CACHED THIS BOOT\n");return;}
     wifi_rom_claimed=1;
     struct ar9287_rom rom={0};
@@ -1546,6 +1548,7 @@ static void desktop_wifi_refresh(void){
         state=wifi_campaign.state==AR_CAMPAIGN_RUNNING?DESKTOP_WIFI_SCANNING:
             wifi_campaign.state==AR_CAMPAIGN_DONE?DESKTOP_WIFI_RESULTS:DESKTOP_WIFI_FAILED;
     }
+    desktop_set_wifi_disabled(&workspace,wifi_software_disabled);
     desktop_set_wifi_radio(&workspace,found&&wifi_cached_rom.valid?wifi_cached_rom.radio.state:AR_RADIO_UNKNOWN);
     if(!desktop_set_wifi(&workspace,state,count,state==DESKTOP_WIFI_RESULTS?&wifi_results:0)){
         desktop_set_wifi(&workspace,DESKTOP_WIFI_FAILED,0,0);
@@ -1589,6 +1592,7 @@ static void desktop_wifi_cancel(void){
  * channels, and keyboard/close events can cancel before the next one. */
 static int desktop_wifi_step(void){
     if(wifi_campaign.state!=AR_CAMPAIGN_RUNNING)return 0;
+    if(wifi_software_disabled){desktop_wifi_cancel();return 1;}
     enum ar9287_campaign_state state=ar9287_campaign_step(&wifi_cached_rom,&wifi_campaign,
         desktop_wifi_receive,0);
     field("PASSIVE SURVEY CHANNEL: ",wifi_campaign.channel);
@@ -1615,6 +1619,18 @@ static int desktop_wifi_step(void){
 }
 static void desktop_log(enum desktop_event ev){
     desktop_browser_event(ev);
+    if(ev==DESKTOP_WIFI_POWER){
+        if(workspace.wifi.state==DESKTOP_WIFI_ABSENT)return;
+        wifi_software_disabled=!wifi_software_disabled;
+        if(wifi_software_disabled)desktop_wifi_cancel();
+        desktop_wifi_refresh();
+        logstr(wifi_software_disabled?"WI-FI DISABLED BY OS; NO NEW WIRELESS ACTIVITY\n":
+            "WI-FI ENABLED BY OS; HARDWARE AND ONE-SURVEY GATES STILL APPLY\n");
+        return;
+    }
+    if(ev==DESKTOP_WIFI_SCAN&&wifi_software_disabled){
+        logstr("DESKTOP WIFI SCAN REFUSED: WI-FI DISABLED BY OS\n");return;
+    }
     if(ev==DESKTOP_WIFI_SCAN&&network_autostart_claim(&wifi_rom_claimed,wifi_cached_rom.valid,
        auto_endpoint(0x168c,0x002e,0x80))){
         logstr("DESKTOP WIFI CALIBRATION PREPARATION\n");
@@ -1844,7 +1860,7 @@ static void command_execute(char *line){
         logstr("DISCONNECT ETHERNET FIRST (NETDOWN)\n");return;
     }
     if(next_word(&args)){logstr("UNEXPECTED COMMAND ARGUMENT\n");return;}
-    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO BCMLINK BCMDMA BCMNET IPCONFIG PING NETSTAT DNS TCPCONNECT HTTPGET HTTPREAD HTTPSGET UDPSEND NETDOWN WIFIINFO WIFIROM WIFISCAN CANCEL ABOUT CLEAR HALT\n");
+    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO BCMLINK BCMDMA BCMNET IPCONFIG PING NETSTAT DNS TCPCONNECT HTTPGET HTTPREAD HTTPSGET UDPSEND NETDOWN WIFIINFO WIFIROM WIFISCAN KEYMAP CANCEL ABOUT CLEAR HALT\n");
     else if(equal(cmd,"mem"))shell_memory();
     else if(equal(cmd,"ticks")){logstr("PIT TICKS: ");logdec(timer_ticks());emit('\n');}
     else if(equal(cmd,"cpu"))log_cpu();
@@ -1858,6 +1874,13 @@ static void command_execute(char *line){
     else if(equal(cmd,"netstat"))shell_netstat();
     else if(equal(cmd,"httpread"))shell_httpread();
     else if(equal(cmd,"netdown"))bcm_session_close(1);
+    else if(equal(cmd,"keymap")){
+        if(equal(args,"uk"))keyboard_set_layout(KEYBOARD_UK);
+        else if(equal(args,"us"))keyboard_set_layout(KEYBOARD_US);
+        else if(*args){logstr("USAGE: KEYMAP UK OR KEYMAP US\n");return;}
+        logstr(keyboard_get_layout()==KEYBOARD_UK?"KEYBOARD: UK (SHIFT + APOSTROPHE FOR @)\n":
+            "KEYBOARD: US (SHIFT + 2 FOR @)\n");
+    }
     else if(equal(cmd,"wifiinfo"))shell_wifiinfo();
     else if(equal(cmd,"wifirom"))shell_wifirom();
     else if(equal(cmd,"wifiscan"))shell_wifiscan();

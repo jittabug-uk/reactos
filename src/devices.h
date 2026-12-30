@@ -4,6 +4,11 @@
 extern uintptr_t irq_stubs[16];
 int legacy_devices_init(void);
 uint64_t timer_ticks(void);
+enum keyboard_layout { KEYBOARD_UK, KEYBOARD_US };
+struct keyboard_decoder { uint8_t shifts,caps,extended,pause_bytes; };
+int keyboard_decode(struct keyboard_decoder *,enum keyboard_layout,uint8_t);
+void keyboard_set_layout(enum keyboard_layout);
+enum keyboard_layout keyboard_get_layout(void);
 int keyboard_read(void); /* -1 when no key */
 void keyboard_discard(void); /* clear queued bytes without controller access */
 void hardware_irq(uint64_t irq);

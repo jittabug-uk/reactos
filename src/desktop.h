@@ -32,7 +32,7 @@ enum desktop_event {DESKTOP_NONE,DESKTOP_REDRAW,DESKTOP_SYSTEM,DESKTOP_NOTES,
  DESKTOP_APPEARANCE,DESKTOP_MOVED,DESKTOP_CLOSED,DESKTOP_WALLPAPER,DESKTOP_QUIT,DESKTOP_CURSOR,DESKTOP_SPEED,DESKTOP_START,DESKTOP_APPS_OPEN,DESKTOP_APP_INSTALLED,
  DESKTOP_APP_OPEN,DESKTOP_APP_REMOVED,DESKTOP_APP_REFUSED,DESKTOP_APP_INCREMENT,DESKTOP_STORAGE_OPEN,DESKTOP_STORAGE_SCAN,DESKTOP_STORAGE_USB,DESKTOP_STORAGE_ENTRY,DESKTOP_STORAGE_BACK,DESKTOP_MINIMIZED,DESKTOP_MAXIMIZED,DESKTOP_RESTORED,DESKTOP_SHOW_DESKTOP,DESKTOP_RESTORE_DESKTOP,DESKTOP_DEVICES,DESKTOP_OVERVIEW,DESKTOP_APP_IMPORTED,DESKTOP_IMPORT_REFUSED,DESKTOP_APP_STORE_OPEN,DESKTOP_APP_STORE_DISK,DESKTOP_APP_STORE_PART,
  DESKTOP_APP_STORE_LOAD,DESKTOP_APP_STORE_SAVE,DESKTOP_APP_STORE_CONFIRM,DESKTOP_APP_STORE_CANCEL,
- DESKTOP_SCALE_CHANGED,DESKTOP_SCALE_REFUSED,DESKTOP_BROWSER_OPEN,DESKTOP_BROWSER_GO,DESKTOP_BROWSER_STOP,DESKTOP_WIFI_OPEN,DESKTOP_WIFI_CLOSE,DESKTOP_WIFI_SCAN};
+ DESKTOP_SCALE_CHANGED,DESKTOP_SCALE_REFUSED,DESKTOP_BROWSER_OPEN,DESKTOP_BROWSER_GO,DESKTOP_BROWSER_STOP,DESKTOP_WIFI_OPEN,DESKTOP_WIFI_CLOSE,DESKTOP_WIFI_SCAN,DESKTOP_WIFI_POWER};
 struct desktop_rect {unsigned x,y,w,h;};
 struct desktop_window {int x,y,w,h,open,minimized,maximized,rx,ry,rw,rh;};
 enum desktop_wifi_state {
@@ -64,7 +64,7 @@ struct desktop_wifi {
     struct ar9287_phy_trace phy;
     struct ar9287_rx_trace rx;
     struct desktop_wifi_password password;
-    int open;
+    int open,disabled; /* software policy, not a hardware RF switch */
 };
 struct desktop {
     int w,h,mx,my,active,drag,dx,dy,buttons,wallpaper,pointer_speed;
@@ -90,6 +90,7 @@ int desktop_init(struct desktop *d,unsigned width,unsigned height,unsigned mem,u
 int desktop_set_network(struct desktop *,unsigned,const uint8_t [4]);
 unsigned desktop_wifi_signal_bars(uint8_t raw);
 void desktop_wifi_password_clear(struct desktop *);
+int desktop_set_wifi_disabled(struct desktop *,int);
 int desktop_set_wifi_radio(struct desktop *,enum ar9287_radio_state);
 int desktop_set_wifi(struct desktop *,enum desktop_wifi_state,unsigned,
                      const struct ar9287_scan_result *);

@@ -2510,3 +2510,36 @@ and the exact channel 11 CR 0x24 permanent refusal plus a delayed
 PCU/RXE transition that succeeds only after proper shutdown ordering.
 The exact cause of the physical RXE stall and hardware switch
 transitions remain to be verified on the Acer.
+
+### Build 90: physical passive survey milestone, UK keyboard and software Wi-Fi switch
+
+Physical Build 89 on the Acer completed all 13 channels, found 24
+access points, accepted 53 beacons and counted 40 drops, with wired
+DHCP still leased. Live passive scanning and the unslashed indicator
+are now hardware-confirmed; this is not association, WPA2 or IP over Wi-Fi.
+
+The translated PS/2 keyboard now defaults to UK ISO ASCII punctuation:
+Shift+apostrophe = @, Shift+2 = double quote, ISO extra key =
+backslash/pipe, and the key next to Enter = hash/tilde. The shell
+KEYMAP UK / KEYMAP US commands retain both layouts for this boot;
+the existing US combination Shift+2 = @ remains available in US mode.
+The console includes a real @ glyph. Non-ASCII pound and not signs
+are not silently substituted in passwords; Unicode input is future work.
+
+The Wi-Fi panel has TURN OFF / TURN ON (T in the panel). This is a
+same-boot software authorization switch, independent of the physical
+RF GPIO: off blocks new scan/preparation, clears credential input,
+and cancels a running survey between safely isolated channel sessions.
+The icon is crossed out when software-disabled or physical RF-off.
+The panel explicitly distinguishes software disable from the physical
+switch, and shows no cached network list while disabled. Re-enabling
+does not authorize new DMA, override RF-off, clear quarantine, or bypass
+the one-survey-per-boot guard. Ethernet is unaffected. The Acer Fn+F3
+event is not yet supported: its actual firmware notification path
+must be identified before any ACPI/WMI/EC control is attempted.
+Do not intercept the ordinary F3 desktop function or invent an EC write.
+
+Host regressions exercise raw Set-1 UK and US scan codes, Shift/Caps
+Lock, extended keys, @, the extra ISO key, unsupported non-ASCII,
+and red-slash/scan/password gating independently of RF GPIO. The
+physical keyboard and software toggle still require testing on Acer.

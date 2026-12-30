@@ -4,7 +4,8 @@
 static volatile uint64_t ticks;
 static volatile unsigned head,tail;
 static char queue[128];
-static uint8_t shifts,caps,extended,pause_bytes;
+static struct keyboard_decoder decoder;
+static enum keyboard_layout layout=KEYBOARD_UK;
 static int keyboard_present;
 static int mouse_present;
 static unsigned mouse_head,mouse_tail,mouse_byte;
@@ -59,8 +60,7 @@ static const char keys[128]={
  [0x17]='i',[0x18]='o',[0x19]='p',[0x1a]='[',[0x1b]=']',[0x1c]='\n',[0x1e]='a',[0x1f]='s',[0x20]='d',[0x21]='f',
  [0x22]='g',[0x23]='h',[0x24]='j',[0x25]='k',[0x26]='l',[0x27]=';',[0x28]='\'',[0x29]='`',[0x2b]='\\',
  [0x2c]='z',[0x2d]='x',[0x2e]='c',[0x2f]='v',[0x30]='b',[0x31]='n',[0x32]='m',[0x33]=',',[0x34]='.',[0x35]='/',[0x39]=' '};
-/* Set-1 US punctuation pairs; Shift is required for URL colon and query
- * characters. Existing letter/Caps Lock and control keys are unchanged. */
+/* Set-1 US base punctuation; UK ASCII differences are handled explicitly. */
 static const char shifted[128]={
  [0x02]='!',[0x03]='@',[0x04]='#',[0x05]='$',[0x06]='%',[0x07]='^',[0x08]='&',[0x09]='*',[0x0a]='(',[0x0b]=')',
  [0x0c]='_',[0x0d]='+',[0x1a]='{',[0x1b]='}',[0x27]=':',[0x28]='"',[0x29]='~',[0x2b]='|',
@@ -69,30 +69,62 @@ static void enqueue(char c){
     unsigned next=(head+1)%sizeof(queue);
     if(next!=tail){queue[head]=c;__asm__ volatile("":::"memory");head=next;}
 }
-static void scancode(uint8_t b){
-    if(pause_bytes){pause_bytes--;return;}
-    if(b==0xe1){pause_bytes=5;return;}
-    if(b==0xe0){extended=1;return;}
-    if(extended){extended=0;
-        if(b==0x1c)enqueue('\n');
-        else if(b==0x48)enqueue((char)DESKTOP_KEY_UP);
-        else if(b==0x50)enqueue((char)DESKTOP_KEY_DOWN);
-        else if(b==0x4b)enqueue((char)DESKTOP_KEY_LEFT);
-        else if(b==0x4d)enqueue((char)DESKTOP_KEY_RIGHT);
-        return;
+/* Translate complete Set-1 events, including the ISO extra key.
+ * Non-ASCII UK pound/not signs are deliberately not substituted into
+ * passwords or commands; the current input ABI is printable ASCII. */
+int keyboard_decode(struct keyboard_decoder *d,enum keyboard_layout map,uint8_t b){
+    if(!d||(map!=KEYBOARD_UK&&map!=KEYBOARD_US))return -1;
+    if(d->pause_bytes){d->pause_bytes--;return -1;}
+    if(b==0xe1){d->pause_bytes=5;return -1;}
+    if(b==0xe0){d->extended=1;return -1;}
+    if(d->extended){d->extended=0;
+        switch(b){
+        case 0x1c:return '\n';
+        case 0x48:return DESKTOP_KEY_UP;
+        case 0x50:return DESKTOP_KEY_DOWN;
+        case 0x4b:return DESKTOP_KEY_LEFT;
+        case 0x4d:return DESKTOP_KEY_RIGHT;
+        default:return -1;
+        }
     }
-    if(b>=0x3b&&b<=0x44){enqueue((char)(DESKTOP_KEY_F1+b-0x3b));return;}
-    if(b==0x57){enqueue((char)DESKTOP_KEY_F11);return;}
-    if(b==0x58){enqueue((char)DESKTOP_KEY_F12);return;}
-    if(b==0x2a){shifts|=1;return;}if(b==0x36){shifts|=2;return;}
-    if(b==0xaa){shifts&=(uint8_t)~1;return;}if(b==0xb6){shifts&=(uint8_t)~2;return;}
-    if(b==0x3a){caps^=1;return;}
-    if(b&0x80)return;
+    if(b>=0x3b&&b<=0x44)return DESKTOP_KEY_F1+b-0x3b;
+    if(b==0x57)return DESKTOP_KEY_F11;
+    if(b==0x58)return DESKTOP_KEY_F12;
+    if(b==0x2a){d->shifts|=1;return -1;}
+    if(b==0x36){d->shifts|=2;return -1;}
+    if(b==0xaa){d->shifts&=(uint8_t)~1;return -1;}
+    if(b==0xb6){d->shifts&=(uint8_t)~2;return -1;}
+    if(b==0x3a){d->caps^=1;return -1;}
+    if(b&0x80)return -1;
+    if(map==KEYBOARD_UK){
+        switch(b){
+        case 0x03:if(d->shifts)return '"';break;
+        case 0x04:if(d->shifts)return -1;break;
+        case 0x28:if(d->shifts)return '@';break;
+        case 0x29:if(d->shifts)return -1;break;
+        case 0x2b:return d->shifts?'~':'#';
+        case 0x56:return d->shifts?'|':'\\';
+        default:break;
+        }
+    }
     char c=keys[b];
-    if(c>='a'&&c<='z'){if((shifts!=0)^caps)c-=32;}
-    else if(shifts&&shifted[b])c=shifted[b];
-    if(c)enqueue(c);
+    if(c>='a'&&c<='z'){if((d->shifts!=0)^d->caps)c-=32;}
+    else if(d->shifts&&shifted[b])c=shifted[b];
+    return c?(unsigned char)c:-1;
 }
+static void scancode(uint8_t b){
+    int key=keyboard_decode(&decoder,layout,b);
+    if(key>=0)enqueue((char)key);
+}
+void keyboard_set_layout(enum keyboard_layout next){
+    if(next!=KEYBOARD_UK&&next!=KEYBOARD_US)return;
+    uint64_t flags;
+    __asm__ volatile("pushfq;pop %0;cli":"=r"(flags)::"memory");
+    layout=next;
+    decoder=(struct keyboard_decoder){0};
+    if(flags&(1u<<9))__asm__ volatile("sti":::"memory");
+}
+enum keyboard_layout keyboard_get_layout(void){return layout;}
 static void mouse_packet(uint8_t b){
     if(!mouse_byte&&!(b&8))return;
     packet[mouse_byte++]=b;
@@ -166,7 +198,7 @@ int mouse_read(struct mouse_event *event){
     return found;
 }
 int legacy_devices_init(void){
-    ticks=0;head=tail=0;mouse_present=0;mouse_head=mouse_tail=mouse_byte=0;shifts=caps=extended=pause_bytes=0;
+    ticks=0;head=tail=0;mouse_present=0;mouse_head=mouse_tail=mouse_byte=0;decoder=(struct keyboard_decoder){0};layout=KEYBOARD_UK;
     /* Mask IRQs before changing firmware controller settings. */
     out(0x21,0xff);out(0xa1,0xff);
     keyboard_present=ps2_init();

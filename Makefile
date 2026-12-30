@@ -61,6 +61,8 @@ $(BUILD)/console-test: tests/console-test.c src/console.c src/console.h $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/console-test.c src/console.c $(BUILD)/logo.o -o $@
 $(BUILD)/install-test: tests/install-test.c src/install.c src/install.h src/volume.c src/volume.h | $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/install-test.c src/install.c src/volume.c -o $@
+$(BUILD)/keyboard-test: tests/keyboard-test.c src/devices.c src/devices.h src/desktop.h | $(BUILD)
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/keyboard-test.c src/devices.c -o $@
 $(BUILD)/desktop-test: tests/desktop-test.c src/desktop.c src/browser.c src/browser.h src/desktop.h src/ar9287-scan.h src/ar9287-eeprom.h src/apps.c src/apps.h src/rtc.c src/rtc.h src/console.c src/console.h $(BUILD)/logo.o | $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/desktop-test.c src/desktop.c src/browser.c src/apps.c src/rtc.c src/console.c $(BUILD)/logo.o -o $@
 $(BUILD)/fatread-test: tests/fatread-test.c src/fatread.c src/fatread.h src/volume.c src/volume.h | $(BUILD)
@@ -85,7 +87,7 @@ $(BUILD)/browser-test: tests/browser-test.c src/browser.c src/browser.h | $(BUIL
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/browser-test.c src/browser.c -o $@
 $(BUILD)/wpa2-test: tests/wpa2-test.c src/wpa2.c src/wpa2.h | $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/wpa2-test.c src/wpa2.c -lcrypto -o $@
-test: $(BUILD)/ar9287-tx-test $(BUILD)/wpa2-test $(BUILD)/browser-test $(BUILD)/ar9287-scan-test $(BUILD)/bcm57785-reset-test $(BUILD)/ar9287-eeprom-test $(BUILD)/bcm57785-hw-test $(BUILD)/bcm57785-control-test $(BUILD)/bcm57785-rings-test $(BUILD)/usb-hub-test $(BUILD)/rtl8139-test $(BUILD)/network-test $(BUILD)/appstore-test $(BUILD)/NINJAAPP.BIN $(BUILD)/fatread-test $(BUILD)/desktop-test $(BUILD)/install-test $(BUILD)/console-test $(BUILD)/logstore-test $(BUILD)/NINJALOG.BIN $(BUILD)/ntfs-test $(BUILD)/kernel.elf $(BUILD)/report-test $(BUILD)/memory-test $(BUILD)/partition-test $(BUILD)/fat32-test $(BUILD)/recipe-test
+test: $(BUILD)/keyboard-test $(BUILD)/ar9287-tx-test $(BUILD)/wpa2-test $(BUILD)/browser-test $(BUILD)/ar9287-scan-test $(BUILD)/bcm57785-reset-test $(BUILD)/ar9287-eeprom-test $(BUILD)/bcm57785-hw-test $(BUILD)/bcm57785-control-test $(BUILD)/bcm57785-rings-test $(BUILD)/usb-hub-test $(BUILD)/rtl8139-test $(BUILD)/network-test $(BUILD)/appstore-test $(BUILD)/NINJAAPP.BIN $(BUILD)/fatread-test $(BUILD)/desktop-test $(BUILD)/install-test $(BUILD)/console-test $(BUILD)/logstore-test $(BUILD)/NINJALOG.BIN $(BUILD)/ntfs-test $(BUILD)/kernel.elf $(BUILD)/report-test $(BUILD)/memory-test $(BUILD)/partition-test $(BUILD)/fat32-test $(BUILD)/recipe-test
 	cd third_party/lwip && sha256sum -c SOURCE-SHA256.txt
 	$(BUILD)/usb-hub-test
 	$(BUILD)/bcm57785-rings-test
@@ -98,6 +100,7 @@ test: $(BUILD)/ar9287-tx-test $(BUILD)/wpa2-test $(BUILD)/browser-test $(BUILD)/
 	$(BUILD)/wpa2-test
 	$(BUILD)/network-test
 	$(BUILD)/rtl8139-test
+	$(BUILD)/keyboard-test
 	$(BUILD)/desktop-test
 	$(BUILD)/browser-test
 	$(BUILD)/fatread-test

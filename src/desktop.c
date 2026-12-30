@@ -212,7 +212,7 @@ void desktop_wifi_password_clear(struct desktop *d){
 }
 static const struct ar9287_ap *wifi_selected_ap(const struct desktop *d){
     int at=d->wifi.selected;
-    if(d->wifi.state!=DESKTOP_WIFI_RESULTS||at<0||
+    if(d->wifi.disabled||d->wifi.state!=DESKTOP_WIFI_RESULTS||at<0||
        (unsigned)at>=d->wifi.results.count||(unsigned)at>=AR9287_AP_MAX)return 0;
     return &d->wifi.results.aps[at];
 }
@@ -272,6 +272,11 @@ static enum desktop_event wifi_password_key(struct desktop *d,int key){
 }
 /* UI copies validated bounded snapshots; stale lists are cleared when
  * no verified results exist, including failed and pending scans. */
+int desktop_set_wifi_disabled(struct desktop *d,int disabled){
+    if(!d||d->wifi.disabled==!!disabled)return 0;
+    desktop_wifi_password_clear(d);
+    d->wifi.disabled=!!disabled;return 1;
+}
 int desktop_set_wifi_radio(struct desktop *d,enum ar9287_radio_state state){
     if(!d||(unsigned)state>AR_RADIO_ON||d->wifi.radio==state)return 0;
     d->wifi.radio=state;return 1;
@@ -631,7 +636,7 @@ static int task_step(const struct desktop *d){return min(86,(d->w-136-102-(d->w>
 static int wifi_x(const struct desktop *d){return d->w-WIFI_PANEL_W-8;}
 static int wifi_y(const struct desktop *d){return d->h-36-WIFI_PANEL_H-4;}
 static void wifi_symbol(const struct desktop *d,int x,int y,uint32_t color){
-    int disabled=d->wifi.state==DESKTOP_WIFI_ABSENT||d->wifi.radio==AR_RADIO_OFF;
+    int disabled=d->wifi.disabled||d->wifi.state==DESKTOP_WIFI_ABSENT||d->wifi.radio==AR_RADIO_OFF;
     /* Three stepped 5x7-style arcs and a dot; no implication of measured link. */
     rect(d,x+3,y,12,2,color);rect(d,x+1,y+2,4,2,color);rect(d,x+13,y+2,4,2,color);
     rect(d,x,y+4,3,2,color);rect(d,x+15,y+4,3,2,color);
@@ -734,9 +739,16 @@ static void draw_wifi(const struct desktop *d){
     rect(d,x+3,y+3,WIFI_PANEL_W-6,34,title_colors[d->wallpaper]);
     wifi_symbol(d,x+13,y+12,WHITE);label(d,x+42,y+12,"WI-FI",2,WHITE);
     button(d,x+WIFI_PANEL_W-32,y+8,24,22,"X");
-    label(d,x+14,y+45,"WIRELESS: NOT CONNECTED",1,INK);
+    if(v->state!=DESKTOP_WIFI_ABSENT)button(d,x+WIFI_PANEL_W-108,y+8,68,22,v->disabled?"TURN ON":"TURN OFF");
+    label(d,x+14,y+45,v->disabled?"WI-FI DISABLED BY OS":"WIRELESS: NOT CONNECTED",1,INK);
     label(d,x+14,y+60,v->radio==AR_RADIO_ON?"RF SWITCH: ON":
         v->radio==AR_RADIO_OFF?"RF SWITCH: OFF":"RF SWITCH: UNKNOWN",1,MUTED);
+    if(v->disabled){
+        label(d,x+14,y+80,"NEW WIRELESS ACTIVITY BLOCKED",1,INK);
+        label(d,x+14,y+94,"PHYSICAL RF SWITCH UNCHANGED",1,MUTED);
+        label(d,x+14,y+WIFI_PANEL_H-16,"T: TURN ON  ESC: CLOSE",1,MUTED);
+        return;
+    }
     if(v->state==DESKTOP_WIFI_RESULTS)label(d,x+WIFI_PANEL_W-76,y+50,"CACHED",1,MUTED);
     else button(d,x+WIFI_PANEL_W-82,y+41,66,24,v->state==DESKTOP_WIFI_SCANNING?"CANCEL":"SCAN");
     const char *status,*detail;
@@ -997,7 +1009,7 @@ const uint32_t *desktop_render(const struct desktop *d){
     }
     if(d->w>=760)label(d,d->w-222,bar+15,d->network_state==2?"NET: LEASED":d->network_state==1?"NET: DHCP":"NET: OFFLINE",1,INK);
     button(d,d->w-136,bar+5,28,26,"");
-    wifi_symbol(d,d->w-131,bar+10,d->wifi.radio==AR_RADIO_ON?INK:MUTED);
+    wifi_symbol(d,d->w-131,bar+10,!d->wifi.disabled&&d->wifi.radio==AR_RADIO_ON?INK:MUTED);
     if(d->wifi.open)rect(d,d->w-135,bar+28,26,2,SELECT);
     char time[6]="--:--";
     if(d->clock_valid){
@@ -1041,6 +1053,8 @@ enum desktop_event desktop_key(struct desktop *d,int key){
         return key=='y'||key=='Y'?DESKTOP_APP_STORE_CONFIRM:DESKTOP_APP_STORE_CANCEL;
     if(d->wifi.open){
         if(key==27||key==DESKTOP_KEY_F5)return wifi_toggle(d);
+        if((key=='t'||key=='T')&&d->wifi.state!=DESKTOP_WIFI_ABSENT)return DESKTOP_WIFI_POWER;
+        if(d->wifi.disabled)return DESKTOP_NONE;
         if(key=='\n'&&d->wifi.state==DESKTOP_WIFI_RESULTS)return wifi_password_open(d);
         if(key=='\n'||key=='r'||key=='R')return d->wifi.state==DESKTOP_WIFI_RESULTS||d->wifi.state==DESKTOP_WIFI_SCANNING?DESKTOP_NONE:DESKTOP_WIFI_SCAN;
         if(key==DESKTOP_KEY_UP||key==DESKTOP_KEY_DOWN){wifi_scroll(d,key==DESKTOP_KEY_UP?-1:1);return DESKTOP_REDRAW;}
@@ -1179,6 +1193,12 @@ enum desktop_event desktop_mouse(struct desktop *d,int dx,int dy,unsigned button
         if(d->wifi.open){
             int x=wifi_x(d),y=wifi_y(d);
             if(hit(d->mx,d->my,x+WIFI_PANEL_W-32,y+8,24,22))return wifi_toggle(d);
+            if(d->wifi.state!=DESKTOP_WIFI_ABSENT&&hit(d->mx,d->my,x+WIFI_PANEL_W-108,y+8,68,22))
+                return DESKTOP_WIFI_POWER;
+            if(d->wifi.disabled){
+                if(hit(d->mx,d->my,x,y,WIFI_PANEL_W,WIFI_PANEL_H))return DESKTOP_NONE;
+                d->wifi.open=0;return DESKTOP_WIFI_CLOSE;
+            }
             if(hit(d->mx,d->my,x+WIFI_PANEL_W-82,y+41,66,24)){
                 if(d->wifi.state==DESKTOP_WIFI_SCANNING)return wifi_toggle(d);
                 return d->wifi.state==DESKTOP_WIFI_RESULTS?DESKTOP_NONE:DESKTOP_WIFI_SCAN;
