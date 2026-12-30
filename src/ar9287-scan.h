@@ -164,10 +164,10 @@ struct ar9287_phy_io {
 enum ar9287_phy_phase {
     AR_PHY_PREFLIGHT=1,AR_PHY_RF_BUS,AR_PHY_TUNE,AR_PHY_RELEASE,
     AR_PHY_SLOPE,AR_PHY_AGC,AR_PHY_NF,AR_PHY_IQ,AR_PHY_DONE,
-    AR_PHY_SPUR,AR_PHY_ACTIVATE,AR_PHY_DEACTIVATE
+    AR_PHY_SPUR,AR_PHY_ACTIVATE,AR_PHY_DEACTIVATE,AR_PHY_RECEIVE
 };
 struct ar9287_phy_trace {
-    unsigned phase,reg,rf_released,isolated,quarantine,phy_inactive;
+    unsigned phase,reg,rf_released,isolated,quarantine,phy_inactive,rx_verified;
     uint32_t observed;
 };
 struct ar9287_phy_result {
@@ -188,7 +188,7 @@ int ar9287_phy_cold_probe(const struct ar9287_rom *,unsigned,const struct ar9287
  * channel mask, not merely EEPROM candidate channels. No UI caller yet. */
 int ar9287_pci_phy_probe(const struct ar9287_rom *,unsigned,unsigned,
                          struct ar9287_phy_result *,struct ar9287_phy_trace *);
-/* RX-only execution contract. No physical backend is registered yet.
+/* RX-only execution contract.
  * guard must freshly certify exclusive AR9287 ownership, D0, interrupt
  * isolation, expected PCI BME, calibrated 20 MHz channel, platform RF-on
  * and regulatory authorization. It also certifies no autonomous TX
@@ -196,7 +196,7 @@ int ar9287_pci_phy_probe(const struct ar9287_rom *,unsigned,unsigned,
  * arena must prove exclusive pinned CPU/DMA mappings, coherent memory and
  * isolation from other devices. set_master must verify PCI readback;
  * disabling must remain available even when guard fails. drained must
- * independently prove DMA quiescence; wait is a bounded delay (1 ms).
+ * independently prove DMA quiescence; wait is a bounded delay (>=1 ms).
  * All callbacks return 1 on success. Caller retains/quarantines the
  * entire arena after failure, even when PCI isolation succeeds. */
 struct ar9287_rx_io {
@@ -221,11 +221,21 @@ struct ar9287_rx_trace {
 };
 /* One finite burst, 1..500 ms. Only publish results after verified stop,
  * PCI bus mastering disabled, drain and descriptor validation.
- * No reuse, TX, association, frequency programming or hardware backend. */
+ * No reuse, TX, association or frequency programming. */
 int ar9287_rx_run(const struct ar9287_rx_io *,const struct ar9287_rx_burst *,
                   const struct ar9287_rx_desc *,const uint8_t *const *,
                   unsigned channel,unsigned dwell_ms,struct ar9287_scan_result *,
                   struct ar9287_rx_trace *);
+/* Atomic cold-calibrate / RX / deactivate transaction. No packets are
+ * published if any step fails; diagnostic trace remains available. */
+int ar9287_phy_rx_session(const struct ar9287_rom *,unsigned,const struct ar9287_phy_io *,
+    const struct ar9287_rx_io *,const struct ar9287_rx_burst *,const struct ar9287_rx_desc *,
+    const uint8_t *const *,unsigned,struct ar9287_phy_result *,struct ar9287_phy_trace *,
+    struct ar9287_scan_result *,struct ar9287_rx_trace *);
+/* Physical one-channel passive session; caller must supply independent
+ * regional/board authorization. Not wired to the desktop by default. */
+int ar9287_pci_receive(const struct ar9287_rom *,unsigned,unsigned,struct ar9287_phy_result *,
+    struct ar9287_phy_trace *,struct ar9287_scan_result *,struct ar9287_rx_trace *);
 /* Multi-channel publication boundary for a future live passive backend.
  * The mask is supplied by a separately verified regulatory policy, NOT
  * derived from calibration or the cached GPIO sample. A successful PHY

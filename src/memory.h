@@ -13,6 +13,8 @@ uint64_t pmm_alloc(void); /* zero = allocation failed */
 int pmm_free(uint64_t address);
 uint32_t pmm_free_count(void);
 int pmm_is_eligible(uint64_t address);
+int pmm_is_allocated(uint64_t address);
+int vm_dma_identity_wb(uint64_t base,unsigned pages);
 int pmm_was_usable(uint64_t address);
 int vm_test(void);
 int vm_mmio_slots_test(void);

@@ -2051,3 +2051,52 @@ Audited source blob references (OpenBSD ISC material retains notice):
   ar9002_phy.c 23ac6b7c2cbd025360abb49cbafd9f6c0d055b91,
   ar5008_phy.c 7a45f5f628269825dc0575911f03d19efe233589;
   independent implementation, register semantics cross-checked.
+
+### Build 78: physical one-channel passive RX DMA transaction
+
+Build 77 passed all 16 CI jobs. Added an exact-Acer AR9287 physical
+receive-only DMA backend with an atomic cold-calibrate / receive /
+deactivate transaction. It requires the previous same-boot INI token
+and a separately verified regional/board passive-channel mask. The
+desktop does not yet supply such a mask, so no automatic RF/DMA is
+authorized. Unlike the stopped cold diagnostic probe, the transaction
+keeps calibration and receive in the same live session, then verifies
+RXE stop, command-only BME clear, pending-transaction drain, descriptor
+pointer/filter detachment and PHY deactivation before publishing.
+Failure preserves stage traces and never publishes partial results.
+
+Allocate one contiguous 33-page low-4-GiB arena: 32 finite 64-byte RX
+descriptors on a private page and 32 independent 3872-byte buffers,
+with guarded slack. Check PMM allocation ownership and actual identity
+WB page-table mappings; explicit cache-line clean/invalidate of only
+this arena before BME and after stop/drain. No recycling or freeing,
+including failure (pinned for the boot). Check descriptor immutable
+fields and padding; guard bytes detect overflow into page slack.
+Allow RXDP only in the finite chain or terminal zero, no TX write
+registers; enable BME only after blocked PCU, exact staged RXDP,
+broadcast/beacon filter, 128-byte DMA burst, 512-byte RX FIFO threshold
+and allocated arena. Verify identity and
+command-only PCI write/readback; clear BME even on lost RF or MMIO
+guard, provided exact PCI endpoint remains identifiable. No IOMMU
+exists in this kernel; this is trusted-device/allocator isolation,
+not arbitrary device containment. PCIe pending excludes posted writes:
+RXE stop plus independent BME/pending checks and bounded PIT wait
+before collection; the arena is retained regardless.
+
+Physical listening uses ten bounded PIT waits (at least 100ms; nominal
+100-200ms) and is single-channel, one attempt per boot. No physical
+receive, networks discovered, multi-channel scanning, TX power,
+association or HTTPS claimed. Regulatory policy, operational NF
+handling and multi-channel orchestration remain to be integrated.
+Keep existing Ethernet sessions and desktop unchanged.
+
+Host tests cover complete cold/RX/stop session, rejected malformed
+DMA, missing arena, BME enable/disable failure, guard loss, stuck RX
+and failed PHY deactivation without publishing stale/partial output.
+QEMU verifies actual DMA WB identity mapping and PMM allocated extent
+without physical PCI accesses, alongside existing Ethernet/browser/
+desktop suites. Upstream OpenBSD athn.c ea15ca9618cb1108d916da8f7f4ae848152b9d79
+(athn_rx_start, athn_stop_rx_dma), ar5008.c
+eeadd6eb20daf5f3d94eb51e6025e05e7524ff0b (ar5008_rx_enable),
+and ar5008reg.h 817e90df478224963a7c2ce06e962846791dce11 (RX descriptor)
+reference semantics checked; ISC notices retained.

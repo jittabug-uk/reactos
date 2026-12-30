@@ -56,6 +56,8 @@ int main(void) {
     uint64_t arena=pmm_alloc_contiguous(0x100000,PMM_LOW_LIMIT,523);
     assert(arena==0x301000&&pmm_free_count()==free_before-523);
     assert(pmm_alloc_range(arena,arena+523*PMM_PAGE)==0);
+    assert(pmm_is_allocated(arena)&&pmm_is_allocated(arena+522*PMM_PAGE)&&!pmm_is_allocated(arena+1));
+    assert(pmm_free(arena)&&!pmm_is_allocated(arena));
     assert(!pmm_alloc_contiguous(UINT64_MAX,UINT64_MAX,1));
     pmm_reset();
     pmm_add_usable(0xffffe000,0x4000);

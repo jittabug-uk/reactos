@@ -635,6 +635,7 @@ finished:
 struct wifi_phy_context {
     struct wifi_ini_context ini;
     unsigned channel,authorized;
+    uint32_t synth;
 };
 static int wifi_phy_safe(void *arg,unsigned ch){
     struct wifi_phy_context *x=arg;
@@ -743,6 +744,225 @@ int ar9287_pci_phy_probe(const struct ar9287_rom *rom,unsigned ch,unsigned autho
 done:
     if(!ok)t->isolated=wifi_phy_isolate(&x);
     /* No later call may reuse the INI token after activation attempt. */
+    wifi_ini_device=NULL;vm_mmio_unmap();return ok;
+}
+
+/* Receive-only DMA backend. One contiguous, private, low-memory arena,
+ * retained for the entire boot even on failure. No IOMMU is configured
+ * by Ninja-OS: allocator ownership and trusted endpoint are the boundary. */
+static uint64_t wifi_rx_arena_phys;
+struct wifi_rx_context {
+    struct wifi_phy_context *phy;
+    struct ar9287_rx_burst burst;
+    struct ar9287_rx_desc *desc;
+    const uint8_t *buf[AR9287_RX_MAX];
+    unsigned cacheline,prepared,master,started;
+};
+static uint64_t bcm_cfg_irq_save(void);
+static void bcm_cfg_irq_restore(uint64_t);
+static int wifi_rx_identity(const struct wifi_rom_context *c){
+    const struct pci_device *d=c->d;
+    unsigned b=d->bus,s=d->slot,f=d->function;
+    return d==wifi_ini_device&&config(b,s,f,0)==0x002e168cu&&
+        config(b,s,f,8)>>16==0x0280u&&config(b,s,f,0x2c)==0xe034105bu&&
+        config(b,s,f,0x10)==c->bar&&config(b,s,f,0x14)==c->hi;
+}
+static int wifi_rx_ptr_valid(const struct wifi_rx_context *x,uint32_t ptr){
+    return !ptr||(ptr>=x->burst.desc_phys&&
+        ptr-x->burst.desc_phys<x->burst.count*64u&&!(ptr&63u));
+}
+static int wifi_rx_guard(void *arg,unsigned ch,int master){
+    struct wifi_rx_context *x=arg;
+    struct wifi_phy_context *p=x->phy;
+    struct wifi_rom_context *c=&p->ini.c;
+    if(ch!=p->channel||ch<1||ch>13||!(p->authorized&(1u<<(ch-1)))||
+       master!=(int)x->master||!x->prepared||
+       !vm_dma_identity_wb(wifi_rx_arena_phys,1+AR9287_RX_MAX)||
+       !vm_mmio_ar9287_ini_valid(c->bar&~15u)||!wifi_rx_identity(c)||
+       wifi_pci_valid(c)!=AR_GATE_OK||(c->cmd&0x406u)!=(master?0x406u:0x402u))return 0;
+    int pending=wifi_pending(c);
+    if(pending<0||(!master&&pending))return 0;
+    if((wifi_reg(c,0x7044)&15u)!=2u||
+       (wifi_reg(c,0x4028)&0x3000u)||(wifi_reg(c,0x7014)&0xffffu)!=0x142cu||
+       wifi_reg(c,0x981c)!=1||(wifi_reg(c,0xa200)&0x18fu)!=4u||
+       (wifi_reg(c,0x9804)&0x3ffu)!=0x3c0u||(wifi_reg(c,0x8318)&1u)||
+       (wifi_reg(c,0x99a4)&7u)!=p->ini.board.rx_mask||(wifi_reg(c,0xa39c)&7u)!=p->ini.board.rx_mask||
+       (wifi_reg(c,0x9860)&0x10003u)||(wifi_reg(c,0x9920)&0x10800u)!=0x800u||
+       (wifi_reg(c,0x997c)&1u)||(wifi_reg(c,0x9c20)&1u))return 0;
+    uint32_t cr=wifi_reg(c,0x0008),diag=wifi_reg(c,0x8048);
+    if(cr==UINT32_MAX||diag==UINT32_MAX||(!master&&(cr&4u))||
+       ((diag&0x027000ffu)!=0x0200003eu&&
+        (!master||(diag&0x027000ffu)!=0x1eu))||
+       (wifi_reg(c,0x0024)&1u)||(wifi_reg(c,0x0840)&0x3ffu)||
+       (wifi_reg(c,0x832c)&7u)||(wifi_reg(c,0x8004)&0x30000u)||
+       (wifi_reg(c,0x0014)&0x1fu)||!wifi_rx_ptr_valid(x,wifi_reg(c,0x000c)))return 0;
+    for(unsigned i=0;i<10;i++)
+        if(wifi_reg(c,0x800+4*i)||(wifi_reg(c,0xa00+4*i)&3u))return 0;
+    const unsigned zero_regs[]={0x8240,0x402c,0x4030,0x4034,0x403c};
+    for(unsigned i=0;i<sizeof(zero_regs)/sizeof(zero_regs[0]);i++)
+        if(wifi_reg(c,zero_regs[i]))return 0;
+    /* No synth programming is available through the RX callbacks. */
+    if((wifi_reg(c,0x9874)&0x3fffffffu)!=p->synth)return 0;
+    unsigned pin=p->ini.pin;
+    uint32_t oe=wifi_reg(c,0x404c),v=wifi_reg(c,0x4048),after=wifi_reg(c,0x404c);
+    return oe!=UINT32_MAX&&v!=UINT32_MAX&&after!=UINT32_MAX&&
+        !((oe|after)&(3u<<(2*pin)))&&(((v>>(11+pin))&1u)^p->ini.active_low);
+}
+static int wifi_rx_read(void *arg,unsigned r,uint32_t *v){
+    struct wifi_rx_context *x=arg;
+    if(!v||(r&3))return 0;
+    switch(r){
+    case 0x0008:case 0x000c:case 0x0014:case 0x0024:case 0x0034:
+    case 0x0840:case 0x8004:case 0x803c:case 0x8048:case 0x810c:case 0x8114:case 0x8240:break;
+    default:
+        if(!((r>=0x800&&r<=0x824)||(r>=0xa00&&r<=0xa24)))return 0;
+    }
+    *v=wifi_reg(&x->phy->ini.c,r);return 1;
+}
+static int wifi_rx_write(void *arg,unsigned r,uint32_t v){
+    struct wifi_rx_context *x=arg;
+    struct wifi_rom_context *c=&x->phy->ini.c;
+    switch(r){
+    case 0x0008:if(!x->master||(v!=4&&v!=0x20))return 0;break;
+    case 0x000c:if(x->master||(v&&v!=x->burst.desc_phys))return 0;break;
+    case 0x0034:if(x->master||(v&0x1fu)!=5)return 0;break;
+    case 0x803c:if(x->master||(v&&v!=0x14))return 0;break;
+    case 0x810c:if(x->master||v)return 0;break;
+    case 0x8114:if(x->master||v!=512)return 0;break;
+    case 0x8048:
+        if((v&0x027000ffu)!=0x0200003eu&&
+           (!x->master||(v&0x027000ffu)!=0x1eu))return 0;
+        break;
+    default:return 0;
+    }
+    *(volatile uint32_t *)(c->mmio+r)=v;
+    __asm__ volatile("":::"memory");
+    return wifi_reg(c,0x4020)==c->srev;
+}
+static int wifi_rx_cacheline(unsigned *out){
+    uint32_t a,b,c,d;
+    __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(1),"c"(0));
+    unsigned n=((b>>8)&255u)*8u;
+    if(!(d&(1u<<19))||n<16||n>256||(n&(n-1)))return 0;
+    *out=n;return 1;
+}
+static void wifi_rx_flush(const struct wifi_rx_context *x){
+    /* No CPU access to DMA pages between release and verified drain.
+     * Explicit clean/invalidate only this arena, not Ethernet memory. */
+    __asm__ volatile("mfence":::"memory");
+    for(uint64_t i=0;i<(1u+AR9287_RX_MAX)*4096u;i+=x->cacheline)
+        __asm__ volatile("clflush (%0)"::"r"((uintptr_t)(wifi_rx_arena_phys+i)):"memory");
+    __asm__ volatile("mfence":::"memory");
+}
+static int wifi_rx_arena(void *arg,const struct ar9287_rx_burst *b,
+    const struct ar9287_rx_desc *d,const uint8_t *const *buf){
+    struct wifi_rx_context *x=arg;
+    if(x->master||!x->prepared||b!=&x->burst||d!=x->desc||buf!=x->buf||
+       b->count!=AR9287_RX_MAX||b->desc_phys!=wifi_rx_arena_phys||
+       !vm_dma_identity_wb(wifi_rx_arena_phys,1+AR9287_RX_MAX))return 0;
+    wifi_rx_flush(x);
+    const uint8_t *tail=(const uint8_t *)d;
+    for(unsigned j=b->count*64u;j<4096;j++)if(tail[j]!=0xa5)return 0;
+    for(unsigned i=0;i<b->count;i++){
+        uint64_t addr=wifi_rx_arena_phys+(uint64_t)(1+i)*4096;
+        if(buf[i]!=(const uint8_t *)(uintptr_t)addr||b->buf_phys[i]!=addr)return 0;
+        for(unsigned j=AR9287_RX_BYTES;j<4096;j++)if(buf[i][j]!=0xa5)return 0;
+    }
+    return 1;
+}
+static int wifi_rx_master(void *arg,int enable){
+    struct wifi_rx_context *x=arg;
+    struct wifi_rom_context *c=&x->phy->ini.c;
+    const struct pci_device *d=c->d;
+    if(!wifi_rx_identity(c))return 0;
+    if(enable){
+        if(x->started||!wifi_rx_guard(x,x->phy->channel,0)||
+           wifi_reg(c,0x000c)!=x->burst.desc_phys||wifi_reg(c,0x803c)!=0x14||
+           (wifi_reg(c,0x0034)&0x1fu)!=5||wifi_reg(c,0x810c)||wifi_reg(c,0x8114)!=512||
+           !wifi_rx_arena(x,&x->burst,x->desc,x->buf))return 0;
+        x->started=1;
+    }
+    /* Command-only PCI write, no status replay. Disable independently
+     * of MMIO, policy, timer, or RX guard failure, on exact same endpoint. */
+    uint64_t flags=bcm_cfg_irq_save();
+    uint32_t saved=inl(0xcf8);select_config(d,4);
+    uint32_t current=inl(0xcfc);
+    uint16_t next=(uint16_t)((current&~4u)|0x400u|(enable?4u:0));
+    int ok=current!=UINT32_MAX&&(!enable||(uint16_t)current==(uint16_t)c->cmd);
+    if(ok&&next!=(uint16_t)current)
+        __asm__ volatile("outw %0,%1"::"a"(next),"Nd"((uint16_t)0xcfc));
+    uint32_t observed=inl(0xcfc);
+    outl(0xcf8,saved);bcm_cfg_irq_restore(flags);
+    if(ok&&observed!=UINT32_MAX&&(uint16_t)observed==next){
+        c->cmd=(c->cmd&0xffff0000u)|next;x->master=!!enable;return 1;
+    }
+    return 0;
+}
+static int wifi_rx_drained(void *arg){
+    struct wifi_rx_context *x=arg;
+    struct wifi_rom_context *c=&x->phy->ini.c;
+    if(x->master||!wifi_rx_guard(x,x->phy->channel,0)||!wifi_prepare_isolate(c))return 0;
+    /* PCIe pending excludes posted writes: wait a documented PIT
+     * interval after the device RXE clears, then recheck endpoint. */
+    return wifi_wait(c)&&wifi_prepare_isolate(c)&&wifi_rx_guard(x,x->phy->channel,0);
+}
+static int wifi_rx_wait(void *arg){
+    struct wifi_rx_context *x=arg;return wifi_wait(&x->phy->ini.c);
+}
+int ar9287_pci_receive(const struct ar9287_rom *rom,unsigned ch,unsigned authorized,
+    struct ar9287_phy_result *cal,struct ar9287_phy_trace *pt,
+    struct ar9287_scan_result *out,struct ar9287_rx_trace *rt){
+    if(!pt||!rt)return 0;
+    *pt=(struct ar9287_phy_trace){.phase=AR_PHY_PREFLIGHT,.quarantine=1};
+    *rt=(struct ar9287_rx_trace){.phase=AR_RX_PREFLIGHT,.quarantine=1};
+    const struct pci_device *d=wifi_ini_device;
+    struct wifi_phy_context p={0};struct wifi_rx_context x={.phy=&p};
+    struct ar9287_channel plan;
+    if(!d||wifi_rx_arena_phys||!cal||!out||!authorized||(authorized&~0x1fffu)||
+       !ar9287_channel_plan(rom,ch,&plan)||!(authorized&(1u<<(ch-1)))||
+       !ar9287_board_decode(rom,&p.ini.board)||!wifi_rx_cacheline(&x.cacheline))return 0;
+    unsigned b=d->bus,s=d->slot,f=d->function;
+    uint32_t cmd=config(b,s,f,4),bar=config(b,s,f,0x10),hi=config(b,s,f,0x14);
+    pt->reg=4;pt->observed=cmd;
+    if(cmd==UINT32_MAX||(cmd&0x406u)!=0x402u||!passive_d0(b,s,f,cmd)||
+       config(b,s,f,0)!=0x002e168cu||config(b,s,f,0x2c)!=0xe034105bu||
+       bar!=wifi_reset_bar||hi!=wifi_reset_hi||pci_endpoint_pending(d)!=0)return 0;
+    volatile uint8_t *mmio=vm_mmio_map_ar9287_ini(bar&~15u);
+    if(!mmio)return 0;
+    p.ini.c=(struct wifi_rom_context){.d=d,.mmio=mmio,.cmd=cmd,.bar=bar,.hi=hi,
+        .srev=0x001812ff,.start=timer_ticks(),.gate=AR_GATE_OK};
+    p.channel=ch;p.authorized=authorized;p.synth=plan.synth;
+    struct ar9287_radio_io rio={&p.ini.c,wifi_radio_safe,wifi_radio_read,wifi_wait};
+    struct ar9287_radio_status radio;
+    int ok=0;
+    if(ar9287_radio_sample(rom,&rio,&radio)!=AR_RADIO_ON)goto done;
+    p.ini.pin=radio.pin;p.ini.active_low=radio.active_low;
+    if(!wifi_phy_safe(&p,ch))goto done;
+    wifi_rx_arena_phys=pmm_alloc_contiguous(0x100000,PMM_LOW_LIMIT,1+AR9287_RX_MAX);
+    if(!wifi_rx_arena_phys||!vm_dma_identity_wb(wifi_rx_arena_phys,1+AR9287_RX_MAX))goto done;
+    x.desc=(struct ar9287_rx_desc *)(uintptr_t)wifi_rx_arena_phys;
+    uint8_t *memory=(uint8_t *)x.desc;
+    for(unsigned i=0;i<(1+AR9287_RX_MAX)*4096;i++)memory[i]=0xa5;
+    uint64_t addr[AR9287_RX_MAX];
+    for(unsigned i=0;i<AR9287_RX_MAX;i++){
+        addr[i]=wifi_rx_arena_phys+(uint64_t)(1+i)*4096;
+        x.buf[i]=(uint8_t *)(uintptr_t)addr[i];
+        for(unsigned j=0;j<AR9287_RX_BYTES;j++)((uint8_t *)(uintptr_t)addr[i])[j]=0;
+    }
+    if(!ar9287_rx_prepare(&x.burst,x.desc,wifi_rx_arena_phys,addr,AR9287_RX_MAX))goto done;
+    x.prepared=1;
+    struct ar9287_phy_io phy={&p,wifi_phy_safe,wifi_phy_prepared,wifi_phy_read,
+        wifi_phy_write,wifi_phy_delay,wifi_phy_isolate};
+    struct ar9287_rx_io rx={&x,wifi_rx_guard,wifi_rx_read,wifi_rx_write,
+        wifi_rx_master,wifi_rx_drained,wifi_rx_arena,wifi_rx_wait};
+    /* Ten bounded PIT waits: >=100ms listen, roughly 100-200ms nominal. */
+    ok=ar9287_phy_rx_session(rom,ch,&phy,&rx,&x.burst,x.desc,x.buf,10,cal,pt,out,rt);
+done:
+    if(!ok){
+        rt->isolated=wifi_rx_master(&x,0);rt->quarantine=1;
+        pt->isolated=rt->isolated;pt->quarantine=1;
+    }
+    /* Never recycle this arena even if isolation is successful. */
     wifi_ini_device=NULL;vm_mmio_unmap();return ok;
 }
 

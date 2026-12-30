@@ -80,6 +80,31 @@ static int pat_uc_confirmed(void){
     __asm__ volatile("rdmsr":"=a"(a),"=d"(d):"c"(0x277));
     return (a>>24)==0;
 }
+/* DMA memory is allocator-owned, low identity-mapped WB RAM, never
+ * an MMIO aperture. Reject altered mapping or an unrecognized PAT. */
+int vm_dma_identity_wb(uint64_t base,unsigned pages){
+    if(!pages||base<0x100000u||(base&4095u)||base>=PMM_LOW_LIMIT||
+       pages>(PMM_LOW_LIMIT-base)/4096||!pat_uc_confirmed())return 0;
+    uint32_t lo,hi;
+    __asm__ volatile("rdmsr":"=a"(lo),"=d"(hi):"c"(0x277));
+    if((lo&255u)!=6)return 0;
+    for(unsigned i=0;i<pages;i++){
+        uint64_t a=base+(uint64_t)i*4096;
+        if(!pmm_is_allocated(a))return 0;
+        uint64_t top=pdpt[a>>30];
+        if((top&0x9fu)!=3u)return 0;
+        const uint64_t *dir=(const uint64_t *)(uintptr_t)(top&UINT64_C(0x000ffffffffff000));
+        uint64_t pde=dir[(a>>21)&511];
+        if(pde&0x80u){
+            if((pde&~UINT64_C(0x60))!=((a&~UINT64_C(0x1fffff))|0x83u))return 0;
+        }else{
+            if((pde&0x9fu)!=3u)return 0;
+            const uint64_t *pt=(const uint64_t *)(uintptr_t)(pde&UINT64_C(0x000ffffffffff000));
+            if((pt[(a>>12)&511]&~UINT64_C(0x60))!=(a|3u))return 0;
+        }
+    }
+    return 1;
+}
 static void flush_mapping(void){
     uint64_t cr3;__asm__ volatile("mov %%cr3,%0":"=r"(cr3));
     __asm__ volatile("mov %0,%%cr3"::"r"(cr3):"memory");
@@ -177,5 +202,10 @@ int vm_mmio_slots_test(void){
     ok=ok&&vm_mmio_ar9287_ini_valid(first)&&!vm_mmio_ar9287_ini_valid(second)&&
         !vm_mmio_map(second,4096);
     vm_mmio_unmap();
-    return ok&&!vm_mmio_ar9287_ini_valid(first)&&pmm_free_count()==before;
+    ok=ok&&!vm_mmio_ar9287_ini_valid(first)&&pmm_free_count()==before;
+    uint64_t arena=pmm_alloc_contiguous(0x100000,PMM_LOW_LIMIT,33);
+    if(!arena)return 0;
+    ok=ok&&vm_dma_identity_wb(arena,33)&&!vm_dma_identity_wb(arena+1,33);
+    for(unsigned i=0;i<33;i++)ok=pmm_free(arena+(uint64_t)i*4096)&&ok;
+    return ok&&!vm_dma_identity_wb(arena,33)&&pmm_free_count()==before;
 }

@@ -97,3 +97,8 @@ int pmm_was_usable(uint64_t a){
     if(a>=PMM_LIMIT)return 0;
     uint64_t p=a/PMM_PAGE;return !!(firmware_ram[p/64]&mask(p));
 }
+
+int pmm_is_allocated(uint64_t a){
+    if(!a||a>=PMM_LIMIT||(a%PMM_PAGE))return 0;
+    uint64_t p=a/PMM_PAGE;return !!(eligible[p/64]&allocated[p/64]&mask(p));
+}

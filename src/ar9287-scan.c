@@ -148,6 +148,7 @@ int ar9287_rx_collect(const struct ar9287_rx_burst *b,const struct ar9287_rx_des
     for(unsigned i=0;i<b->count;i++){
         if(!buf[i]||d[i].link!=(i+1<b->count?b->desc_phys+64*(i+1):0)||
            d[i].data!=b->buf_phys[i]||d[i].ctl0||d[i].ctl1!=AR9287_RX_BYTES)return 0;
+        for(unsigned j=0;j<3;j++)if(d[i].pad[j])return 0;
         if(!(d[i].status[8]&1u))hole=1;
         else if(hole)return 0;
     }
@@ -502,7 +503,7 @@ fail:
 enum {
     RX_CR=0x0008,RX_DP=0x000c,RX_CFG=0x0014,RX_IER=0x0024,
     RX_CONFIG=0x0034,RX_Q_TXE=0x0840,RX_STA=0x8004,
-    RX_FILTER=0x803c,RX_DIAG=0x8048,RX_PHYERR=0x810c,RX_TIMER=0x8240,
+    RX_FILTER=0x803c,RX_DIAG=0x8048,RX_PHYERR=0x810c,RX_FIFO=0x8114,RX_TIMER=0x8240,
     RX_ENABLE=4,RX_DISABLE=0x20,RX_NOACK=0x1e,RX_BLOCK=0x02000020,
     RX_UNSAFE_DIAG=0x007000c1
 };
@@ -572,6 +573,7 @@ int ar9287_rx_run(const struct ar9287_rx_io *o,const struct ar9287_rx_burst *b,
     t->phase=AR_RX_STAGE;
     if(!rx_set(&x,RX_DIAG,RX_NOACK|RX_BLOCK,RX_NOACK|RX_BLOCK)||
        !rx_set(&x,RX_CONFIG,0x1f,5)||
+       !rx_set(&x,RX_FIFO,UINT32_MAX,512)||
        !rx_set(&x,RX_PHYERR,UINT32_MAX,0)||
        !rx_set(&x,RX_FILTER,UINT32_MAX,0x14))goto fail;
     __atomic_thread_fence(__ATOMIC_RELEASE);
@@ -602,7 +604,9 @@ int ar9287_rx_run(const struct ar9287_rx_io *o,const struct ar9287_rx_burst *b,
     t->phase=AR_RX_ISOLATE;
     if(o->set_master(o->ctx,0)!=1)goto fail;
     x.master=0;t->isolated=1;
-    if(!rx_drain(o)||!rx_guard(&x)||o->arena(o->ctx,b,d,buf)!=1)goto fail;
+    if(!rx_drain(o)||!rx_guard(&x)||o->arena(o->ctx,b,d,buf)!=1||
+       !rx_write(&x,RX_DP,0)||!rx_expect(&x,RX_DP,UINT32_MAX,0)||
+       !rx_set(&x,RX_FILTER,UINT32_MAX,0))goto fail;
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
     t->phase=AR_RX_COLLECT;
     struct ar9287_scan_result result={0};
@@ -793,8 +797,17 @@ static int phy_cold_idle(struct phy_exec *x){
 static int phy_cold_stop(struct phy_exec *x){
     return phy_write(x,P_ACTIVE,0)&&phy_check(x,P_ACTIVE,1,0);
 }
+struct phy_receive {
+    const struct ar9287_rx_io *io;
+    const struct ar9287_rx_burst *burst;
+    const struct ar9287_rx_desc *desc;
+    const uint8_t *const *buffers;
+    unsigned dwell;
+    struct ar9287_rx_trace *trace;
+    struct ar9287_scan_result result;
+};
 static int phy_run(const struct ar9287_rom *rom,unsigned ch,const struct ar9287_phy_io *o,
-                   struct ar9287_phy_result *out,struct ar9287_phy_trace *t,int cold){
+                   struct ar9287_phy_result *out,struct ar9287_phy_trace *t,int cold,struct phy_receive *receive){
     if(!t)return 0;
     *t=(struct ar9287_phy_trace){.phase=AR_PHY_PREFLIGHT,.quarantine=1};
     struct ar9287_phy_result result={0};
@@ -883,6 +896,12 @@ static int phy_run(const struct ar9287_rom *rom,unsigned ch,const struct ar9287_
        !phy_check(&x,P_AGC,P_CAL|P_NF|P_FILTER_CAL,0)||
        !phy_check(&x,P_IQ,P_IQ_START|P_IQ_ENABLE,P_IQ_ENABLE)||!phy_safe(&x))goto fail;
     if(cold){
+        if(receive){
+            t->phase=AR_PHY_RECEIVE;
+            if(!ar9287_rx_run(receive->io,receive->burst,receive->desc,receive->buffers,
+                ch,receive->dwell,&receive->result,receive->trace))goto fail;
+            t->rx_verified=1;
+        }
         t->phase=AR_PHY_DEACTIVATE;
         if(!phy_cold_idle(&x)||!phy_cold_stop(&x))goto fail;
         activated=0;t->phy_inactive=1;
@@ -906,11 +925,27 @@ fail:
 }
 int ar9287_phy_run(const struct ar9287_rom *rom,unsigned ch,const struct ar9287_phy_io *o,
                    struct ar9287_phy_result *out,struct ar9287_phy_trace *t){
-    return phy_run(rom,ch,o,out,t,0);
+    return phy_run(rom,ch,o,out,t,0,0);
 }
 int ar9287_phy_cold_probe(const struct ar9287_rom *rom,unsigned ch,const struct ar9287_phy_io *o,
                           struct ar9287_phy_result *out,struct ar9287_phy_trace *t){
-    return phy_run(rom,ch,o,out,t,1);
+    return phy_run(rom,ch,o,out,t,1,0);
+}
+
+int ar9287_phy_rx_session(const struct ar9287_rom *rom,unsigned ch,const struct ar9287_phy_io *phy,
+    const struct ar9287_rx_io *rx,const struct ar9287_rx_burst *b,const struct ar9287_rx_desc *d,
+    const uint8_t *const *buf,unsigned dwell,struct ar9287_phy_result *cal,struct ar9287_phy_trace *pt,
+    struct ar9287_scan_result *out,struct ar9287_rx_trace *rt){
+    if(!pt||!rt)return 0;
+    *pt=(struct ar9287_phy_trace){.phase=AR_PHY_PREFLIGHT,.quarantine=1};
+    *rt=(struct ar9287_rx_trace){.phase=AR_RX_PREFLIGHT,.quarantine=1};
+    if(!out||!cal||!rx||!rx->guard||!rx->read||!rx->write||!rx->set_master||
+       !rx->drained||!rx->arena||!rx->wait||!plan_valid(b)||!d||!buf||!dwell||dwell>500)return 0;
+    struct phy_receive r={.io=rx,.burst=b,.desc=d,.buffers=buf,.dwell=dwell,.trace=rt};
+    if(!phy_run(rom,ch,phy,cal,pt,1,&r)){
+        rt->quarantine=1;return 0;
+    }
+    *out=r.result;return 1;
 }
 
 /* No RF authorization inferred from EEPROM. A failed campaign is terminal;
@@ -937,7 +972,7 @@ int ar9287_series_record(struct ar9287_scan_series *s,unsigned ch,
     if(!(s->requested&bit)||(s->completed&bit)||
        phy->channel.channel!=ch||phy->channel.mhz!=2412+5*(ch-1)||
        !phy->agc_done||!phy->nf_done||!phy->iq_done||
-       pt->phase!=AR_PHY_DONE||!pt->isolated||!pt->rf_released||pt->quarantine||pt->phy_inactive||
+       pt->phase!=AR_PHY_DONE||!pt->isolated||!pt->rf_released||pt->quarantine||(pt->phy_inactive&&!pt->rx_verified)||
        rt->phase!=AR_RX_DONE||!rt->isolated||!rt->stopped||rt->quarantine||
        r->count>AR9287_AP_MAX||r->count>r->accepted||
        r->accepted>AR9287_RX_MAX||r->dropped>AR9287_RX_MAX||
