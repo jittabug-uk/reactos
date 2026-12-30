@@ -78,6 +78,16 @@ static void rings(void){
     d[7].status[8]=3;assert(!ar9287_rx_collect(&b,d,ptrs,6,&r)); /* completion hole */
     d[7].status[8]=0;d[0].data+=4096;assert(!ar9287_rx_collect(&b,d,ptrs,6,&r));
     assert(!memcmp(&before,&r,sizeof(r)));
+    /* Invalid combined RSSI must not hide an AP or replace a valid value. */
+    d[0].data=addresses[0];d[1].status[4]=128u<<24;
+    struct ar9287_scan_result valid={0};
+    assert(ar9287_rx_collect(&b,d,ptrs,6,&valid)&&valid.count==1&&valid.aps[0].rssi==40&&!valid.saturated);
+    d[0].status[4]=255u<<24;d[1].status[4]=41u<<24;
+    valid=(struct ar9287_scan_result){0};
+    assert(ar9287_rx_collect(&b,d,ptrs,6,&valid)&&valid.count==1&&valid.aps[0].rssi==41);
+    d[6].status[8]=d[7].status[8]=3;
+    valid=(struct ar9287_scan_result){0};
+    assert(ar9287_rx_collect(&b,d,ptrs,6,&valid)&&valid.saturated==1);
 }
 static void byte(struct ar9287_rom *r,unsigned i,unsigned v){
     unsigned shift=(i%2)*8;
@@ -659,7 +669,7 @@ static void consecutive_sessions(void){
         assert(ar9287_series_record(&series,ch,&cal,&pt,&out,&rt));
     }
     struct ar9287_scan_result final;
-    assert(ar9287_series_publish(&series,&final)&&final.count==13);
+    assert(ar9287_series_publish(&series,&final)&&final.count==13&&final.saturated==13);
     puts("PASS: 13 consecutive cold PHY/RX sessions with retained register state and distinct DMA addresses");
 }
 struct survey_model { unsigned calls,fail_ch,bad_trace; };

@@ -46,6 +46,7 @@ enum desktop_wifi_state {
 struct desktop_wifi {
     enum desktop_wifi_state state;
     unsigned candidates,offset,completed,channel;
+    int selected;
     struct ar9287_scan_result results;
     struct ar9287_reset_trace reset;
     struct ar9287_ini_trace ini;
@@ -75,6 +76,7 @@ struct desktop {
 };
 int desktop_init(struct desktop *d,unsigned width,unsigned height,unsigned mem,unsigned pci,const char *vendor);
 int desktop_set_network(struct desktop *,unsigned,const uint8_t [4]);
+unsigned desktop_wifi_signal_bars(uint8_t raw);
 int desktop_set_wifi(struct desktop *,enum desktop_wifi_state,unsigned,
                      const struct ar9287_scan_result *);
 int desktop_set_clock(struct desktop *,int,const struct rtc_time *);

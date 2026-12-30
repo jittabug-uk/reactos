@@ -36,6 +36,11 @@ jobs:
             build/desktop-start.ppm
             build/desktop-app.ppm
             build/desktop-storage.ppm
+            build/desktop-wifi-fixture.ppm
+            build/desktop-wifi-selected.ppm
+            build/desktop-wifi-compact.ppm
+            build/desktop-wifi-empty.ppm
+            build/desktop-wifi-scanning.ppm
             build/ntfs-small.ntr
             build/ntfs-acer.ntr
             build/NINJALOG.BIN
@@ -235,3 +240,4 @@ jobs:
           name: Ninja-OS-v0.23-dev-app-catalog-persistence
           path: diagnostics/
           retention-days: 30
+

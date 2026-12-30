@@ -518,6 +518,7 @@ static void shell_wifiscan(void){
     if(wifi_campaign.state==AR_CAMPAIGN_DONE){
         field("PASSIVE BEACONS ACCEPTED: ",wifi_results.accepted);
         field("DROPPED: ",wifi_results.dropped);field("NETWORKS: ",wifi_results.count);
+        field("FULL RX CHAINS: ",wifi_results.saturated);
     }else logstr("NO COMPLETED LIVE SURVEY; USE DESKTOP WI-FI SCAN\n");
 }
 
@@ -1538,7 +1539,11 @@ static void desktop_wifi_refresh(void){
         state=wifi_campaign.state==AR_CAMPAIGN_RUNNING?DESKTOP_WIFI_SCANNING:
             wifi_campaign.state==AR_CAMPAIGN_DONE?DESKTOP_WIFI_RESULTS:DESKTOP_WIFI_FAILED;
     }
-    desktop_set_wifi(&workspace,state,count,state==DESKTOP_WIFI_RESULTS?&wifi_results:0);
+    if(!desktop_set_wifi(&workspace,state,count,state==DESKTOP_WIFI_RESULTS?&wifi_results:0)){
+        desktop_set_wifi(&workspace,DESKTOP_WIFI_FAILED,0,0);
+        logstr("DESKTOP WIFI SNAPSHOT REFUSED; NO LIST PUBLISHED\n");
+        return;
+    }
     workspace.wifi.completed=wifi_mask_count(wifi_campaign.series.completed);
     workspace.wifi.channel=wifi_campaign.channel;
     workspace.wifi.phy=wifi_campaign.phy;
@@ -1575,6 +1580,7 @@ static int desktop_wifi_step(void){
             logstr("[OK] PASSIVE SURVEY COMPLETE; RX STOPPED / BME OFF / PHY INACTIVE\n");
             field("NETWORKS: ",wifi_results.count);field("BEACONS ACCEPTED: ",wifi_results.accepted);
             field("DROPPED: ",wifi_results.dropped);field("LIST OVERFLOW: ",wifi_results.full);
+            field("FULL RX CHAINS: ",wifi_results.saturated);
         }
     }
     if(wifi_campaign.state==AR_CAMPAIGN_FAILED){
@@ -1631,7 +1637,7 @@ static void desktop_log(enum desktop_event ev){
             logstr("PASSIVE SURVEY REFUSED: UNSUPPORTED WORLD DOMAIN OR CALIBRATION\n");
         }
     }
-    if(ev==DESKTOP_WIFI_CLOSE)desktop_wifi_cancel();
+    if(ev==DESKTOP_WIFI_CLOSE||!workspace.wifi.open)desktop_wifi_cancel();
     if(ev==DESKTOP_WIFI_OPEN||ev==DESKTOP_WIFI_SCAN)desktop_wifi_refresh();
     storage_event(ev);
     desktop_app_store_event(ev);

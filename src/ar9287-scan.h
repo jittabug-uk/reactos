@@ -21,9 +21,12 @@ struct ar9287_ap {
     uint8_t bssid[6],ssid[AR9287_SSID_MAX],ssid_len,channel,rssi,security;
 };
 enum { AR9287_PRIVACY=1, AR9287_RSN=2, AR9287_WPA=4 };
+/* Hardware combined RSSI is signed relative to noise. 0x80 is invalid
+ * (ATH9K_RSSI_BAD); all negative raw values are conservatively unknown. */
+static inline int ar9287_rssi_known(uint8_t raw){return raw<128u;}
 struct ar9287_scan_result {
     struct ar9287_ap aps[AR9287_AP_MAX];
-    unsigned count,accepted,dropped,full;
+    unsigned count,accepted,dropped,full,saturated;
 };
 int ar9287_rx_prepare(struct ar9287_rx_burst *,struct ar9287_rx_desc *,
                      uint64_t desc_phys,const uint64_t *,unsigned count);

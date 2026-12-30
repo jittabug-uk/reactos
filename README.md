@@ -2142,3 +2142,38 @@ failure at every channel, missing proof, policy change, cancellation,
 no restart, and desktop progress/results. No physical RF/DMA or real
 SSID discovery confirmed. Operational NF history/loading beyond initial
 calibration still unverified; do not mistake CI for a working WLAN.
+
+### Build 80: nearby Wi-Fi access-point display
+
+Build 79 passed all 16 GitHub Actions jobs. The desktop now sorts its
+copy of a completed isolated passive survey by strongest valid observed
+RSSI, then channel/BSSID; raw signed-negative combined RSSI (including
+0x80 invalid sentinel) is shown N/A, never promoted to a top result.
+Keep the strongest valid sample per BSSID/channel across received
+beacons. The relative four-bar thresholds are UI heuristics, not dBm,
+calibrated signal quality or a link indication. Reference Linux ath9k
+hw.h (ATH9K_RSSI_BAD) and common.c RSSI handling:
+https://codebrowser.dev/linux/linux/drivers/net/wireless/ath/ath9k/hw.h.html
+and https://codebrowser.dev/linux/linux/drivers/net/wireless/ath/ath9k/common.c.html.
+
+Show distinct BSSID/channel rows, bounded ASCII-safe SSIDs (hidden
+networks and non-printable bytes explicitly represented), channel, raw
+RSSI, lock icon, and OPEN/PROTECTED/WPA/RSN/RSN+WPA advertisement hints.
+Do not infer WPA2 or WPA3 or trusted authentication from RSN alone.
+Arrow-key/button or mouse row selection reveals the exact BSSID,
+without issuing association, TX, password prompt or connect action.
+Show completed channel count, accepted/dropped beacon counters, visible
+range and finite buffer/list limits. Count fully consumed RX chains as
+possible discovery saturation; completed empty survey does not prove
+no networks exist. Cached results remain per boot; a new scan requires
+reboot. Cancel on hiding the scanning panel as well as explicit close.
+Clear invalid or failed snapshots, never use fabricated networks in
+the running OS. CI uploads synthetic host-rendered fixture screenshots
+for visual regression (not a real wireless scan).
+
+Host fixtures cover RSSI sentinel handling, strongest observation,
+full receive chains, duplicate BSSID rejection, deterministic order,
+malformed entries, keyboard/mouse selection, hidden/32-byte SSIDs,
+scan cancellation and minimum 640x400 layout. No DMA or RF sequencing
+or working Ethernet/HTTP path changed. Physical SSID reception,
+operational NF loading, association and WPA remain unverified.

@@ -134,7 +134,11 @@ static void add_ap(struct ar9287_scan_result *r,const struct ar9287_ap *a){
         if(old->channel!=a->channel||!equal(old->bssid,a->bssid,6))continue;
         /* Preserve non-hidden SSID if a later beacon hides it. */
         if(a->ssid_len||!old->ssid_len){old->ssid_len=a->ssid_len;copy(old->ssid,a->ssid,a->ssid_len);}
-        old->rssi=a->rssi;old->security=a->security;r->accepted++;return;
+        /* Keep the strongest valid observation, not an invalid sentinel
+         * or a weaker later beacon. Security is still the latest hint. */
+        if(ar9287_rssi_known(a->rssi)&&(!ar9287_rssi_known(old->rssi)||a->rssi>old->rssi))
+            old->rssi=a->rssi;
+        old->security=a->security;r->accepted++;return;
     }
     if(r->count==AR9287_AP_MAX){r->full++;return;}
     r->aps[r->count++]=*a;r->accepted++;
@@ -152,6 +156,7 @@ int ar9287_rx_collect(const struct ar9287_rx_burst *b,const struct ar9287_rx_des
         if(!(d[i].status[8]&1u))hole=1;
         else if(hole)return 0;
     }
+    if(!hole)r->saturated++; /* finite chain filled; discovery may be incomplete */
     int split=0;
     for(unsigned i=0;i<b->count&&(d[i].status[8]&1u);i++){
         uint32_t s=d[i].status[8],l=d[i].status[1];
@@ -990,7 +995,7 @@ int ar9287_series_record(struct ar9287_scan_series *s,unsigned ch,
        rt->phase!=AR_RX_DONE||!rt->isolated||!rt->stopped||rt->quarantine||
        r->count>AR9287_AP_MAX||r->count>r->accepted||
        r->accepted>AR9287_RX_MAX||r->dropped>AR9287_RX_MAX||
-       r->full>AR9287_RX_MAX||r->accepted+r->dropped+r->full>AR9287_RX_MAX)
+       r->full>AR9287_RX_MAX||r->saturated>1||r->accepted+r->dropped+r->full>AR9287_RX_MAX)
         goto invalid;
     for(unsigned i=0;i<r->count;i++){
         const struct ar9287_ap *a=&r->aps[i];
@@ -1006,6 +1011,7 @@ int ar9287_series_record(struct ar9287_scan_series *s,unsigned ch,
      * contains distinct BSSIDs. Preserve total accepted/dropped frames;
      * full additionally counts distinct entries not stored in the list. */
     s->cache.accepted+=r->accepted;s->cache.dropped+=r->dropped;s->cache.full+=r->full;
+    s->cache.saturated+=r->saturated;
     for(unsigned i=0;i<r->count;i++){
         if(s->cache.count==AR9287_AP_MAX)s->cache.full++;
         else s->cache.aps[s->cache.count++]=r->aps[i];

@@ -333,16 +333,51 @@ int main(void){
         ap->ssid_len=5;memcpy(ap->ssid,"Lab-1",5);ap->ssid[4]=(uint8_t)('1'+i);
     }
     results.aps[2].ssid_len=0;results.aps[3].ssid[0]=0x1b;
+    results.aps[0].rssi=128;results.aps[1].rssi=15;results.aps[4].rssi=55;
+    results.aps[5].rssi=55;results.aps[5].security=AR9287_PRIVACY|AR9287_RSN|AR9287_WPA;
+    results.aps[6].rssi=127;results.aps[6].ssid_len=32;memset(results.aps[6].ssid,'X',32);
+    results.saturated=1;
+    assert(!desktop_wifi_signal_bars(128)&&!desktop_wifi_signal_bars(255));
+    assert(desktop_wifi_signal_bars(0)==1&&desktop_wifi_signal_bars(11)==1&&
+        desktop_wifi_signal_bars(12)==2&&desktop_wifi_signal_bars(24)==2&&
+        desktop_wifi_signal_bars(25)==3&&desktop_wifi_signal_bars(39)==3&&
+        desktop_wifi_signal_bars(40)==4&&desktop_wifi_signal_bars(127)==4);
     assert(desktop_set_wifi(&d,DESKTOP_WIFI_SCANNING,13,0)&&!d.wifi.results.count);
     d.wifi.completed=4;d.wifi.channel=4;
     capture(&d,"build/desktop-wifi-scanning.ppm");
     assert(desktop_set_wifi(&d,DESKTOP_WIFI_RESULTS,11,&results)&&d.wifi.results.count==7);
-    assert(d.wifi.completed==11);
-    assert(desktop_key(&d,DESKTOP_KEY_DOWN)==DESKTOP_REDRAW&&d.wifi.offset==1);
-    for(unsigned i=0;i<40;i++)desktop_key(&d,DESKTOP_KEY_DOWN);
-    assert(d.wifi.offset==2);
-    assert(desktop_key(&d,DESKTOP_KEY_UP)==DESKTOP_REDRAW&&d.wifi.offset==1);
+    assert(d.wifi.completed==11&&d.wifi.selected==0&&d.wifi.results.saturated==1);
+    assert(d.wifi.results.aps[0].bssid[5]==6&&d.wifi.results.aps[1].bssid[5]==4&&
+        d.wifi.results.aps[2].bssid[5]==5&&d.wifi.results.aps[6].bssid[5]==0);
+    assert(results.aps[0].bssid[5]==0); /* source snapshot never reordered */
+    assert(desktop_key(&d,'\n')==DESKTOP_NONE);
     capture(&d,"build/desktop-wifi-fixture.ppm");
+    assert(desktop_key(&d,DESKTOP_KEY_DOWN)==DESKTOP_REDRAW&&d.wifi.selected==1&&!d.wifi.offset);
+    for(unsigned i=0;i<40;i++)desktop_key(&d,DESKTOP_KEY_DOWN);
+    assert(d.wifi.offset==2&&d.wifi.selected==6);
+    assert(desktop_key(&d,DESKTOP_KEY_UP)==DESKTOP_REDRAW&&d.wifi.selected==5&&d.wifi.offset==2);
+    /* Select the first visible row with the mouse; no network connect or RF action. */
+    assert(point(&d,d.w-312-8+30,d.h-36-348-4+147,1)==DESKTOP_REDRAW&&d.wifi.selected==2);
+    point(&d,d.mx,d.my,0);
+    capture(&d,"build/desktop-wifi-selected.ppm");
+    struct ar9287_scan_result invalid_wifi=results;
+    invalid_wifi.aps[1]=invalid_wifi.aps[0];assert(!desktop_set_wifi(&d,DESKTOP_WIFI_RESULTS,11,&invalid_wifi));
+    invalid_wifi=results;invalid_wifi.aps[1].security=AR9287_RSN;assert(!desktop_set_wifi(&d,DESKTOP_WIFI_RESULTS,11,&invalid_wifi));
+    invalid_wifi=results;invalid_wifi.aps[1].bssid[0]=1;assert(!desktop_set_wifi(&d,DESKTOP_WIFI_RESULTS,11,&invalid_wifi));
+    invalid_wifi=results;invalid_wifi.saturated=12;assert(!desktop_set_wifi(&d,DESKTOP_WIFI_RESULTS,11,&invalid_wifi));
+    struct desktop compact;
+    assert(desktop_init(&compact,640,400,0,0,""));
+    assert(desktop_set_wifi(&compact,DESKTOP_WIFI_RESULTS,11,&results));
+    compact.wifi.open=1;
+    capture(&compact,"build/desktop-wifi-compact.ppm");
+    struct ar9287_scan_result empty={.dropped=32,.saturated=1};
+    assert(desktop_set_wifi(&compact,DESKTOP_WIFI_RESULTS,13,&empty)&&compact.wifi.selected==-1&&
+        !compact.wifi.results.count&&compact.wifi.completed==13);
+    capture(&compact,"build/desktop-wifi-empty.ppm");
+    assert(desktop_key(&compact,DESKTOP_KEY_DOWN)==DESKTOP_REDRAW&&compact.wifi.selected==-1);
+    assert(desktop_set_wifi(&compact,DESKTOP_WIFI_SCANNING,13,0));
+    compact.pointer_speed=1;
+    assert(point(&compact,compact.w-320+250,compact.h-388+50,1)==DESKTOP_WIFI_CLOSE&&!compact.wifi.open);
     results.aps[0].ssid_len=33;assert(!desktop_set_wifi(&d,DESKTOP_WIFI_RESULTS,11,&results));
     assert(d.wifi.results.count==7);
     assert(desktop_set_wifi(&d,DESKTOP_WIFI_RESET_READY,13,0)&&!d.wifi.results.count);
@@ -356,7 +391,7 @@ int main(void){
     d.wifi.ini=(struct ar9287_ini_trace){.phase=AR_INI_TABLE,.index=427,.reg=0x4030,.observed=2,.quarantine=1};
     capture(&d,"build/desktop-wifi-ini-refused.ppm");
     assert(desktop_set_wifi(&d,DESKTOP_WIFI_FAILED,11,0)&&!d.wifi.results.count&&!d.wifi.offset);
-    assert(!d.wifi.reset.phase&&!d.wifi.reset.reg&&!d.wifi.ini.phase);
+    assert(!d.wifi.reset.phase&&!d.wifi.reset.reg&&!d.wifi.ini.phase&&d.wifi.selected==-1);
     assert(point(&d,d.w-122,d.h-18,1)==DESKTOP_WIFI_CLOSE&&!d.wifi.open);point(&d,d.mx,d.my,0);
     assert(desktop_key(&d,DESKTOP_KEY_F12)==DESKTOP_BROWSER_OPEN);
     assert(!d.wifi.open&&d.windows[DESKTOP_BROWSER].open);
