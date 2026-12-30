@@ -64,6 +64,15 @@ struct ar9287_ofdm_ceiling {
 int ar9287_ofdm_ceiling(const struct ar9287_rom *,unsigned channel,
     unsigned chain,unsigned ctl_group,unsigned eirp_half_dbm,
     struct ar9287_ofdm_ceiling *);
+/* Encoded legacy OFDM RATE1 (0x9934), RATE2 (0x9938) only.
+ * No permission to transmit; not a complete power/ACK table. */
+struct ar9287_ofdm_table {
+    unsigned mhz,chain,ctl_index,ceiling[4];
+    uint32_t rate1,rate2;
+};
+int ar9287_ofdm_table(const struct ar9287_rom *,unsigned channel,
+    unsigned chain,unsigned ctl_group,unsigned eirp_half_dbm,
+    struct ar9287_ofdm_table *);
 /* Factory open-loop reference snapshot. This is not a calibrated output
  * level: a physical backend still needs gain/error-estimator programming,
  * temperature compensation, channel permission and verified queue setup. */
@@ -105,6 +114,12 @@ int ar9287_ini_prepare(const struct ar9287_rom *,const struct ar9287_ini_io *,
  * Same isolation contract as INI, no physical caller or TX permission. */
 int ar9287_olpc_stage(const struct ar9287_rom *,unsigned channel,
                       const struct ar9287_ini_io *,struct ar9287_ini_trace *);
+/* Stage only the two legacy OFDM power words while PHY/DMA remain off.
+ * Requires existing OLPC reference readback, same isolation contract.
+ * Not sufficient for use of any transmit or automatic response queue. */
+int ar9287_ofdm_stage(const struct ar9287_rom *,unsigned channel,unsigned chain,
+    unsigned ctl_group,unsigned eirp_half_dbm,const struct ar9287_ini_io *,
+    struct ar9287_ini_trace *);
 /* Fresh, valid detector sample only; return masked signed 6-bit compensation.
  * The caller must establish sample freshness. Does not write hardware. */
 int ar9287_olpc_temp(const struct ar9287_olpc_reference *,uint32_t detector,

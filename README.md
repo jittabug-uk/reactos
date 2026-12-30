@@ -2788,3 +2788,18 @@ This executor has no physical caller and does not authorize or start
 transmission. Rate and automatic ACK power programming, active-region
 policy, physical TX/RX association and WPA2/DHCP remain unverified.
 No Ethernet or passive scan path changes; no hardware retest requested.
+
+### Build 100: inactive legacy OFDM rate power staging
+
+Build 99 passed all 16 GitHub CI jobs. Add the exact AR9287 legacy
+OFDM target-rate group mapping and -5 dB table-offset encoding, checked
+against Linux v6.12 ath9k eeprom_9287.c and ar9002_phy.h. Intersect each
+rate with the existing conservative CTL and antenna-adjusted EIRP
+ceilings, rejecting invalid or unrepresentable values rather than
+wrapping six-bit fields. Stage only RATE1 and RATE2 using masked writes,
+verified OLPC reference readback, halted PHY, blocked PCU and DMA safety
+contracts. Verify readbacks and isolate on failure. Both byte-order
+fixtures, distinct rates, reserved bits, absent OLPC, guard loss and
+ignored writes pass the offline register tests. No physical caller;
+CCK/HT and automatic ACK/CTS power, active regulatory authorization,
+physical association and wireless DHCP still require integration.
