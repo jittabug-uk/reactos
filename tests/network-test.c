@@ -13,6 +13,8 @@ void https_tests(void);
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+int wifi_test_wrap(const uint8_t *,const uint8_t *,unsigned,uint8_t *);
+int wifi_test_hmac(const uint8_t *,const uint8_t *,unsigned,uint8_t *);
 #include "lwip/inet_chksum.h"
 #include "lwip/dns.h"
 static uint32_t now=1;
@@ -480,6 +482,7 @@ struct wifi_peer {
     unsigned authorized,tx_calls,rx_calls,drop,revoked_on_rx,revoked_on_tx;
     unsigned secure,protected_tx,protected_rx;
     uint64_t sta_tx,ap_rx,ap_tx,sta_rx,group_tx,group_rx;
+    const uint8_t *pair_key,*group_key;
 };
 static const uint8_t bssid[]={2,0x11,0x22,0x33,0x44,0x55};
 static int wifi_authorized(void *ctx,const struct wifi_net_identity *id){
@@ -635,7 +638,7 @@ static int radio_tx(void *ctx,const struct wifi_net_identity *id,const uint8_t *
     struct ar9287_tx_desc d;
     assert(ar9287_tx_prepare_protected(&plan,&d,wire,(unsigned)n)&&d.ctl[1]==n);
     uint8_t plain[WIFI_NET_MPDU_MAX];
-    size_t len=wifi_ccmp_open(&ccmp,tk,0,&p->ap_rx,wire,n,plain,sizeof(plain));
+    size_t len=wifi_ccmp_open(&ccmp,p->pair_key?p->pair_key:tk,0,&p->ap_rx,wire,n,plain,sizeof(plain));
     assert(len==n-16);p->protected_tx++;
     return wifi_peer_tx(ctx,id,plain,len)==0;
 }
@@ -650,7 +653,7 @@ static int radio_rx(void *ctx,const struct wifi_net_identity *id,uint8_t *wire,s
     int n=wifi_peer_rx(ctx,id,plain,sizeof(plain));
     if(n<=0)return n;
     int group=!!(plain[4]&1u);
-    size_t len=wifi_ccmp_seal(&ccmp,group?gtk:tk,group?2:0,
+    size_t len=wifi_ccmp_seal(&ccmp,group?(p->group_key?p->group_key:gtk):(p->pair_key?p->pair_key:tk),group?2:0,
         group?&p->group_tx:&p->ap_tx,plain,(size_t)n,dma,sizeof(dma)-4);
     assert(len==(size_t)n+16);
     struct ar9287_rx_burst burst;struct ar9287_rx_desc desc;
@@ -696,6 +699,134 @@ static void driver_bridge(void){
     assert(!ar9287_link_start(&a,&join,&keys,&bank,&ninja_ccmp_crypto,&io,1000)); /* no replayed session */
     puts("PASS: AR9287 descriptor/CCMP/lwIP bridge DHCP, DNS, ping, TCP, UDP, HTTP and key revocation (RAM radio only)");
 }
+/* Full software station lifecycle against a RAM AP. Real wrapped M3,
+ * actual CCMP and lwIP; no manually marked WPA2 state or injected keys
+ * on the station side. AP derives reference fixture session separately. */
+struct station_peer {
+    struct wifi_peer radio;
+    struct wpa2_join_peer id;
+    unsigned mgmt,messages,aborts,nonces,fail_m4,fail_revoke;
+    uint8_t snonce[32],m1[99],m2[WPA2_M2_BYTES],m3[155],ptk[48];
+};
+static const uint8_t station_rsn[]={1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,2};
+static int sp_guard(void *ctx,uint64_t g,const struct wpa2_join_peer *id){
+    struct station_peer *p=ctx;
+    return !p->radio.authorized&&g==p->radio.generation&&!memcmp(id,&p->id,sizeof(*id));
+}
+static int sp_send(void *ctx,uint64_t g,const uint8_t *f,unsigned n){
+    struct station_peer *p=ctx;assert(sp_guard(p,g,&p->id)&&p->mgmt<2);
+    assert(n>=30&&f[0]==(p->mgmt?0:0xb0)&&!memcmp(f+4,bssid,6)&&!memcmp(f+10,client_mac,6));
+    p->mgmt++;return 1;
+}
+static void sp_header(uint8_t *f,unsigned type){
+    memset(f,0,192);f[0]=(uint8_t)type;memcpy(f+4,client_mac,6);
+    memcpy(f+10,bssid,6);memcpy(f+16,bssid,6);
+}
+static int sp_recv(void *ctx,uint64_t g,uint8_t *f,unsigned cap){
+    struct station_peer *p=ctx;assert(sp_guard(p,g,&p->id)&&cap>=192);
+    sp_header(f,p->mgmt==1?0xb0:0x10);
+    if(p->mgmt==1){f[26]=2;return (int)append_fcs(f,30);}
+    f[24]=0x11;f[28]=7;f[29]=0xc0;f[30]=1;f[31]=4;
+    memcpy(f+32,(uint8_t[]){0x82,0x84,0x8c,24},4);return (int)append_fcs(f,36);
+}
+static int sp_wait(void *ctx){(void)ctx;return 1;}
+static int sp_abort(void *ctx,uint64_t g){
+    struct station_peer *p=ctx;assert(g==p->radio.generation&&!p->radio.authorized);
+    p->aborts++;return 1;
+}
+static int sp_nonce(void *ctx,uint64_t g,uint8_t n[32]){
+    struct station_peer *p=ctx;assert(sp_guard(p,g,&p->id)&&!p->mgmt);
+    memcpy(n,p->snonce,32);p->nonces++;return 1;
+}
+static int sp_eapol(void *ctx,uint64_t g,uint8_t *f,unsigned cap){
+    struct station_peer *p=ctx;assert(sp_guard(p,g,&p->id)&&p->mgmt==2&&cap>=192);
+    sp_header(f,8);f[1]=2;memcpy(f+24,(uint8_t[]){0xaa,0xaa,3,0,0,0,0x88,0x8e},8);
+    unsigned n=p->messages?sizeof(p->m3):sizeof(p->m1);
+    memcpy(f+32,p->messages?p->m3:p->m1,n);return (int)append_fcs(f,n+32);
+}
+static int sp_m2(void *ctx,uint64_t g,const uint8_t *f,unsigned n){
+    struct station_peer *p=ctx;assert(sp_guard(p,g,&p->id)&&!p->messages&&n==sizeof(p->m2)&&!memcmp(f,p->m2,n));
+    p->messages++;return 1;
+}
+static int sp_m4(void *ctx,uint64_t g,const uint8_t *f,unsigned n){
+    struct station_peer *p=ctx;assert(sp_guard(p,g,&p->id)&&p->messages==1&&n==99&&f[16]==2);
+    uint8_t b[99],digest[20];
+    memcpy(b,f,n);memset(b+81,0,16);
+    assert(wifi_test_hmac(p->ptk,b,n,digest)&&!memcmp(f+81,digest,16));
+    p->messages++;return !p->fail_m4;
+}
+static int sp_open(void *ctx,uint64_t g){
+    struct station_peer *p=ctx;assert(sp_guard(p,g,&p->id)&&p->messages==2);
+    p->radio.authorized=1;return 1;
+}
+static int sp_revoke(void *ctx,uint64_t g){
+    struct wifi_peer *radio=ctx;struct station_peer *p=(struct station_peer *)radio;
+    assert(radio_revoke(radio,g));return !p->fail_revoke;
+}
+static unsigned sp_beacon(uint8_t *f){
+    sp_header(f,0x80);memset(f+4,255,6);f[34]=0x11;unsigned n=36;
+    memcpy(f+n,(uint8_t[]){0,4,'I','E','E','E',1,4,0x82,0x84,0x8c,24,3,1,6,48,18},17);n+=17;
+    memcpy(f+n,station_rsn,18);return append_fcs(f,n+18);
+}
+static void sp_prepare(struct station_peer *p,uint64_t g,unsigned nonce_variant,uint64_t group_floor){
+    memset(p,0,sizeof(*p));p->id.channel=6;p->id.ssid_len=4;memcpy(p->id.ssid,"IEEE",4);
+    memcpy(p->id.ap,bssid,6);memcpy(p->id.station,client_mac,6);
+    p->radio.generation=g;p->radio.group_tx=group_floor;
+    p->radio.pair_key=p->ptk+32;p->radio.group_key=gtk;
+    p->m1[0]=2;p->m1[1]=3;p->m1[3]=95;p->m1[4]=2;p->m1[6]=0x8a;p->m1[8]=16;p->m1[16]=1;
+    for(unsigned i=0;i<32;i++){p->m1[17+i]=(uint8_t)(i+1);p->snonce[i]=(uint8_t)(i+33+nonce_variant);}
+    struct wpa2_session s={0};
+    assert(wpa2_begin(&s,&ninja_wpa2_crypto,station_rsn,18,p->id.ssid,4,
+        (const uint8_t *)"password",8,bssid,client_mac,p->snonce));
+    assert(wpa2_m1(&s,&ninja_wpa2_crypto,bssid,client_mac,p->m1,99,p->m2));memcpy(p->ptk,s.ptk,48);wpa2_clear(&s);
+    uint8_t data[48]={48,18};memcpy(data+2,station_rsn,18);
+    memcpy(data+20,(uint8_t[]){221,22,0,15,172,1,2,0},8);memcpy(data+28,gtk,16);data[44]=221;
+    memcpy(p->m3,p->m1,99);p->m3[3]=151;p->m3[5]=0x13;p->m3[6]=0xca;p->m3[16]=2;p->m3[98]=56;
+    assert(wifi_test_wrap(p->ptk+16,data,sizeof(data),p->m3+99));
+    uint8_t digest[20];
+    assert(wifi_test_hmac(p->ptk,p->m3,sizeof(p->m3),digest));memcpy(p->m3+81,digest,16);
+}
+static void station_lifecycle(void){
+    struct ar9287_station s={0};struct station_peer p;
+    const struct ar9287_station_io io={
+        .join={&p,sp_guard,sp_send,sp_recv,sp_wait,sp_abort},
+        .eapol={&p,sp_guard,sp_nonce,sp_eapol,sp_m2,sp_wait},
+        .data={&p.radio,radio_guard,radio_tx,radio_rx,sp_revoke},
+        .ctx=&p,.send_m4=sp_m4,.open_port=sp_open};
+    uint8_t beacon[192];unsigned n=sp_beacon(beacon);uint64_t floor=0;
+    /* Never even start association while Ethernet owns lwIP. */
+    struct peer eth={0};struct network_link wired=make_link(&eth);
+    assert(network_link_start(&wired,1000)&&!network_link_available());
+    sp_prepare(&p,1,1,0);
+    assert(!ar9287_station_start(&s,&io,1,&p.id,beacon,n,2,(const uint8_t *)"password",8,15000));
+    assert(!p.nonces&&!p.mgmt&&network_link_owned_by(&eth));
+    network_link_stop();assert(network_link_available());
+    for(unsigned g=1;g<=2;g++){
+        sp_prepare(&p,g,g,floor);
+        assert(ar9287_station_start(&s,&io,g,&p.id,beacon,n,2,(const uint8_t *)"password",8,15000));
+        assert(s.bank.group_rx==floor&&s.bank.tx_pn<=1);
+        struct network_lease lease;
+        for(unsigned i=0;i<140;i++){now+=100;if(ar9287_station_poll(&s,&lease)==NETWORK_LINK_LEASED)break;}
+        assert(ar9287_station_poll(&s,&lease)==NETWORK_LINK_LEASED&&!memcmp(lease.address,address,4));
+        assert(p.messages==2&&p.radio.protected_tx&&p.radio.protected_rx&&s.bank.group_rx>=floor);
+        check_probe(NETWORK_PROBE_DNS,"station.test",0,1);
+        check_probe(NETWORK_PROBE_PING,"10.0.2.2",0,1);
+        floor=s.bank.group_rx;assert(floor>0);
+        assert(ar9287_station_stop(&s)&&!p.radio.authorized&&p.aborts==1&&p.radio.revoked_on_rx==1);
+        assert(!memcmp(&s.bank,&(struct ar9287_link_keybank){0},sizeof(s.bank))&&s.used==g+1);
+        assert(s.history[s.group_slot].floor==floor);
+    }
+    /* Reject old TK even with a fresh generation. No M4 or DHCP. */
+    sp_prepare(&p,3,1,floor);
+    assert(!ar9287_station_start(&s,&io,3,&p.id,beacon,n,2,(const uint8_t *)"password",8,15000));
+    assert(p.messages==1&&!p.radio.authorized&&!p.radio.tx_calls&&p.aborts==1&&s.used==3);
+    sp_prepare(&p,4,4,floor);p.fail_m4=1;p.fail_revoke=1;
+    assert(!ar9287_station_start(&s,&io,4,&p.id,beacon,n,2,(const uint8_t *)"password",8,15000));
+    assert(s.quarantine&&!p.radio.authorized&&!p.radio.tx_calls&&p.aborts==1);
+    assert(!memcmp(&s.bank,&(struct ar9287_link_keybank){0},sizeof(s.bank)));
+    assert(!ar9287_station_start(&s,&io,5,&p.id,beacon,n,2,(const uint8_t *)"password",8,15000));
+    puts("PASS: complete simulated WPA2-to-CCMP-to-lwIP DHCP/DNS/ping, GTK floor across reconnect, TK reuse refusal and quarantine");
+}
 static void autostart_policy(void){
     unsigned claimed=0;
     assert(!network_autostart_claim(&claimed,0,0)&&!claimed);
@@ -723,6 +854,7 @@ int main(void){
     wifi_framing();
     wifi_transport();
     driver_bridge();
+    station_lifecycle();
     test_link();
     assert(network_selftest()==expected);
     puts("PASS: ReactOS-bundled lwIP real ARP, ICMP, bad checksum rejection, UDP and DHCP DISCOVER via isolated Ethernet");

@@ -1,4 +1,5 @@
 #include "ar9287-link.h"
+#include "wifi-crypto.h"
 static void cp(uint8_t *d,const uint8_t *s,size_t n){while(n--)*d++=*s++;}
 static void wipe(void *p,size_t n){volatile uint8_t *d=p;while(n--)*d++=0;}
 static int eq(const uint8_t *p,const uint8_t *q,size_t n){while(n--)if(*p++!=*q++)return 0;return 1;}
@@ -87,4 +88,136 @@ enum network_link_state ar9287_link_poll(struct ar9287_link *a,struct network_le
     enum network_link_state s=wifi_net_poll(&a->net,lease);
     if(s!=NETWORK_LINK_WAITING&&s!=NETWORK_LINK_LEASED){ar9287_link_stop(a);return NETWORK_LINK_FAILED;}
     return s;
+}
+
+
+/* Keep fingerprints, not retired temporal keys. Never evict history
+ * within this boot. GTK reuse is allowed only for the same AP/station
+ * and carries the largest authenticated replay floor forward. */
+static int fingerprint(const uint8_t key[16],uint8_t out[20]){
+    static const uint8_t label[]="NinjaOS CCMP key history v1";
+    return ninja_wpa2_crypto.hmac_sha1(ninja_wpa2_crypto.ctx,key,16,label,sizeof(label)-1,out);
+}
+static int station_key_guard(void *ctx,uint64_t g,const uint8_t *ap,const uint8_t *sta){
+    struct ar9287_station *s=ctx;const struct wpa2_join *j=&s->connection.join;
+    return s->io&&!s->quarantine&&!s->port&&j->phase==WPA2_JOIN_ACCEPTED&&
+        j->generation==g&&s->connection.generation==g&&
+        eq(ap,j->peer.ap,6)&&eq(sta,j->peer.station,6)&&
+        s->io->eapol.guard(s->io->eapol.ctx,g,&j->peer)==1;
+}
+static int stage_keys(void *ctx,uint64_t g,const uint8_t *tk,const uint8_t *gtk,
+                      unsigned idx,const uint8_t *rsc){
+    struct ar9287_station *s=ctx;const struct wpa2_join_peer *p=&s->connection.join.peer;
+    uint8_t a[20]={0},b[20]={0};int ok=0;
+    unsigned group=AR9287_KEY_HISTORY;
+    if(s->staged||s->used>AR9287_KEY_HISTORY||idx<1||idx>3||
+       !station_key_guard(s,g,p->ap,p->station)||eq(tk,gtk,16)||
+       !fingerprint(tk,a)||!fingerprint(gtk,b)||eq(a,b,20))goto done;
+    uint64_t floor=0;for(unsigned i=0;i<6;i++)floor|=(uint64_t)rsc[i]<<(8*i);
+    for(unsigned i=0;i<s->used;i++){
+        struct ar9287_key_record *r=&s->history[i];
+        if(eq(r->fingerprint,a,20))goto done;
+        if(eq(r->fingerprint,b,20)){
+            if(group!=AR9287_KEY_HISTORY||!r->group||
+               !eq(r->ap,p->ap,6)||!eq(r->station,p->station,6))goto done;
+            group=i;if(r->floor>floor)floor=r->floor;
+        }
+    }
+    if(s->used>=AR9287_KEY_HISTORY||(group==AR9287_KEY_HISTORY&&s->used+1>=AR9287_KEY_HISTORY))goto done;
+    struct ar9287_key_record *r=&s->history[s->used++];
+    cp(r->fingerprint,a,20);cp(r->ap,p->ap,6);cp(r->station,p->station,6);
+    if(group==AR9287_KEY_HISTORY){
+        group=s->used++;r=&s->history[group];r->group=1;
+        cp(r->fingerprint,b,20);cp(r->ap,p->ap,6);cp(r->station,p->station,6);
+    }
+    s->history[group].floor=floor;s->group_slot=group;
+    s->bank=(struct ar9287_link_keybank){.generation=g,.group_rx=floor,
+        .gtk_index=(uint8_t)idx,.sequence=(uint16_t)s->next_sequence};
+    cp(s->bank.tk,tk,16);cp(s->bank.gtk,gtk,16);s->staged=1;ok=1;
+done:
+    wipe(a,sizeof(a));wipe(b,sizeof(b));return ok;
+}
+static int station_m4(void *ctx,uint64_t g,const uint8_t *p,unsigned n){
+    struct ar9287_station *s=ctx;const struct wpa2_join_peer *peer=&s->connection.join.peer;
+    if(!s->staged||s->m4||g!=s->bank.generation||
+       !station_key_guard(s,g,peer->ap,peer->station)||
+       s->io->send_m4(s->io->ctx,g,p,n)!=1)return 0;
+    s->m4=1;return 1;
+}
+static int station_open(void *ctx,uint64_t g){
+    struct ar9287_station *s=ctx;const struct wpa2_join_peer *p=&s->connection.join.peer;
+    if(!s->staged||!s->m4||g!=s->bank.generation||
+       !station_key_guard(s,g,p->ap,p->station)||s->io->open_port(s->io->ctx,g)!=1)return 0;
+    s->port=1;return 1;
+}
+static int station_revoke(void *ctx,uint64_t g){
+    struct ar9287_station *s=ctx;
+    s->port=0;
+    if(s->staged&&s->group_slot<s->used&&s->bank.generation==g&&
+       s->bank.group_rx>s->history[s->group_slot].floor)
+        s->history[s->group_slot].floor=s->bank.group_rx;
+    wipe(&s->bank,sizeof(s->bank));s->staged=0;s->m4=0;
+    int ok=s->io&&s->io->data.revoke(s->io->data.ctx,g)==1;
+    s->quarantine|=!ok;return ok;
+}
+static int station_data_guard(void *ctx,const struct wifi_net_identity *id,unsigned ch){
+    struct ar9287_station *s=ctx;
+    return s->io&&!s->quarantine&&s->staged&&s->port&&s->m4&&
+        s->connection.phase==WPA2_CONNECT_SECURE&&s->bank.generation==id->generation&&
+        s->io->data.guard(s->io->data.ctx,id,ch)==1;
+}
+static int station_tx(void *ctx,const struct wifi_net_identity *id,const uint8_t *p,size_t n){
+    struct ar9287_station *s=ctx;
+    return station_data_guard(s,id,s->connection.join.peer.channel)&&
+        s->io->data.tx(s->io->data.ctx,id,p,n)==1;
+}
+static int station_rx(void *ctx,const struct wifi_net_identity *id,uint8_t *p,size_t n){
+    struct ar9287_station *s=ctx;
+    if(!station_data_guard(s,id,s->connection.join.peer.channel))return -1;
+    return s->io->data.rx(s->io->data.ctx,id,p,n);
+}
+static int station_disconnect(void *ctx,uint64_t g){
+    struct ar9287_station *s=ctx;
+    if(g!=s->connection.generation)return 0;
+    int ok=wpa2_connect_stop(&s->connection);
+    s->quarantine|=!ok;return ok;
+}
+int ar9287_station_stop(struct ar9287_station *s){
+    if(!s)return 0;
+    int safe=ar9287_link_stop(&s->link);
+    if(!wpa2_connect_stop(&s->connection))safe=0;
+    if(s->staged||s->port) { /* invariant failure: erase and isolate */
+        if(!station_revoke(s,s->connection.generation))safe=0;
+        safe=0;
+    }
+    wipe(&s->bank,sizeof(s->bank));s->io=0;s->quarantine|=!safe;
+    return safe&&!s->quarantine;
+}
+int ar9287_station_start(struct ar9287_station *s,const struct ar9287_station_io *o,
+    uint64_t g,const struct wpa2_join_peer *p,const uint8_t *beacon,unsigned n,unsigned seq,
+    const uint8_t *password,unsigned password_len,uint32_t timeout){
+    if(!s||s->quarantine||s->link.active||s->port||s->staged||s->io||
+       s->link.quarantine||s->used>=AR9287_KEY_HISTORY||!network_link_available()||
+       !o||!o->send_m4||!o->open_port||!o->data.guard||!o->data.tx||!o->data.rx||
+       !o->data.revoke||!timeout||timeout>60000||!g||g<=s->connection.generation||
+       seq>4094)return 0;
+    s->io=o;s->next_sequence=(seq+4)&4095u;
+    s->key_io=(struct wpa2_key_io){s,ninja_aes_unwrap,station_key_guard,stage_keys,
+        station_m4,station_open,station_revoke};
+    s->data_io=(struct ar9287_link_io){s,station_data_guard,station_tx,station_rx,station_disconnect};
+    if(!wpa2_connect(&s->connection,&ninja_wpa2_crypto,&o->join,&s->key_io,&o->eapol,g,
+                     p,beacon,n,seq,password,password_len)||
+       !ar9287_link_start(&s->link,&s->connection.join,&s->connection.keys,&s->bank,
+                         &ninja_ccmp_crypto,&s->data_io,timeout)){
+        ar9287_station_stop(s);return 0;
+    }
+    return 1;
+}
+enum network_link_state ar9287_station_poll(struct ar9287_station *s,struct network_lease *lease){
+    if(!s){if(lease)wipe(lease,sizeof(*lease));return NETWORK_LINK_FAILED;}
+    enum network_link_state state=ar9287_link_poll(&s->link,lease);
+    if(state!=NETWORK_LINK_WAITING&&state!=NETWORK_LINK_LEASED){
+        if(!ar9287_station_stop(s))state=NETWORK_LINK_FAILED;
+    }
+    return state;
 }

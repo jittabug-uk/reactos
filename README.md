@@ -2878,3 +2878,23 @@ Host scan/TX regressions and freestanding compilation passed. No physical
 active caller, ACK enablement or DHCP authorized; real connection still
 requires calibrated duplex transport and entropy. Passive survey and
 Ethernet unchanged; no intermediate hardware test requested.
+
+### Build 105: owned WPA2-to-CCMP-to-DHCP station lifecycle
+
+Build 104 passed all 16 CI jobs. Connect the actual WPA2 coordinator to
+an owned software CCMP key bank and the existing lwIP bridge. Require
+verified association, M4 completion and backend port authorization;
+never attach over an existing Ethernet session. On disconnect, stop
+network ownership, close port, carry forward group-key replay floor,
+wipe bank and revoke radio plus association. Retain bounded per-boot
+key fingerprints, reject pairwise reuse (including prior group keys),
+permit group-key reuse only for the same AP/station with preserved
+replay floor, and refuse exhaustion or quarantine. No eviction or rekey.
+
+Full RAM AP fixture uses a signed RFC3394-wrapped M3, checks exact M2
+and M4 MIC, real AES-CCMP and lwIP DHCP/DNS/ping, fresh TK reconnect,
+GTK replay floor preservation, old TK refusal, revocation failure and
+Ethernet ownership preflight. All network suite tests and freestanding
+AMD64 compilation pass. Physical calibrated duplex backend and trusted
+entropy remain necessary; no physical association, DHCP or internet
+claim. No intermediate Acer test requested.

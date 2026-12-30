@@ -521,6 +521,7 @@ const uint8_t *network_http_headers(size_t *len){
     return http.state==NETWORK_HTTP_OK?(http.secure?http.tls.response:http.response):NULL;
 }
 void network_http_cancel(void){http_abort();}
+int network_link_available(void){return !link_session.attached;}
 int network_link_owned_by(const void *context){
     return context&&link_session.attached&&link_session.driver.context==context;
 }

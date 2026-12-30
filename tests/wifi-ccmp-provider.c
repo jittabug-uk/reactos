@@ -1,5 +1,6 @@
 #include "wifi-ccmp.h"
 #include <openssl/evp.h>
+#include <openssl/hmac.h>
 #include <string.h>
 /* Host-only vetted AES-CCM provider. The kernel has no provider yet. */
 static int ccmp_seal(void *ctx,const uint8_t key[16],const uint8_t nonce[13],
@@ -30,3 +31,19 @@ static int ccmp_open(void *ctx,const uint8_t key[16],const uint8_t nonce[13],
     EVP_CIPHER_CTX_free(c);return ok;
 }
 const struct wifi_ccmp_crypto ccmp={NULL,ccmp_seal,ccmp_open};
+/* Host reference AP for full station lifecycle. Keep hosted OpenSSL
+ * declarations separate from lwIP's freestanding compatibility types. */
+int wifi_test_wrap(const uint8_t *k,const uint8_t *p,unsigned n,uint8_t *out){
+    EVP_CIPHER_CTX *c=EVP_CIPHER_CTX_new();int a=0,b=0,ok=0;
+    if(c){
+        EVP_CIPHER_CTX_set_flags(c,EVP_CIPHER_CTX_FLAG_WRAP_ALLOW);
+        ok=EVP_EncryptInit_ex(c,EVP_aes_128_wrap(),NULL,k,NULL)==1&&
+            EVP_EncryptUpdate(c,out,&a,p,(int)n)==1&&
+            EVP_EncryptFinal_ex(c,out+a,&b)==1&&a+b==(int)n+8;
+        EVP_CIPHER_CTX_free(c);
+    }
+    return ok;
+}
+int wifi_test_hmac(const uint8_t *k,const uint8_t *p,unsigned n,uint8_t *out){
+    unsigned len=0;return HMAC(EVP_sha1(),k,16,p,n,out,&len)!=NULL&&len==20;
+}
