@@ -777,6 +777,7 @@ done:
  * retained for the entire boot even on failure. No IOMMU is configured
  * by Ninja-OS: allocator ownership and trusted endpoint are the boundary. */
 static unsigned wifi_rx_used;
+static const struct pci_device *wifi_beacon_device;
 void ar9287_pci_survey_end(void){wifi_ini_device=NULL;}
 struct wifi_rx_context {
     struct wifi_phy_context *phy;
@@ -951,9 +952,10 @@ static int wifi_rx_drained(void *arg){
 static int wifi_rx_wait(void *arg){
     struct wifi_rx_context *x=arg;return wifi_wait(&x->phy->ini.c);
 }
-int ar9287_pci_receive(const struct ar9287_rom *rom,unsigned ch,unsigned authorized,
+static int wifi_receive(const struct ar9287_rom *rom,unsigned ch,unsigned authorized,
     struct ar9287_phy_result *cal,struct ar9287_phy_trace *pt,
-    struct ar9287_scan_result *out,struct ar9287_rx_trace *rt){
+    struct ar9287_scan_result *out,struct ar9287_rx_trace *rt,
+    const struct wpa2_join_peer *peer,struct ar9287_fresh_beacon *fresh){
     if(!pt||!rt)return 0;
     *pt=(struct ar9287_phy_trace){.phase=AR_PHY_PREFLIGHT,.quarantine=1};
     *rt=(struct ar9287_rx_trace){.phase=AR_RX_PREFLIGHT,.quarantine=1};
@@ -962,9 +964,9 @@ int ar9287_pci_receive(const struct ar9287_rom *rom,unsigned ch,unsigned authori
     struct ar9287_channel plan;
     if(!d||!cal||!out||!authorized||authorized!=ar9287_passive_mask(rom)||
        !ar9287_channel_plan(rom,ch,&plan)||!(authorized&(1u<<(ch-1)))||
-       (wifi_rx_used&(1u<<(ch-1)))||
+       (!peer&&(wifi_rx_used&(1u<<(ch-1))))||
        !ar9287_board_decode(rom,&p.ini.board)||!wifi_rx_cacheline(&x.cacheline))return 0;
-    wifi_rx_used|=1u<<(ch-1);
+    if(!peer)wifi_rx_used|=1u<<(ch-1);
     unsigned b=d->bus,s=d->slot,f=d->function;
     uint32_t cmd=config(b,s,f,4),bar=config(b,s,f,0x10),hi=config(b,s,f,0x14);
     pt->reg=4;pt->observed=cmd;
@@ -1006,9 +1008,54 @@ done:
         rt->isolated=wifi_rx_master(&x,0);rt->quarantine=1;
         pt->isolated=rt->isolated;pt->quarantine=1;
     }
-    /* Never recycle this arena even if isolation is successful. */
-    if(!ok||wifi_rx_used==authorized)ar9287_pci_survey_end();
+    /* Never recycle this arena even if isolation is successful.
+     * Only complete survey earns a separate one-shot passive followup.
+     * Extract raw beacon before unmapping, after verified PHY shutdown. */
+    if(peer){
+        if(ok){
+            int n=ar9287_rx_select_beacon(&x.burst,x.desc,x.buf,pt,rt,cal,peer,
+                                           fresh->frame,sizeof(fresh->frame));
+            if(n>0)fresh->bytes=(unsigned)n;
+            else ok=0;
+            if(n<0){rt->quarantine=1;pt->quarantine=1;}
+        }
+        ar9287_pci_survey_end();
+    }else if(!ok||wifi_rx_used==authorized){
+        wifi_beacon_device=ok?d:NULL;
+        ar9287_pci_survey_end();
+    }
     vm_mmio_unmap();return ok;
+}
+int ar9287_pci_receive(const struct ar9287_rom *rom,unsigned ch,unsigned authorized,
+    struct ar9287_phy_result *cal,struct ar9287_phy_trace *pt,
+    struct ar9287_scan_result *out,struct ar9287_rx_trace *rt){
+    return wifi_receive(rom,ch,authorized,cal,pt,out,rt,NULL,NULL);
+}
+int ar9287_pci_fresh_beacon(const struct ar9287_rom *rom,const struct wpa2_join_peer *peer,
+    uint64_t generation,struct ar9287_fresh_beacon *fresh,struct ar9287_phy_trace *pt,struct ar9287_rx_trace *rt){
+    if(fresh)*fresh=(struct ar9287_fresh_beacon){0};
+    if(pt)*pt=(struct ar9287_phy_trace){.phase=AR_PHY_PREFLIGHT,.quarantine=1};
+    if(rt)*rt=(struct ar9287_rx_trace){.phase=AR_RX_PREFLIGHT,.quarantine=1};
+    if(!fresh||!pt||!rt||!rom||!peer||!generation||!wifi_beacon_device||wifi_ini_device||
+       peer->channel<1||peer->channel>13||!peer->ssid_len||peer->ssid_len>32)return 0;
+    unsigned mask=ar9287_passive_mask(rom),different=0,ap=0;
+    for(unsigned i=0;i<6;i++){
+        if(rom->mac[i]!=peer->station[i])return 0;
+        different|=peer->ap[i]^peer->station[i];ap|=peer->ap[i];
+    }
+    if(!mask||wifi_rx_used!=mask||!(mask&(1u<<(peer->channel-1)))||
+       !different||!ap||(peer->ap[0]&1u))return 0;
+    /* Consume even on failure. Restore the old inactive token only
+     * while serialized inside this passive operation, never for TX. */
+    wifi_ini_device=wifi_beacon_device;wifi_beacon_device=NULL;
+    struct ar9287_phy_result cal;struct ar9287_scan_result ignored;
+    /* Conservative lower bound on the actual receive time. */
+    uint64_t started=timer_ticks();
+    int ok=wifi_receive(rom,peer->channel,mask,&cal,pt,&ignored,rt,peer,fresh);
+    ar9287_pci_survey_end();
+    if(ok){fresh->generation=generation;fresh->peer=*peer;fresh->captured_ticks=started;}
+    else *fresh=(struct ar9287_fresh_beacon){0};
+    return ok;
 }
 
 /* Link-only ownership handoff. Do not reset the whole multifunction chip,

@@ -320,16 +320,23 @@ static int jabort(struct wpa2_join *j,const struct wpa2_join_io *o){
     uint64_t g=j->generation;wipe(j,sizeof(*j));j->generation=g;
     j->phase=ok?WPA2_JOIN_FAILED:WPA2_JOIN_QUARANTINED;return 0;
 }
+static int join_beacon(const struct wpa2_join_peer *p,const uint8_t *beacon,unsigned n,struct join_ies *v){
+    return p&&unicast(p->ap)&&unicast(p->station)&&!eq(p->ap,p->station,6)&&
+       p->ssid_len&&p->ssid_len<=32&&p->channel>=1&&p->channel<=13&&beacon&&n>=42&&
+       jheader(beacon,n,0x80,p,1)&&(jle16(beacon+34)&0x13u)==0x11&&
+       jies(v,p,beacon+36,n-40,1);
+}
+int wpa2_join_beacon_valid(const struct wpa2_join_peer *p,const uint8_t *beacon,unsigned n){
+    struct join_ies v;
+    return join_beacon(p,beacon,n,&v);
+}
 int wpa2_join_run(struct wpa2_join *j,const struct wpa2_join_io *o,uint64_t generation,
     const struct wpa2_join_peer *p,const uint8_t *beacon,unsigned n,unsigned seq){
     if(!j||!o||!o->guard||!o->send||!o->recv||!o->wait||!o->abort||!p||
        (j->phase!=WPA2_JOIN_IDLE&&j->phase!=WPA2_JOIN_FAILED)||!generation||
-       generation<=j->generation||seq>4094||!unicast(p->ap)||!unicast(p->station)||
-       eq(p->ap,p->station,6)||!p->ssid_len||p->ssid_len>32||
-       p->channel<1||p->channel>13||!beacon||n<42||
-       !jheader(beacon,n,0x80,p,1)||(jle16(beacon+34)&0x13u)!=0x11)return 0;
+       generation<=j->generation||seq>4094)return 0;
     struct join_ies v;
-    if(!jies(&v,p,beacon+36,n-40,1))return 0;
+    if(!join_beacon(p,beacon,n,&v))return 0;
     *j=(struct wpa2_join){.phase=WPA2_JOIN_AUTH,.generation=generation,.peer=*p,.io=o};
     cp(j->ap_rsn,v.ap_rsn,v.rsn_len);j->ap_rsn_len=v.rsn_len;
     uint8_t f[128];unsigned len=jrequest(f,p,&v,seq,0);

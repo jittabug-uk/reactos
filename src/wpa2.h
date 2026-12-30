@@ -122,6 +122,9 @@ struct wpa2_join_io {
  * scan output; backend guard independently verifies freshness.
  * Success is an accepted association response ONLY, not security or
  * permission to start DHCP. On failure the generation remains consumed. */
+/* Exact selected-peer profile including FCS, SSID, channel, RSN and
+ * management rate. No I/O or freshness assertion. */
+int wpa2_join_beacon_valid(const struct wpa2_join_peer *,const uint8_t *,unsigned);
 int wpa2_join_run(struct wpa2_join *,const struct wpa2_join_io *,uint64_t,
     const struct wpa2_join_peer *,const uint8_t *fresh_beacon,unsigned,
     unsigned initial_sequence);

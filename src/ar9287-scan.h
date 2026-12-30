@@ -2,6 +2,7 @@
 #define NINJA_AR9287_SCAN_H
 #include <stdint.h>
 #include "ar9287-eeprom.h"
+#include "wpa2.h"
 
 #define AR9287_RX_MAX 63u
 #define AR9287_RX_TAIL_RESERVE 16u
@@ -315,6 +316,25 @@ int ar9287_rx_copy_handshake(const struct ar9287_rx_burst *,const struct ar9287_
     const uint8_t *const *,const struct ar9287_rx_trace *,unsigned,
     const uint8_t station[6],const uint8_t bssid[6],enum ar9287_handshake_rx,
     uint8_t *,unsigned);
+/* Select exact join-compatible beacon only after the complete cold RX
+ * session and PHY shutdown. Output zero on failure, no cached SSIDs.
+ * Caller certifies the arena and trace are from this same generation. */
+int ar9287_rx_select_beacon(const struct ar9287_rx_burst *,const struct ar9287_rx_desc *,
+    const uint8_t *const *,const struct ar9287_phy_trace *,const struct ar9287_rx_trace *,
+    const struct ar9287_phy_result *,const struct wpa2_join_peer *,uint8_t *,unsigned);
+struct ar9287_fresh_beacon {
+    uint64_t generation,captured_ticks; /* conservative earliest capture time */
+    struct wpa2_join_peer peer;
+    unsigned bytes;
+    uint8_t frame[WPA2_JOIN_FRAME_MAX];
+};
+/* One new passive selected-peer capture after a completed isolated
+ * survey, using a separate pinned arena. No transmit permission.
+ * Caller owns software radio enable and current generation; no UI
+ * invocation yet. A future active backend must independently check
+ * age, peer, generation, ownership and active regulatory permission. */
+int ar9287_pci_fresh_beacon(const struct ar9287_rom *,const struct wpa2_join_peer *,
+    uint64_t,struct ar9287_fresh_beacon *,struct ar9287_phy_trace *,struct ar9287_rx_trace *);
 /* One finite burst, 1..500 ms. Only publish results after verified stop,
  * PCI bus mastering disabled, drain and descriptor validation.
  * No reuse, TX, association or frequency programming. */

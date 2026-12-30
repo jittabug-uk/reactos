@@ -80,6 +80,35 @@ static void handshake_rx(void){
     assert(!ar9287_rx_copy_handshake(&b,d,buf,&t,0,sta,ap,AR_RX_EAPOL,out,sizeof(out)));
     puts("PASS: FCS-bearing auth, association, beacon and EAPOL RX descriptor extraction; no live RF");
 }
+static void fresh_beacon(void){
+    struct ar9287_rx_burst b;struct ar9287_rx_desc d[3];
+    uint8_t p[3][AR9287_RX_BYTES]={0},out[WPA2_JOIN_FRAME_MAX];
+    const uint8_t *buf[]={p[0],p[1],p[2]};const uint64_t addr[]={0x201000,0x202000,0x203000};
+    struct ar9287_phy_trace pt={.phase=AR_PHY_DONE,.rf_released=1,.isolated=1,.phy_inactive=1,.rx_verified=1};
+    struct ar9287_rx_trace rt={.phase=AR_RX_DONE,.isolated=1,.stopped=1};
+    struct ar9287_phy_result cal={.channel={.channel=6,.mhz=2437},.agc_done=1,.nf_done=1,.iq_factory=1};
+    struct wpa2_join_peer peer={.ap={2,0,0,0,0,1},.station={2,1,2,3,4,5},
+        .ssid={'A','B','C','D'},.ssid_len=4,.channel=6};
+    assert(ar9287_rx_prepare(&b,d,0x200000,addr,3));
+    for(unsigned i=0;i<3;i++){
+        unsigned n=frame(p[i],i==0?3:4,i==1?2:1)-4;
+        /* Basic OFDM 6 Mbps required by the actual join parser. */
+        p[i][n++]=1;p[i][n++]=1;p[i][n++]=0x8c;
+        d[i].status[1]=checksum(p[i],n);d[i].status[8]=3;
+    }
+    unsigned n=d[2].status[1];assert(wpa2_join_beacon_valid(&peer,p[2],n));
+    assert(ar9287_rx_select_beacon(&b,d,buf,&pt,&rt,&cal,&peer,out,sizeof(out))==(int)n&&!memcmp(out,p[2],n));
+    p[2][n-1]^=1;
+    assert(!ar9287_rx_select_beacon(&b,d,buf,&pt,&rt,&cal,&peer,out,sizeof(out))&&!memcmp(out,(uint8_t[sizeof(out)]){0},sizeof(out)));
+    p[2][n-1]^=1;
+    pt.phy_inactive=0;assert(ar9287_rx_select_beacon(&b,d,buf,&pt,&rt,&cal,&peer,out,sizeof(out))==-1);pt.phy_inactive=1;
+    rt.stopped=0;assert(ar9287_rx_select_beacon(&b,d,buf,&pt,&rt,&cal,&peer,out,sizeof(out))==-1);rt.stopped=1;
+    cal.channel.channel=1;assert(ar9287_rx_select_beacon(&b,d,buf,&pt,&rt,&cal,&peer,out,sizeof(out))==-1);cal.channel.channel=6;
+    d[1].status[8]=0;assert(ar9287_rx_select_beacon(&b,d,buf,&pt,&rt,&cal,&peer,out,sizeof(out))==-1);d[1].status[8]=3;
+    d[1].data+=4;assert(ar9287_rx_select_beacon(&b,d,buf,&pt,&rt,&cal,&peer,out,sizeof(out))==-1);d[1].data-=4;
+    d[1].status[1]|=0x1000;assert(!ar9287_rx_select_beacon(&b,d,buf,&pt,&rt,&cal,&peer,out,sizeof(out)));
+    puts("PASS: fresh selected WPA2 beacon, exact join profile, FCS, peer, channel, RX/PHY shutdown and arena integrity");
+}
 static void rings(void){
     struct ar9287_rx_burst b={0};
     struct ar9287_rx_desc d[8];
@@ -1206,4 +1235,4 @@ static void reset_prepare(void){
     }
     puts("PASS: AR9287 inactive reset/PLL sequence, exact SREV and 13 refusal fixtures");
 }
-int main(void){beacons();handshake_rx();rings();board();ofdm_power();ofdm_table();olpc_reference();olpc_stage();ht20_power();mac_timing();station_stage();ini_executor();radio();survey();executor();tail_pressure();channels();phy_executor();cold_phy_executor();acer_nf_fixture();cold_rx_session();series();campaign();consecutive_sessions();reset_prepare();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}
+int main(void){beacons();handshake_rx();fresh_beacon();rings();board();ofdm_power();ofdm_table();olpc_reference();olpc_stage();ht20_power();mac_timing();station_stage();ini_executor();radio();survey();executor();tail_pressure();channels();phy_executor();cold_phy_executor();acer_nf_fixture();cold_rx_session();series();campaign();consecutive_sessions();reset_prepare();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}

@@ -211,6 +211,27 @@ int ar9287_rx_copy_handshake(const struct ar9287_rx_burst *b,const struct ar9287
     }
     copy(out,p,n);return (int)n;
 }
+int ar9287_rx_select_beacon(const struct ar9287_rx_burst *b,const struct ar9287_rx_desc *d,
+    const uint8_t *const *buf,const struct ar9287_phy_trace *pt,const struct ar9287_rx_trace *rt,
+    const struct ar9287_phy_result *cal,const struct wpa2_join_peer *peer,uint8_t *out,unsigned cap){
+    if(!out||!cap||cap>WPA2_JOIN_FRAME_MAX)return -1;
+    zero(out,cap);
+    unsigned completed=0;
+    if(!peer||!cal||!pt||!rt||!peer->ssid_len||peer->ssid_len>32||
+       peer->channel<1||peer->channel>13||cal->channel.channel!=peer->channel||
+       cal->channel.mhz!=2412u+5u*(peer->channel-1u)||!cal->agc_done||!cal->nf_done||
+       cal->iq_done||!cal->iq_factory||pt->phase!=AR_PHY_DONE||!pt->phy_inactive||
+       !pt->isolated||!pt->rf_released||!pt->rx_verified||pt->quarantine||
+       rt->phase!=AR_RX_DONE||!rt->isolated||!rt->stopped||rt->quarantine||
+       !rx_prefix(b,d,buf,&completed))return -1;
+    for(unsigned i=0;i<completed;i++){
+        int n=ar9287_rx_copy_handshake(b,d,buf,rt,i,peer->station,peer->ap,AR_RX_BEACON,out,cap);
+        if(n>0&&wpa2_join_beacon_valid(peer,out,(unsigned)n))return n;
+        zero(out,cap);
+        if(n<0)return -1;
+    }
+    return 0;
+}
 int ar9287_rx_collect(const struct ar9287_rx_burst *b,const struct ar9287_rx_desc *d,
                      const uint8_t *const *buf,unsigned channel,struct ar9287_scan_result *r){
     unsigned done=0;
