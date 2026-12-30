@@ -22,6 +22,7 @@
 #include "bcm57785-control.h"
 #include "ar9287-eeprom.h"
 #include "ar9287-scan.h"
+#include "ninja-tls.h"
 #include "entropy.h"
 #define MULTIBOOT2_MAGIC 0x36d76289U
 #define MAP_LIMIT 0x100000000ULL
@@ -319,15 +320,17 @@ static void shell_probe(enum network_probe_kind kind,const char *host,unsigned p
     }else logstr("NETWORK REQUEST FAILED OR TIMED OUT\n");
     network_probe_cancel();
 }
-static void shell_http(const char *host,const char *path){
+static void shell_http(const char *host,const char *path,int secure){
+    const struct https_provider *provider=secure?ninja_tls_provider():NULL;
+    if(secure&&!provider){logstr("HTTPS REFUSED: CONFIRM UTC WITH TLSUTC\n");return;}
     if(!bcm_session_active||bcm_state!=NETWORK_LINK_LEASED){logstr("ETHERNET OFFLINE; USE BCMNET\n");return;}
-    if(!network_http_start(host,path)){logstr("HTTP REQUEST REFUSED\n");return;}
+    if(!(secure?network_https_start(host,path,provider):network_http_start(host,path))){logstr("HTTP(S) REQUEST REFUSED\n");return;}
     enum network_http_state s;
     while((s=network_http_poll())==NETWORK_HTTP_WAIT&&bcm_session_active){
         network_pump();if(bcm_session_active)__asm__ volatile("hlt");
     }
     if(s==NETWORK_HTTP_OK){
-        size_t n;network_http_body(&n);logstr("[OK] HTTP RAM DOWNLOAD: ");logdec(n);logstr(" BYTES; HTTPREAD TO VIEW\n");
+        size_t n;network_http_body(&n);logstr(secure?"[OK] VERIFIED HTTPS RAM DOWNLOAD: ":"[OK] HTTP RAM DOWNLOAD: ");logdec(n);logstr(" BYTES; HTTPREAD TO VIEW\n");
     }else logstr("HTTP DOWNLOAD FAILED OR UNSUPPORTED RESPONSE\n");
 }
 static void shell_httpread(void){
@@ -1493,9 +1496,15 @@ static void desktop_browser_event(enum desktop_event ev){
     b->page.length=b->page.truncated=b->scroll=0;b->page.text[0]=0;
     struct browser_target target;
     enum browser_url_status url=browser_url_parse(b->url,&target);
-    if(url!=BROWSER_URL_HTTP){b->state=url==BROWSER_URL_HTTPS?BROWSER_TLS_REQUIRED:BROWSER_INVALID;return;}
+    b->secure=0;
+    if(url==BROWSER_URL_BAD){b->state=BROWSER_INVALID;return;}
+    const struct https_provider *provider=url==BROWSER_URL_HTTPS?ninja_tls_provider():NULL;
+    if(url==BROWSER_URL_HTTPS&&!provider){b->state=BROWSER_TLS_REQUIRED;return;}
     if(!bcm_session_active||bcm_state!=NETWORK_LINK_LEASED){b->state=BROWSER_OFFLINE;return;}
-    b->state=network_http_start(target.host,target.path)?BROWSER_LOADING:BROWSER_FAILED;
+    if(url==BROWSER_URL_HTTPS){
+        b->secure=1;
+        b->state=network_https_start(target.host,target.path,provider)?BROWSER_LOADING:BROWSER_FAILED;
+    }else b->state=network_http_start(target.host,target.path)?BROWSER_LOADING:BROWSER_FAILED;
 }
 static int desktop_browser_poll(void){
     struct browser *b=&workspace.browser;
@@ -1876,13 +1885,23 @@ static void command_execute(char *line){
         if((arg&&!number(arg,&disk))||next_word(&args)){logstr("USAGE: VOLUMES [DISK]\n");return;}
         shell_volumes(disk);return;
     }
-    if(equal(cmd,"httpget")){
+    if(equal(cmd,"httpget")||equal(cmd,"httpsget")){
         char *host=next_word(&args),*path=next_word(&args);
         if(!host||!path||next_word(&args)){logstr("USAGE: HTTPGET HOST /PATH\n");return;}
-        shell_http(host,path);return;
+        shell_http(host,path,equal(cmd,"httpsget"));return;
     }
-    if(equal(cmd,"httpsget")){
-        logstr("HTTPS REFUSED: TLS PROVIDER, TRUST STORE AND ENTROPY NOT READY\n");return;
+    if(equal(cmd,"tlsutc")){
+        unsigned v[6];
+        for(unsigned i=0;i<6;i++){
+            char *word=next_word(&args);
+            if(!word||!number(word,&v[i])){
+                logstr("USAGE: TLSUTC YYYY MM DD HH MM SS (TRUSTED UTC)\n");return;
+            }
+        }
+        if(next_word(&args)||!ninja_tls_set_utc(v[0],v[1],v[2],v[3],v[4],v[5])){
+            logstr("UTC REFUSED; DATE INVALID OR TLS ACTIVE\n");return;
+        }
+        logstr("UTC CONFIRMED FOR TLS (UP TO 24 HOURS)\n");return;
     }
     if(equal(cmd,"udpsend")){
         unsigned port;char *host=next_word(&args),*p=next_word(&args),*msg=next_word(&args);
@@ -1914,7 +1933,7 @@ static void command_execute(char *line){
         return;
     }
     if(next_word(&args)){logstr("UNEXPECTED COMMAND ARGUMENT\n");return;}
-    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO BCMLINK BCMDMA BCMNET IPCONFIG PING NETSTAT DNS TCPCONNECT HTTPGET HTTPREAD HTTPSGET UDPSEND NETDOWN WIFIINFO WIFIROM WIFISCAN KEYMAP RNGINFO RNGSEED CANCEL ABOUT CLEAR HALT\n");
+    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO BCMLINK BCMDMA BCMNET IPCONFIG PING NETSTAT DNS TCPCONNECT HTTPGET HTTPREAD HTTPSGET TLSUTC UDPSEND NETDOWN WIFIINFO WIFIROM WIFISCAN KEYMAP RNGINFO RNGSEED CANCEL ABOUT CLEAR HALT\n");
     else if(equal(cmd,"rnginfo"))shell_rnginfo();
     else if(equal(cmd,"rngseed"))shell_rngseed();
     else if(equal(cmd,"mem"))shell_memory();

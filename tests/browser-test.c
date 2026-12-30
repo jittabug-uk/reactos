@@ -8,7 +8,8 @@ static void urls(void){
     assert(!strcmp(t.host,"example.com")&&!strcmp(t.path,"/Case?q=1"));
     assert(browser_url_parse("http://192.168.0.1",&t)==BROWSER_URL_HTTP&&!strcmp(t.path,"/"));
     assert(browser_url_parse("http://example.com?a=%2F",&t)==BROWSER_URL_HTTP&&!strcmp(t.path,"/?a=%2F"));
-    assert(browser_url_parse("HTTPS://example.com/",&t)==BROWSER_URL_HTTPS);
+    assert(browser_url_parse("HTTPS://EXAMPLE.com/Case",&t)==BROWSER_URL_HTTPS&&!strcmp(t.host,"example.com")&&!strcmp(t.path,"/Case"));
+    assert(browser_url_parse("https://bad..host/",&t)==BROWSER_URL_BAD);
     const char *bad[]={"","example.com","file:///tmp/foo","javascript:alert(1)","http://","http://-a.com/",
         "http://a-.com","http://a..com","http://a.com.","http://a.com:8080","http://u:p@a.com",
         "http://a.com/a b","http://a.com/a\r\nHost:x","http://a.com/%xx","http://a.com/%2","http://a.com/#x",

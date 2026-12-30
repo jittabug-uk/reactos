@@ -8,18 +8,19 @@ LWIP_INCLUDES := -Inetport -I$(LWIP_DIR)/include
 LWIP_SRC := $(wildcard $(LWIP_DIR)/core/*.c $(LWIP_DIR)/core/ipv4/*.c) $(LWIP_DIR)/netif/ethernet.c
 LWIP_HEADERS := $(shell find $(LWIP_DIR)/include -type f -name '*.h')
 BEAR_DIR := third_party/bearssl
-BEAR_SRC := $(wildcard $(BEAR_DIR)/src/aead/*.c $(BEAR_DIR)/src/symcipher/*.c $(BEAR_DIR)/src/hash/*.c $(BEAR_DIR)/src/mac/*.c $(BEAR_DIR)/src/codec/*.c $(BEAR_DIR)/src/rand/*.c)
+BEAR_SRC := $(BEAR_DIR)/src/aead/ccm.c $(BEAR_DIR)/src/codec/dec32be.c $(BEAR_DIR)/src/codec/enc32be.c $(BEAR_DIR)/src/hash/sha1.c $(BEAR_DIR)/src/mac/hmac.c $(BEAR_DIR)/src/symcipher/aes_ct.c $(BEAR_DIR)/src/symcipher/aes_ct_cbcdec.c $(BEAR_DIR)/src/symcipher/aes_ct_ctrcbc.c $(BEAR_DIR)/src/symcipher/aes_ct_dec.c $(BEAR_DIR)/src/symcipher/aes_ct_enc.c $(BEAR_DIR)/src/hash/sha2small.c $(BEAR_DIR)/src/rand/hmac_drbg.c
+BEAR_ALL_SRC := $(filter-out $(BEAR_DIR)/src/rand/sysrng.c,$(wildcard $(BEAR_DIR)/src/*/*.c))
 BEAR_KERNEL_FLAGS := -Icryptport -Inetport/freestanding
 BEAR_HEADERS := $(wildcard $(BEAR_DIR)/inc/*.h $(BEAR_DIR)/src/*.h)
-BEAR_FLAGS := -DBR_AES_X86NI=0 -DBR_SSE2=0 -DBR_LE_UNALIGNED=0 -DBR_BE_UNALIGNED=0 -I$(BEAR_DIR)/inc -I$(BEAR_DIR)/src
-BEAR_OBJS := $(patsubst $(BEAR_DIR)/src/%.c,$(BUILD)/bearssl/%.o,$(BEAR_SRC))
+BEAR_FLAGS := -DBR_INT128=0 -DBR_UMUL128=0 -DBR_USE_UNIX_TIME=0 -DBR_USE_WIN32_TIME=0 -DBR_USE_GETENTROPY=0 -DBR_USE_URANDOM=0 -DBR_USE_WIN32_RAND=0 -DBR_RDRAND=0 -DBR_AES_X86NI=0 -DBR_SSE2=0 -DBR_LE_UNALIGNED=0 -DBR_BE_UNALIGNED=0 -I$(BEAR_DIR)/inc -I$(BEAR_DIR)/src
+BEAR_OBJS := $(patsubst $(BEAR_DIR)/src/%.c,$(BUILD)/bearssl/%.o,$(BEAR_ALL_SRC))
 LWIP_OBJS := $(patsubst $(LWIP_DIR)/%.c,$(BUILD)/lwip/%.o,$(LWIP_SRC))
-OBJS := $(BUILD)/boot.o $(BUILD)/interrupts.o $(BUILD)/kernel.o $(BUILD)/report.o $(BUILD)/console.o $(BUILD)/logo.o $(BUILD)/memory.o $(BUILD)/vm.o $(BUILD)/devices.o $(BUILD)/pci.o $(BUILD)/ata.o $(BUILD)/ahci.o $(BUILD)/partition.o $(BUILD)/volume.o $(BUILD)/fat32.o $(BUILD)/ntfs_recipe.o $(BUILD)/ntfs.o $(BUILD)/logstore.o $(BUILD)/install.o $(BUILD)/desktop.o $(BUILD)/browser.o $(BUILD)/apps.o $(BUILD)/rtc.o $(BUILD)/usb.o $(BUILD)/usb-hub.o $(BUILD)/fatread.o $(BUILD)/storage.o $(BUILD)/network.o $(BUILD)/rtl8139.o $(BUILD)/rtl8139-pci.o $(BUILD)/bcm57785-rings.o $(BUILD)/bcm57785-control.o $(BUILD)/bcm57785-hw.o $(BUILD)/bcm57785-reset.o $(BUILD)/ar9287-eeprom.o $(BUILD)/ar9287-scan.o $(BUILD)/ar9287-tx.o $(BUILD)/wpa2.o $(BUILD)/wifi-net.o $(BUILD)/wifi-ccmp.o $(BUILD)/wifi-crypto.o $(BUILD)/entropy.o $(BEAR_OBJS) $(BUILD)/ar9287-link.o $(BUILD)/https.o $(BUILD)/net-runtime.o $(LWIP_OBJS)
+OBJS := $(BUILD)/boot.o $(BUILD)/interrupts.o $(BUILD)/kernel.o $(BUILD)/report.o $(BUILD)/console.o $(BUILD)/logo.o $(BUILD)/memory.o $(BUILD)/vm.o $(BUILD)/devices.o $(BUILD)/pci.o $(BUILD)/ata.o $(BUILD)/ahci.o $(BUILD)/partition.o $(BUILD)/volume.o $(BUILD)/fat32.o $(BUILD)/ntfs_recipe.o $(BUILD)/ntfs.o $(BUILD)/logstore.o $(BUILD)/install.o $(BUILD)/desktop.o $(BUILD)/browser.o $(BUILD)/apps.o $(BUILD)/rtc.o $(BUILD)/usb.o $(BUILD)/usb-hub.o $(BUILD)/fatread.o $(BUILD)/storage.o $(BUILD)/network.o $(BUILD)/rtl8139.o $(BUILD)/rtl8139-pci.o $(BUILD)/bcm57785-rings.o $(BUILD)/bcm57785-control.o $(BUILD)/bcm57785-hw.o $(BUILD)/bcm57785-reset.o $(BUILD)/ar9287-eeprom.o $(BUILD)/ar9287-scan.o $(BUILD)/ar9287-tx.o $(BUILD)/wpa2.o $(BUILD)/wifi-net.o $(BUILD)/wifi-ccmp.o $(BUILD)/wifi-crypto.o $(BUILD)/entropy.o $(BEAR_OBJS) $(BUILD)/ar9287-link.o $(BUILD)/https.o $(BUILD)/ninja-tls.o $(BUILD)/net-runtime.o $(LWIP_OBJS)
 .PHONY: all test iso panic-iso clean
 all: $(BUILD)/kernel.elf
 $(BUILD):
 	mkdir -p $@
-$(BUILD)/%.o: src/%.c src/report.h src/console.h src/memory.h src/devices.h src/pci.h src/ata.h src/ahci.h src/partition.h src/volume.h src/fat32.h src/ntfs_recipe.h src/ntfs.h src/logstore.h src/install.h src/desktop.h src/browser.h src/apps.h src/rtc.h src/usb.h src/usb-hub.h src/fatread.h src/storage.h src/network.h src/rtl8139.h src/bcm57785-rings.h src/bcm57785-control.h src/bcm57785-hw.h src/bcm57785-reset.h src/ar9287-eeprom.h src/ar9287-scan.h src/ar9287-tx.h src/ar9287-ini-data.h src/wpa2.h src/wifi-net.h src/wifi-ccmp.h src/wifi-crypto.h src/ar9287-link.h src/https.h src/entropy.h | $(BUILD)
+$(BUILD)/%.o: src/%.c src/report.h src/console.h src/memory.h src/devices.h src/pci.h src/ata.h src/ahci.h src/partition.h src/volume.h src/fat32.h src/ntfs_recipe.h src/ntfs.h src/logstore.h src/install.h src/desktop.h src/browser.h src/apps.h src/rtc.h src/usb.h src/usb-hub.h src/fatread.h src/storage.h src/network.h src/rtl8139.h src/bcm57785-rings.h src/bcm57785-control.h src/bcm57785-hw.h src/bcm57785-reset.h src/ar9287-eeprom.h src/ar9287-scan.h src/ar9287-tx.h src/ar9287-ini-data.h src/wpa2.h src/wifi-net.h src/wifi-ccmp.h src/wifi-crypto.h src/ar9287-link.h src/https.h src/ninja-tls.h src/entropy.h | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 $(BUILD)/bearssl/%.o: $(BEAR_DIR)/src/%.c $(BEAR_HEADERS) cryptport/string.h netport/freestanding/stdlib.h Makefile | $(BUILD)
 	mkdir -p $(dir $@)
@@ -28,6 +29,10 @@ $(BUILD)/wifi-crypto.o: src/wifi-crypto.c src/wifi-crypto.h src/wpa2.h src/wifi-
 	$(CC) $(CFLAGS) $(BEAR_KERNEL_FLAGS) $(BEAR_FLAGS) -c $< -o $@
 $(BUILD)/entropy.o: src/entropy.c src/entropy.h $(BEAR_HEADERS) cryptport/string.h netport/freestanding/stdlib.h Makefile | $(BUILD)
 	$(CC) $(CFLAGS) $(BEAR_KERNEL_FLAGS) $(BEAR_FLAGS) -c $< -o $@
+$(BUILD)/ninja-tls.o: src/ninja-tls.c src/ninja-tls.h src/tls-roots.h src/https.h src/entropy.h $(BEAR_HEADERS) Makefile | $(BUILD)
+	$(CC) $(CFLAGS) $(BEAR_KERNEL_FLAGS) $(BEAR_FLAGS) -c $< -o $@
+$(BUILD)/ninja-tls-test: tests/ninja-tls-test.c src/ninja-tls.c src/ninja-tls.h src/tls-roots.h src/https.c src/network.c $(BEAR_ALL_SRC) $(BEAR_HEADERS) $(LWIP_HEADERS) Makefile | $(BUILD)
+	$(CC) -DNINJA_TLS_TEST -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -fno-sanitize-recover=all -ffunction-sections -fdata-sections -Wl,--gc-sections -Isrc $(BEAR_FLAGS) $(LWIP_INCLUDES) tests/ninja-tls-test.c src/ninja-tls.c src/https.c src/network.c $(BEAR_ALL_SRC) -lssl -lcrypto -o $@
 $(BUILD)/entropy-test: tests/entropy-test.c src/entropy.c src/entropy.h $(BEAR_SRC) $(BEAR_HEADERS) Makefile | $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -fno-sanitize-recover=all -Isrc $(BEAR_FLAGS) tests/entropy-test.c src/entropy.c $(BEAR_SRC) -o $@
 $(BUILD)/lwip/%.o: $(LWIP_DIR)/%.c netport/lwipopts.h netport/arch/cc.h netport/freestanding/stdlib.h $(LWIP_HEADERS) | $(BUILD)
@@ -102,7 +107,7 @@ $(BUILD)/browser-test: tests/browser-test.c src/browser.c src/browser.h | $(BUIL
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/browser-test.c src/browser.c -o $@
 $(BUILD)/wpa2-test: tests/wpa2-test.c src/wpa2.c src/wpa2.h src/wifi-crypto.c src/wifi-crypto.h $(BEAR_SRC) $(BEAR_HEADERS) Makefile | $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -fno-sanitize-recover=all -Isrc $(BEAR_FLAGS) tests/wpa2-test.c src/wpa2.c src/wifi-crypto.c $(BEAR_SRC) -lcrypto -o $@
-test: $(BUILD)/entropy-test $(BUILD)/keyboard-test $(BUILD)/ar9287-tx-test $(BUILD)/wpa2-test $(BUILD)/browser-test $(BUILD)/ar9287-scan-test $(BUILD)/bcm57785-reset-test $(BUILD)/ar9287-eeprom-test $(BUILD)/bcm57785-hw-test $(BUILD)/bcm57785-control-test $(BUILD)/bcm57785-rings-test $(BUILD)/usb-hub-test $(BUILD)/rtl8139-test $(BUILD)/network-test $(BUILD)/appstore-test $(BUILD)/NINJAAPP.BIN $(BUILD)/fatread-test $(BUILD)/desktop-test $(BUILD)/install-test $(BUILD)/console-test $(BUILD)/logstore-test $(BUILD)/NINJALOG.BIN $(BUILD)/ntfs-test $(BUILD)/kernel.elf $(BUILD)/report-test $(BUILD)/memory-test $(BUILD)/partition-test $(BUILD)/fat32-test $(BUILD)/recipe-test
+test: $(BUILD)/ninja-tls-test $(BUILD)/entropy-test $(BUILD)/keyboard-test $(BUILD)/ar9287-tx-test $(BUILD)/wpa2-test $(BUILD)/browser-test $(BUILD)/ar9287-scan-test $(BUILD)/bcm57785-reset-test $(BUILD)/ar9287-eeprom-test $(BUILD)/bcm57785-hw-test $(BUILD)/bcm57785-control-test $(BUILD)/bcm57785-rings-test $(BUILD)/usb-hub-test $(BUILD)/rtl8139-test $(BUILD)/network-test $(BUILD)/appstore-test $(BUILD)/NINJAAPP.BIN $(BUILD)/fatread-test $(BUILD)/desktop-test $(BUILD)/install-test $(BUILD)/console-test $(BUILD)/logstore-test $(BUILD)/NINJALOG.BIN $(BUILD)/ntfs-test $(BUILD)/kernel.elf $(BUILD)/report-test $(BUILD)/memory-test $(BUILD)/partition-test $(BUILD)/fat32-test $(BUILD)/recipe-test
 	cd third_party/lwip && sha256sum -c SOURCE-SHA256.txt
 	cd third_party/bearssl && sha256sum -c SOURCE-SHA256.txt
 	$(BUILD)/usb-hub-test
@@ -115,6 +120,7 @@ test: $(BUILD)/entropy-test $(BUILD)/keyboard-test $(BUILD)/ar9287-tx-test $(BUI
 	$(BUILD)/ar9287-tx-test
 	$(BUILD)/wpa2-test
 	$(BUILD)/entropy-test
+	$(BUILD)/ninja-tls-test
 	$(BUILD)/network-test
 	$(BUILD)/rtl8139-test
 	$(BUILD)/keyboard-test

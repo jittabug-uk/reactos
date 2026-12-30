@@ -12,7 +12,7 @@ struct browser_target {char host[254],path[BROWSER_URL_MAX+1];};
 struct browser_page {char text[BROWSER_TEXT_MAX+1];unsigned length,truncated;};
 struct browser {
     char url[BROWSER_URL_MAX+1];
-    unsigned url_len,scroll;
+    unsigned url_len,scroll,secure;
     enum browser_state state;
     struct browser_page page;
 };

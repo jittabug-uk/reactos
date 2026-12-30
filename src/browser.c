@@ -12,9 +12,9 @@ enum browser_url_status browser_url_parse(const char *url,struct browser_target 
     if(!url||!out)return BROWSER_URL_BAD;
     unsigned n=0;while(n<=BROWSER_URL_MAX&&url[n])n++;
     if(n>BROWSER_URL_MAX)return BROWSER_URL_BAD;
-    if(prefix(url,"https://"))return BROWSER_URL_HTTPS;
-    if(!prefix(url,"http://"))return BROWSER_URL_BAD;
-    unsigned i=7,h=0,label=0;
+    int secure=prefix(url,"https://");
+    if(!secure&&!prefix(url,"http://"))return BROWSER_URL_BAD;
+    unsigned i=secure?8:7,h=0,label=0;
     struct browser_target t={0};
     while(i<n&&url[i]!='/'&&url[i]!='?'){
         unsigned c=(unsigned char)url[i++];
@@ -31,7 +31,7 @@ enum browser_url_status browser_url_parse(const char *url,struct browser_target 
         if(c=='%'&&(i+2>=n||!hex(url[i+1])||!hex(url[i+2])))return BROWSER_URL_BAD;
         t.path[j++]=(char)c;
     }
-    *out=t;return BROWSER_URL_HTTP;
+    *out=t;return secure?BROWSER_URL_HTTPS:BROWSER_URL_HTTP;
 }
 static void append(struct browser_page *o,unsigned c){
     if(o->length==BROWSER_TEXT_MAX){o->truncated=1;return;}

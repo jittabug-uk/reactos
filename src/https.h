@@ -6,7 +6,7 @@
 /* TLS engine integration, not a crypto implementation. The provider is
  * trusted kernel code: TLS >=1.2, peer certificate chain, trusted time,
  * hostname verification, CSPRNG, no early data or anonymous/PSK fallback.
- * No TLS provider is installed in the bootable OS yet. */
+ * The native provider uses a bounded BearSSL TLS 1.2 profile. */
 enum { HTTPS_IO_WAIT=-2, HTTPS_IO_ERROR=-1 };
 struct https_io {
     void *context;

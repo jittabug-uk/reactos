@@ -583,9 +583,9 @@ static void draw_browser(const struct desktop *d,int x,int y,int w,int h){
     const char *status="Enter an HTTP URL. Plaintext; no logins.";
     switch(b->state){
         case BROWSER_LOADING:status="Loading...";break;
-        case BROWSER_READY:status=b->page.truncated?"HTTP text - preview truncated":"HTTP text - insecure connection";break;
+        case BROWSER_READY:status=b->secure?"HTTPS verified - text preview":b->page.truncated?"HTTP text - preview truncated":"HTTP text - insecure connection";break;
         case BROWSER_INVALID:status="Invalid URL. Use http://host/path";break;
-        case BROWSER_TLS_REQUIRED:status="HTTPS unavailable - TLS not integrated";break;
+        case BROWSER_TLS_REQUIRED:status="HTTPS requires confirmed UTC (TLSUTC)";break;
         case BROWSER_OFFLINE:status="Ethernet offline - use BCMNET in console";break;
         case BROWSER_FAILED:status="Request failed or unsupported HTTP response";break;
         case BROWSER_UNSUPPORTED:status="Only text/html and text/plain supported";break;
@@ -605,7 +605,7 @@ static void draw_browser(const struct desktop *d,int x,int y,int w,int h){
     }else if(b->state==BROWSER_HOME){
         label(d,x+24,y+128,"NINJA WEB",2,INK);
         label(d,x+24,y+152,"Text-only HTTP reader",1,MUTED);
-        label(d,x+24,y+172,"No scripts, cookies, forms or HTTPS.",1,MUTED);
+        label(d,x+24,y+172,"Text only; no scripts, cookies or forms.",1,MUTED);
     }
     label(d,x+18,y+h-24,"ENTER: GO   BACKSPACE: EDIT   UP/DOWN: SCROLL",1,MUTED);
 }
