@@ -396,10 +396,10 @@ static void channels(void){
 enum phy_fault { PHY_OK, PHY_RF_OFF, PHY_WRONG_SREV, PHY_UNPREPARED, PHY_BME,
     PHY_TX_ACTIVE, PHY_BAD_MODE, PHY_WRONG_CHAIN, PHY_STALE, PHY_REQ_FAIL,
     PHY_GRANT_TIMEOUT, PHY_SYNTH_FAIL, PHY_RELEASE_TIMEOUT, PHY_AGC_TIMEOUT,
-    PHY_NF_TIMEOUT, PHY_NF_BAD, PHY_IQ_TIMEOUT, PHY_IQ_BAD, PHY_LOST, PHY_ISOLATE_FAIL, PHY_AGC_IGNORED, PHY_NF_IGNORED, PHY_IQ_IGNORED, PHY_ACT_IGNORED, PHY_STOP_IGNORED, PHY_SPUR_IGNORED };
+    PHY_NF_TIMEOUT, PHY_NF_BAD, PHY_IQ_TIMEOUT, PHY_IQ_BAD, PHY_LOST, PHY_ISOLATE_FAIL, PHY_AGC_IGNORED, PHY_NF_IGNORED, PHY_NF_MODE_IGNORED, PHY_NF_MODE_STUCK, PHY_IQ_IGNORED, PHY_ACT_IGNORED, PHY_STOP_IGNORED, PHY_SPUR_IGNORED };
 struct phy_model {
     uint32_t reg[0xb000/4],srev;
-    unsigned fault,master,writes,delays,isolations,agc,nf,iq,settled,loss,cold,active_count,stop_count,lose_at,channel;
+    unsigned fault,master,writes,delays,isolations,agc,nf,nf_load,iq,settled,loss,cold,active_count,stop_count,lose_at,channel;
 };
 static unsigned model_channel(const struct phy_model *m){return m->channel?m->channel:6;}
 static uint32_t model_synth(const struct phy_model *m){return 0xf0000000u|(((2412u+5*(model_channel(m)-1))<<16)/15);}
@@ -446,7 +446,20 @@ static int p_write(void *ctx,unsigned reg,uint32_t v){
     }
     if(reg==0x9814||reg==0x99d0)assert((m->cold?!m->reg[0x981c/4]:m->settled)&&!m->reg[0x997c/4]&&!m->reg[0x9c20/4]);
     if(reg==0x9860&&(v&1)){assert((v&0x10000)&&m->reg[0x981c/4]&&m->settled);m->agc++;if(m->fault==PHY_AGC_IGNORED)v&=~1u;}
-    if(reg==0x9860&&(v&2)){assert(m->agc&&!(v&0x10000));m->nf++;if(m->fault==PHY_NF_IGNORED)v&=~2u;}
+    if(reg==0x9860){
+        if(m->fault==PHY_NF_MODE_IGNORED)v&=~0x8000u;
+        if(m->fault==PHY_NF_MODE_STUCK&&m->nf)v|=0x8000u;
+        if(v&2){
+            assert(m->agc&&!(v&0x10000));
+            /* Load without enable clears immediately, reproducing the
+             * physical Acer observation; does not generate a CCA result. */
+            if(!(v&0x8000)){m->nf_load++;v&=~2u;}
+            else{
+                assert(!(v&0x20000));m->nf++;
+                if(m->fault==PHY_NF_IGNORED)v&=~2u;
+            }
+        }
+    }
     if(reg==0x9920&&(v&0x10000)){assert(m->nf&&m->reg[0x99f0/4]==0&&(v&0xf000)==0xa000);m->iq++;if(m->fault==PHY_IQ_IGNORED)v&=~0x10000u;}
     if(reg==0x9920&&(v&0x800))assert(m->iq&&!(v&0x10000));
     m->reg[reg/4]=v;return 1;
@@ -458,7 +471,12 @@ static int p_delay(void *ctx,unsigned us){
     if(us==200){assert(m->reg[0x9874/4]==model_synth(m));m->settled=1;}
     if(m->fault==PHY_LOST&&m->settled)m->loss=1;
     if(m->fault!=PHY_AGC_TIMEOUT)m->reg[0x9860/4]&=~1u;
-    if(m->fault!=PHY_NF_TIMEOUT)m->reg[0x9860/4]&=~2u;
+    if(m->fault!=PHY_NF_TIMEOUT&&(m->reg[0x9860/4]&2u)){
+        assert(m->reg[0x9860/4]&0x8000u);
+        m->reg[0x9864/4]=m->fault==PHY_NF_BAD?0:402u<<20;
+        m->reg[0xa864/4]=397u<<20;
+        m->reg[0x9860/4]&=~2u;
+    }
     if(m->fault!=PHY_IQ_TIMEOUT)m->reg[0x9920/4]&=~0x10000u;
     return 1;
 }
@@ -494,7 +512,7 @@ static void phy_executor(void){
             assert(result.agc_done&&result.nf_done&&result.iq_done&&result.noise[0]==-110&&result.noise[1]==-115);
             assert(result.iq[0]==0x6c0&&result.iq[1]==0xaf&&m.reg[0x9920/4]==0xaec0&&m.reg[0xa920/4]==0xaf);
             assert(m.reg[0x9814/4]==0xa8147234&&m.reg[0x99d0/4]==0x8004ba23);
-            assert(m.agc==1&&m.nf==1&&m.iq==1&&m.isolations==1&&!m.master);
+            assert(m.agc==1&&m.nf==1&&!m.nf_load&&!(m.reg[0x9860/4]&0x38003u)&&m.iq==1&&m.isolations==1&&!m.master);
         }else{
             assert(!ok&&t.quarantine&&!memcmp(&result,&before,sizeof(result)));
             if(fault<=PHY_STALE)assert(!m.writes&&!m.isolations&&t.phase==AR_PHY_PREFLIGHT);
@@ -503,13 +521,13 @@ static void phy_executor(void){
             if(fault==PHY_SYNTH_FAIL)assert(t.phase==AR_PHY_TUNE&&t.reg==0x9874&&t.rf_released);
             if(fault==PHY_RELEASE_TIMEOUT)assert(t.phase==AR_PHY_RELEASE&&!t.rf_released);
             if(fault==PHY_AGC_TIMEOUT||fault==PHY_AGC_IGNORED)assert(t.phase==AR_PHY_AGC&&t.reg==0x9860);
-            if(fault==PHY_NF_TIMEOUT||fault==PHY_NF_BAD||fault==PHY_NF_IGNORED)assert(t.phase==AR_PHY_NF);
+            if(fault==PHY_NF_TIMEOUT||fault==PHY_NF_BAD||fault==PHY_NF_IGNORED||fault==PHY_NF_MODE_IGNORED||fault==PHY_NF_MODE_STUCK)assert(t.phase==AR_PHY_NF);
             if(fault==PHY_IQ_TIMEOUT||fault==PHY_IQ_BAD||fault==PHY_IQ_IGNORED)assert(t.phase==AR_PHY_IQ);
             if(fault==PHY_LOST)assert(t.phase==AR_PHY_TUNE&&!t.rf_released&&m.loss&&m.reg[0x997c/4]==1);
             if(fault==PHY_ISOLATE_FAIL)assert(!t.isolated&&t.rf_released);
         }
     }
-    puts("PASS: AR9287 PHY register model, 23 calibration success/refusal fixtures; no RF, TX or DMA");
+    puts("PASS: AR9287 PHY register model, 25 calibration success/refusal fixtures; no RF, TX or DMA");
 }
 static void cold_seed(struct phy_model *m,struct ar9287_rom *r,unsigned fault){
     memset(m,0,sizeof(*m));seed(r,0);m->srev=0x001812ff;m->cold=1;m->fault=fault;
@@ -535,7 +553,7 @@ static void cold_phy_executor(void){
     cold_seed(&m,&r,PHY_OK);
     assert(ar9287_phy_cold_probe(&r,6,&io,&result,&t)&&t.phase==AR_PHY_DONE&&
         t.phy_inactive&&t.isolated&&!t.quarantine&&m.active_count==1&&m.stop_count==1&&
-        !m.reg[0x981c/4]&&m.agc==1&&m.nf==1&&m.iq==1&&m.reg[0xa3b0/4]==0x300);
+        !m.reg[0x981c/4]&&m.agc==1&&m.nf==1&&!m.nf_load&&!(m.reg[0x9860/4]&0x38003u)&&m.iq==1&&m.reg[0xa3b0/4]==0x300);
     unsigned writes=m.writes;
     cold_seed(&m,&r,PHY_OK);
     word(&r,175,0x8000,2);m.reg[0xa3b0/4]=0x1234;m.reg[0x99a0/4]=0x4000;
@@ -563,6 +581,30 @@ static void cold_phy_executor(void){
         assert(!ar9287_phy_cold_probe(&r,6,&io,&result,&t)&&t.quarantine&&m.writes==i&&t.isolated);
     }
     puts("PASS: AR9287 cold start, spur masks, AGC/NF/IQ, verified deactivation and per-write guard-loss fixtures");
+}
+static void acer_nf_fixture(void){
+    struct phy_model m;struct ar9287_rom rom;cold_seed(&m,&rom,PHY_OK);
+    m.channel=1;
+    m.reg[0x9860/4]=0x000c0d20u;
+    m.reg[0x9864/4]=m.reg[0xa864/4]=0; /* no trusted prior measurement */
+    /* Reproduce the prior load command's immediate readback, then
+     * reset the fixture and prove the actual new measurement path. */
+    m.agc=1;
+    assert(p_write(&m,0x9860,0x000c0d22u)&&m.reg[0x9860/4]==0x000c0d20u&&
+        m.nf_load==1&&!m.nf&&!m.reg[0x9864/4]);
+    cold_seed(&m,&rom,PHY_OK);m.channel=1;
+    m.reg[0x9860/4]=0x000c0d20u;
+    m.reg[0x9864/4]=m.reg[0xa864/4]=0;
+    struct ar9287_phy_io io={&m,p_safe,p_prepared,p_read,p_write,p_delay,p_isolate};
+    struct ar9287_phy_result cal;struct ar9287_phy_trace trace;
+    assert(ar9287_phy_cold_probe(&rom,1,&io,&cal,&trace));
+    assert(cal.nf_done&&cal.noise[0]==-110&&cal.noise[1]==-115);
+    assert(m.nf==1&&!m.nf_load&&m.reg[0x9860/4]==0x000c0d20u&&trace.phy_inactive&&trace.isolated);
+    cold_seed(&m,&rom,PHY_NF_IGNORED);m.channel=1;
+    m.reg[0x9860/4]=0x000c0d20u;
+    assert(!ar9287_phy_cold_probe(&rom,1,&io,&cal,&trace)&&trace.phase==AR_PHY_NF&&
+        trace.reg==0x9860&&trace.observed==0x000c8d20u&&trace.quarantine&&trace.phy_inactive);
+    puts("PASS: Acer channel 1 AGC 000c0d20: real NF mode, ignored trigger refused, no stale CCA");
 }
 static void cold_rx_session(void){
     const unsigned rxfaults[]={OK,NO_ARENA,MASTER_FAIL,CORRUPT,GUARD_LOSS,STOP_STUCK,ISOLATE_FAIL,OK};
@@ -804,4 +846,4 @@ static void reset_prepare(void){
     }
     puts("PASS: AR9287 inactive reset/PLL sequence, exact SREV and 13 refusal fixtures");
 }
-int main(void){beacons();rings();board();ini_executor();radio();survey();executor();channels();phy_executor();cold_phy_executor();cold_rx_session();series();campaign();consecutive_sessions();reset_prepare();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}
+int main(void){beacons();rings();board();ini_executor();radio();survey();executor();channels();phy_executor();cold_phy_executor();acer_nf_fixture();cold_rx_session();series();campaign();consecutive_sessions();reset_prepare();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}

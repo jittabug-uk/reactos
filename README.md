@@ -2399,3 +2399,39 @@ The Linux/hostap implementation was used as a protocol reference;
 no source was copied. See https://www.rfc-editor.org/info/rfc3394/ and
 https://chromium.googlesource.com/chromiumos/third_party/hostap/+/master/src/rsn_supp/wpa.c.
 Existing passive scanning and Ethernet paths are unchanged.
+
+### Build 87: physical Acer AR9287 noise-floor calibration mode
+
+Physical Acer hardware (user photo) reports the first passive scan
+channel refused, 0/13 complete, PHY phase 7 (NF), RX phase 1
+(preflight), register 0x9860 and observed 0x000c0d20. Ethernet remained
+NET: LEASED. No channel or SSID has been verified on hardware yet.
+
+Cross-check Linux ath9k v6.12 calib.c (ath9k_hw_start_nfcal versus
+ath9k_hw_loadnf) and OpenBSD ar5008.c (ar5008_bb_load_noisefloor versus
+ar5008_do_noisefloor_calib). With ENABLE_NF clear, the NF trigger
+requests a baseband noise-floor LOAD; it can clear immediately, which
+matches the hardware refusal. The old path accidentally used that
+mode for a measurement. Select ENABLE_NF with NO_UPDATE_NF clear before
+starting measured calibration (ath9k update=true), require trigger
+observation, bounded self-clear and verified mode, read each enabled
+chain's signed AR9287 CCA result, enforce its existing -127..-97
+accepted range, and clear measurement mode before IQ calibration and
+passive DMA. Require both NF mode bits clear at the physical RX gate
+and completion. Do not turn an immediate/ignored trigger into success.
+No guessed CCA substitution or relaxation of RF, PCI/DMA, queue or
+regulatory gates. No physical TX, association or WPA2 activation.
+
+Host model now distinguishes a quick NF load from real NF measurement
+and publishes CCA only after a successful measurement. Exact Acer
+0x000c0d20 fixture reproduces the old 0x000c0d22 load auto-clear,
+then verifies measurement, valid CCA and shutdown in the new mode.
+Ignored trigger, ignored enable bit, stuck mode, timeout and invalid
+CCA all fail closed. Existing per-write ownership-loss, 13-channel
+consecutive-session, no-partial-publication and RX isolation fixtures
+remain passing. This is a verified mode correction and a plausible
+explanation of the recorded refusal, not proof of actual hardware
+success. Next test is a fresh boot and one desktop passive survey.
+References (register behavior, independent implementation):
+https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/ath/ath9k/calib.c
+https://github.com/openbsd/src/blob/master/sys/dev/ic/ar5008.c

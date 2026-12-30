@@ -789,7 +789,7 @@ static int wifi_rx_guard(void *arg,unsigned ch,int master){
        wifi_reg(c,0x981c)!=1||(wifi_reg(c,0xa200)&0x18fu)!=4u||
        (wifi_reg(c,0x9804)&0x3ffu)!=0x3c0u||(wifi_reg(c,0x8318)&1u)||
        (wifi_reg(c,0x99a4)&7u)!=p->ini.board.rx_mask||(wifi_reg(c,0xa39c)&7u)!=p->ini.board.rx_mask||
-       (wifi_reg(c,0x9860)&0x10003u)||(wifi_reg(c,0x9920)&0x10800u)!=0x800u||
+       (wifi_reg(c,0x9860)&0x38003u)||(wifi_reg(c,0x9920)&0x10800u)!=0x800u||
        (wifi_reg(c,0x997c)&1u)||(wifi_reg(c,0x9c20)&1u))return 0;
     uint32_t cr=wifi_reg(c,0x0008),diag=wifi_reg(c,0x8048);
     if(cr==UINT32_MAX||diag==UINT32_MAX||(!master&&(cr&4u))||

@@ -891,9 +891,15 @@ static int phy_run(const struct ar9287_rom *rom,unsigned ch,const struct ar9287_
        !phy_trigger(&x,P_AGC,P_CAL)||!phy_set(&x,P_AGC,P_FILTER_CAL,0))goto fail;
     result.agc_done=1;
     t->phase=AR_PHY_NF;
-    /* Initial noise-floor measurement, not periodic NF update/load. */
-    if(!phy_set(&x,P_AGC,P_NF_ENABLE|P_NF_NO_UPDATE,0)||
-       !phy_trigger(&x,P_AGC,P_NF))goto fail;
+    /* ENABLE_NF=0 + NF is a baseband NF load, not a measurement.
+     * Acer channel 1 returned 0x000c0d20 in that mode: the load's
+     * self-clearing trigger can finish before its first readback.
+     * ath9k start_nfcal(update=true) enables measurement and permits
+     * update. Require that mode, observed trigger and bounded completion;
+     * do not accept a fast/ignored trigger or stale CCA as a measurement. */
+    if(!phy_set(&x,P_AGC,P_NF_ENABLE|P_NF_NO_UPDATE,P_NF_ENABLE)||
+       !phy_trigger(&x,P_AGC,P_NF)||
+       !phy_check(&x,P_AGC,P_NF_ENABLE|P_NF_NO_UPDATE|P_NF,P_NF_ENABLE))goto fail;
     for(unsigned c=0;c<2;c++)if(mask&(1u<<c)){
         uint32_t v;if(!phy_read(&x,0x9864+0x1000*c,&v))goto fail;
         unsigned raw=(v>>20)&0x1ff;
@@ -903,6 +909,8 @@ static int phy_run(const struct ar9287_rom *rom,unsigned ch,const struct ar9287_
         if(nf< -127||nf> -97)goto fail;
         result.noise[c]=(int16_t)nf;
     }
+    /* Return to one-shot idle mode before IQ and passive DMA. */
+    if(!phy_set(&x,P_AGC,P_NF_ENABLE|P_NF_NO_UPDATE,0))goto fail;
     result.nf_done=1;
     t->phase=AR_PHY_IQ;
     if(!phy_set(&x,P_IQ,P_IQ_ENABLE|P_IQ_LOG,10u<<12)||
@@ -914,7 +922,7 @@ static int phy_run(const struct ar9287_rom *rom,unsigned ch,const struct ar9287_
            !phy_set(&x,P_IQ+0x1000*c,0x7ff,result.iq[c]))goto fail;
     }
     if(!phy_set(&x,P_IQ,P_IQ_ENABLE,P_IQ_ENABLE)||!phy_idle(&x)||
-       !phy_check(&x,P_AGC,P_CAL|P_NF|P_FILTER_CAL,0)||
+       !phy_check(&x,P_AGC,P_CAL|P_NF|P_FILTER_CAL|P_NF_ENABLE|P_NF_NO_UPDATE,0)||
        !phy_check(&x,P_IQ,P_IQ_START|P_IQ_ENABLE,P_IQ_ENABLE)||!phy_safe(&x))goto fail;
     if(cold){
         if(receive){
