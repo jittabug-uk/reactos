@@ -2803,3 +2803,21 @@ fixtures, distinct rates, reserved bits, absent OLPC, guard loss and
 ignored writes pass the offline register tests. No physical caller;
 CCK/HT and automatic ACK/CTS power, active regulatory authorization,
 physical association and wireless DHCP still require integration.
+
+### Build 101: complete inactive 20 MHz rate-table staging
+
+Build 100 CI succeeded. Extend the bounded single-chain open-loop power
+planner and isolated register executor to all six 20 MHz OFDM/CCK/HT20
+rate words. Require exact independent CTL matches for each mode (11b,
+11g and HT20), validate every EEPROM target row, retain conservative
+interpolation and the antenna-adjusted conducted power ceiling.
+Reference register/rate mapping: Linux v6.12 ath9k eeprom_9287.c,
+eeprom.h and ar9002_phy.h. No copied GPL implementation. Preserve
+unrelated register bits, verify OLPC prerequisites and each readback,
+recheck all six fields, and isolate on failures and guard loss.
+
+Both byte orders, absent/malformed CTL and targets, distinct rate values,
+reserved bits, all six guard-loss points and refused readback are
+covered by new host fixtures. Freestanding AMD64 compile and existing
+scan, TX and WPA2 tests pass. No physical caller, no HT40, automatic
+ACK/CTS power or active RF authorization; no new hardware-test request.

@@ -308,6 +308,58 @@ static void olpc_stage(void){
     }
     puts("PASS: inactive OLPC gain/reference staging, guard loss and signed temperature fields");
 }
+static void ht20_power(void){
+    static const unsigned regs[6]={0x9934,0x9938,0xa234,0xa238,0xa38c,0xa390};
+    static const uint32_t expected[6]={0x2c2c2c2c,0x22262a2c,0x29292c2a,
+        0x23232626,0x21232527,0x191b1d1f};
+    struct ar9287_rom r;struct ini_mock m;struct ar9287_ini_trace t;
+    struct ar9287_ini_io o={&m,ini_mock_safe,ini_mock_read,ini_mock_write,
+        ini_mock_flush,ini_mock_delay,ini_mock_isolate};
+    for(unsigned swapped=0;swapped<2;swapped++){
+        seed(&r,swapped);byte(&r,32,251);byte(&r,122,3);byte(&r,197,172);
+        for(unsigned c=0;c<2;c++)for(unsigned i=0;i<3;i++){
+            byte(&r,198+120*c+40*i,30);byte(&r,208+120*c+40*i,100);
+        }
+        for(unsigned i=0;i<3;i++){
+            byte(&r,438+5*i,112+30*i);byte(&r,453+5*i,112+30*i);
+            for(unsigned j=0;j<4;j++){
+                byte(&r,439+5*i+j,34-3*j);byte(&r,454+5*i+j,36-4*j);
+            }
+            byte(&r,468+9*i,112+30*i);
+            for(unsigned j=0;j<8;j++)byte(&r,469+9*i+j,29-2*j);
+        }
+        for(unsigned i=0;i<3;i++){
+            static const unsigned modes[3]={1,2,5},edge[3]={32,34,30};
+            unsigned at=534+16*i;
+            byte(&r,522+i,0x30|modes[i]);byte(&r,at,112);
+            byte(&r,at+1,0x40|edge[i]);byte(&r,at+2,172);
+            byte(&r,at+3,edge[i]);byte(&r,at+4,255);byte(&r,at+6,255);
+            for(unsigned j=8;j<16;j++)byte(&r,at+j,255);
+        }
+        struct ar9287_ht20_power_table p;
+        assert(ar9287_ht20_power_table(&r,1,1,0x30,40,&p));
+        assert(p.mhz==2412&&p.chain==1&&p.ctl_group==0x30&&!memcmp(p.words,expected,sizeof(expected)));
+        struct ar9287_ht20_power_table old=p;
+        byte(&r,524,0);assert(!ar9287_ht20_power_table(&r,1,1,0x30,40,&p)&&!memcmp(&old,&p,sizeof(p)));
+        byte(&r,524,0x35);byte(&r,476,64);assert(!ar9287_ht20_power_table(&r,1,1,0x30,40,&p));
+        byte(&r,476,15);byte(&r,535,32);assert(!ar9287_ht20_power_table(&r,6,1,0x30,40,&p));
+        byte(&r,535,0x40|32);
+        ini_mock_seed(&m);m.regs[0x8048/4]=0x0200003e;
+        assert(!ar9287_ht20_power_stage(&r,1,1,0x30,40,&o,&t)&&!m.writes);
+        assert(ar9287_olpc_stage(&r,1,&o,&t));
+        for(unsigned i=0;i<6;i++)m.regs[regs[i]/4]=0xc0c0c0c0;
+        assert(ar9287_ht20_power_stage(&r,1,1,0x30,40,&o,&t)&&t.writes==6&&t.isolated);
+        for(unsigned i=0;i<6;i++)assert(m.regs[regs[i]/4]==(expected[i]|0xc0c0c0c0));
+        for(unsigned i=1;i<=6;i++){
+            m.lose_at=m.writes+i;
+            assert(!ar9287_ht20_power_stage(&r,1,1,0x30,40,&o,&t)&&t.writes==i&&t.quarantine&&t.isolated);
+            m.lose_at=0;
+        }
+        m.regs[0xa390/4]=0;m.ignore_reg=0xa390;
+        assert(!ar9287_ht20_power_stage(&r,1,1,0x30,40,&o,&t)&&t.reg==0xa390&&t.quarantine);
+    }
+    puts("PASS: complete inactive 20MHz CCK/OFDM/HT20 rate table, CTL modes, guard loss and readback");
+}
 static void ini_executor(void){
     struct ar9287_rom r;struct ini_mock m;struct ar9287_ini_trace t;
     struct ar9287_ini_io o={&m,ini_mock_safe,ini_mock_read,ini_mock_write,
@@ -1067,4 +1119,4 @@ static void reset_prepare(void){
     }
     puts("PASS: AR9287 inactive reset/PLL sequence, exact SREV and 13 refusal fixtures");
 }
-int main(void){beacons();rings();board();ofdm_power();ofdm_table();olpc_reference();olpc_stage();ini_executor();radio();survey();executor();tail_pressure();channels();phy_executor();cold_phy_executor();acer_nf_fixture();cold_rx_session();series();campaign();consecutive_sessions();reset_prepare();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}
+int main(void){beacons();rings();board();ofdm_power();ofdm_table();olpc_reference();olpc_stage();ht20_power();ini_executor();radio();survey();executor();tail_pressure();channels();phy_executor();cold_phy_executor();acer_nf_fixture();cold_rx_session();series();campaign();consecutive_sessions();reset_prepare();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}

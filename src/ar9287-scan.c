@@ -267,18 +267,19 @@ int ar9287_board_decode(const struct ar9287_rom *r,struct ar9287_board *out){
  * conversion for any of these byte arrays. Do not copy another
  * chipset's eight-edge count into AR9287's four-edge rows.
  * Independent conservative interpolation and CTL intersection. */
-enum { OFDM_TARGET=453, OFDM_CTL_INDEX=522, OFDM_CTL_DATA=534 };
+enum { CCK_TARGET=438, OFDM_TARGET=453, HT20_TARGET=468, OFDM_CTL_INDEX=522, OFDM_CTL_DATA=534 };
 _Static_assert(OFDM_CTL_DATA+12*2*4*2==AR9287_ROM_WORDS*2,"AR9287 CTL extent");
 static unsigned lower(unsigned a,unsigned b){return a<b?a:b;}
-static int ofdm_target(const struct ar9287_rom *r,unsigned bin,unsigned rate,unsigned *out){
-    if(rate>3)return 0;
+static int rate_target(const struct ar9287_rom *r,unsigned base,unsigned rates,
+    unsigned bin,unsigned rate,unsigned *out){
+    if(rate>=rates)return 0;
     unsigned prev=0,pp=0,found=0,value=0,ended=0;
     for(unsigned i=0;i<3;i++){
-        unsigned at=OFDM_TARGET+5*i,f=rb(r,at),p=rb(r,at+1+rate);
+        unsigned at=base+(rates+1)*i,f=rb(r,at),p=rb(r,at+1+rate);
         if(f==255){ended=1;continue;}
         if(ended||f<112||f>184||f<=prev||!p||p>63)return 0;
-        /* Validate all four OFDM target powers, including unused rates. */
-        for(unsigned j=1;j<5;j++)if(!rb(r,at+j)||rb(r,at+j)>63)return 0;
+        /* Validate the entire selected target row, including unused rates. */
+        for(unsigned j=1;j<=rates;j++)if(!rb(r,at+j)||rb(r,at+j)>63)return 0;
         if(bin==f){value=p;found=1;}
         else if(prev&&bin>prev&&bin<f){
             /* Weighted interpolation floors toward a lower power. */
@@ -288,6 +289,9 @@ static int ofdm_target(const struct ar9287_rom *r,unsigned bin,unsigned rate,uns
     }
     if(!found)return 0;
     *out=value;return 1;
+}
+static int ofdm_target(const struct ar9287_rom *r,unsigned bin,unsigned rate,unsigned *out){
+    return rate_target(r,OFDM_TARGET,4,bin,rate,out);
 }
 static int ofdm_edge(const struct ar9287_rom *r,unsigned at,unsigned bin,unsigned *out){
     unsigned prev=0,prev_ctl=0,found=0,value=0,ended=0;
@@ -304,26 +308,30 @@ static int ofdm_edge(const struct ar9287_rom *r,unsigned at,unsigned bin,unsigne
     if(!found)return 0; /* no extrapolation or unflagged interval */
     *out=value;return 1;
 }
+/* Only exact CTL mode/group and single-chain row. All duplicates
+ * must cover this channel; use their intersection. */
+static int rate_edge(const struct ar9287_rom *r,unsigned bin,unsigned ctl,unsigned *out){
+    unsigned edge=63,matched=0,ended=0;
+    for(unsigned i=0;i<12;i++){
+        unsigned index=rb(r,OFDM_CTL_INDEX+i);
+        if(!index){ended=1;continue;}
+        if(ended)return 0;
+        if(index!=ctl)continue;
+        unsigned v;
+        if(!ofdm_edge(r,OFDM_CTL_DATA+16*i,bin,&v))return 0;
+        edge=lower(edge,v);matched=1;
+    }
+    if(!matched)return 0;
+    *out=edge;return 1;
+}
 int ar9287_ofdm_ceiling(const struct ar9287_rom *r,unsigned ch,
     unsigned chain,unsigned group,unsigned eirp,struct ar9287_ofdm_ceiling *out){
     struct ar9287_board b;
     if(!out||!r||r->revision!=2||ch<1||ch>13||
        (chain!=1&&chain!=2)||!group||(group&~0xf0u)||group>=0xe0||
        !eirp||eirp>63||!ar9287_board_decode(r,&b)||!(b.tx_mask&chain))return 0;
-    unsigned mhz=2407+5*ch,bin=mhz-2300,target,edge=63,matched=0,ended=0;
-    if(!ofdm_target(r,bin,0,&target))return 0;
-    /* EEPROM CTL chain rows are indexed by number of active chains,
-     * not physical chain number. Only the single-chain row is used. */
-    for(unsigned i=0;i<12;i++){
-        unsigned index=rb(r,OFDM_CTL_INDEX+i);
-        if(!index){ended=1;continue;}
-        if(ended)return 0;
-        if(index!=(group|2u))continue; /* exact 11g CTL */
-        unsigned v;
-        if(!ofdm_edge(r,OFDM_CTL_DATA+16*i,bin,&v))return 0;
-        edge=lower(edge,v);matched=1;
-    }
-    if(!matched)return 0;
+    unsigned mhz=2407+5*ch,bin=mhz-2300,target,edge;
+    if(!ofdm_target(r,bin,0,&target)||!rate_edge(r,bin,group|2u,&edge))return 0;
     /* Positive antenna gain consumes EIRP headroom; never raise the
      * conducted ceiling for negative gain. Gain bytes are signed dB. */
     int gain=(int8_t)rb(r,108+(chain==2));
@@ -356,6 +364,40 @@ int ar9287_ofdm_table(const struct ar9287_rom *r,unsigned ch,
         t.rate2|=(p+10u)<<(8*i);
     }
     t.rate1=(t.ceiling[0]+10u)*0x01010101u;
+    *out=t;return 1;
+}
+/* Complete 2.4GHz 20MHz, single-chain rate table, not a TX grant.
+ * CCK CTL mode 1 and HT20 mode 5 must both be independently bounded.
+ * Legacy XR uses the OFDM group-0 value; HT40 remains unsupported. */
+int ar9287_ht20_power_table(const struct ar9287_rom *r,unsigned ch,
+    unsigned chain,unsigned group,unsigned eirp,struct ar9287_ht20_power_table *out){
+    struct ar9287_ofdm_table ofdm;
+    struct ar9287_ofdm_ceiling c;
+    struct ar9287_ht20_power_table t={0};
+    if(!out||!ar9287_ofdm_table(r,ch,chain,group,eirp,&ofdm)||
+       !ar9287_ofdm_ceiling(r,ch,chain,group,eirp,&c))return 0;
+    t.mhz=c.mhz;t.chain=chain;t.ctl_group=group;
+    t.words[0]=ofdm.rate1;t.words[1]=ofdm.rate2;
+    unsigned bin=c.mhz-2300,edge,cck[4],ht[8];
+    if(!rate_edge(r,bin,group|1u,&edge))return 0;
+    for(unsigned i=0;i<4;i++){
+        unsigned p;
+        if(!rate_target(r,CCK_TARGET,4,bin,i,&p))return 0;
+        p=lower(p,lower(edge,c.conducted_limit_half_dbm));
+        if(!p||p>53)return 0;
+        cck[i]=p+10u;
+    }
+    t.words[2]=cck[0]|((ofdm.ceiling[0]+10u)<<8)|cck[1]<<16|cck[1]<<24;
+    t.words[3]=cck[2]|cck[2]<<8|cck[3]<<16|cck[3]<<24;
+    if(!rate_edge(r,bin,group|5u,&edge))return 0;
+    for(unsigned i=0;i<8;i++){
+        unsigned p;
+        if(!rate_target(r,HT20_TARGET,8,bin,i,&p))return 0;
+        p=lower(p,lower(edge,c.conducted_limit_half_dbm));
+        if(!p||p>53)return 0;
+        ht[i]=p+10u;
+        t.words[4+i/4]|=ht[i]<<(8*(i%4));
+    }
     *out=t;return 1;
 }
 int ar9287_olpc_reference(const struct ar9287_rom *r,unsigned ch,
@@ -600,6 +642,34 @@ int ar9287_ofdm_stage(const struct ar9287_rom *r,unsigned ch,unsigned chain,
     if(!ini_set(&x,0x9934,0x3f3f3f3f,table.rate1,0)||
        !ini_set(&x,0x9938,0x3f3f3f3f,table.rate2,0))goto fail;
     t->phase=AR_INI_VERIFY;
+    if(!ini_idle(&x,1)||!ini_check(&x,0x9860,0x10003,0)||
+       o->isolate(o->ctx)!=1||!ini_safe(&x))goto fail;
+    t->phase=AR_INI_DONE;t->reg=0;t->observed=0;t->isolated=1;t->quarantine=0;return 1;
+fail:
+    t->isolated=o->isolate(o->ctx)==1;return 0;
+}
+int ar9287_ht20_power_stage(const struct ar9287_rom *r,unsigned ch,unsigned chain,
+    unsigned group,unsigned eirp,const struct ar9287_ini_io *o,struct ar9287_ini_trace *t){
+    if(!t)return 0;
+    *t=(struct ar9287_ini_trace){.phase=AR_INI_PREFLIGHT,.quarantine=1};
+    struct ar9287_ht20_power_table table;
+    struct ar9287_olpc_reference ref;
+    if(!o||!o->safe||!o->read||!o->write||!o->flush||!o->isolate||
+       !ar9287_ht20_power_table(r,ch,chain,group,eirp,&table)||
+       !ar9287_olpc_reference(r,ch,chain,&ref))return 0;
+    struct ini_exec x={o,t};
+    unsigned shift=chain==2?0x1000:0;
+    static const unsigned regs[6]={0x9934,0x9938,0xa234,0xa238,0xa38c,0xa390};
+    if(!ini_idle(&x,1)||!ini_check(&x,0x9860,0x10003,0)||
+       !ini_check(&x,0xa270+shift,0x03000000,0x03000000)||
+       !ini_check(&x,0xa398+shift,0x00ff0000,(unsigned)ref.reference_half_dbm<<16))goto fail;
+    t->phase=AR_INI_BOARD;
+    for(unsigned i=0;i<6;i++){
+        t->index=i;
+        if(!ini_set(&x,regs[i],0x3f3f3f3f,table.words[i],0))goto fail;
+    }
+    t->phase=AR_INI_VERIFY;t->index=0;
+    for(unsigned i=0;i<6;i++)if(!ini_check(&x,regs[i],0x3f3f3f3f,table.words[i]))goto fail;
     if(!ini_idle(&x,1)||!ini_check(&x,0x9860,0x10003,0)||
        o->isolate(o->ctx)!=1||!ini_safe(&x))goto fail;
     t->phase=AR_INI_DONE;t->reg=0;t->observed=0;t->isolated=1;t->quarantine=0;return 1;

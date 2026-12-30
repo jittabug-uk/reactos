@@ -73,6 +73,15 @@ struct ar9287_ofdm_table {
 int ar9287_ofdm_table(const struct ar9287_rom *,unsigned channel,
     unsigned chain,unsigned ctl_group,unsigned eirp_half_dbm,
     struct ar9287_ofdm_table *);
+/* Six encoded rate words for OFDM, CCK, and HT20 MCS0..7.
+ * All three CTL modes required. Not HT40 or automatic-response power. */
+struct ar9287_ht20_power_table {
+    unsigned mhz,chain,ctl_group;
+    uint32_t words[6];
+};
+int ar9287_ht20_power_table(const struct ar9287_rom *,unsigned channel,
+    unsigned chain,unsigned ctl_group,unsigned eirp_half_dbm,
+    struct ar9287_ht20_power_table *);
 /* Factory open-loop reference snapshot. This is not a calibrated output
  * level: a physical backend still needs gain/error-estimator programming,
  * temperature compensation, channel permission and verified queue setup. */
@@ -118,6 +127,10 @@ int ar9287_olpc_stage(const struct ar9287_rom *,unsigned channel,
  * Requires existing OLPC reference readback, same isolation contract.
  * Not sufficient for use of any transmit or automatic response queue. */
 int ar9287_ofdm_stage(const struct ar9287_rom *,unsigned channel,unsigned chain,
+    unsigned ctl_group,unsigned eirp_half_dbm,const struct ar9287_ini_io *,
+    struct ar9287_ini_trace *);
+/* Inactive whole 20MHz power table staging. No TX or auto-ACK grant. */
+int ar9287_ht20_power_stage(const struct ar9287_rom *,unsigned channel,unsigned chain,
     unsigned ctl_group,unsigned eirp_half_dbm,const struct ar9287_ini_io *,
     struct ar9287_ini_trace *);
 /* Fresh, valid detector sample only; return masked signed 6-bit compensation.
