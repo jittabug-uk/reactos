@@ -25,6 +25,7 @@
 #include "ar9287-ini-data.h"
 #include <stddef.h>
 _Static_assert(sizeof(struct ar9287_rx_desc)==64,"AR9002 descriptor size");
+_Static_assert(AR9287_RX_MAX*64u<=4096u-64u,"keep descriptor tail guard");
 _Static_assert(offsetof(struct ar9287_rx_desc,status[8])==48,"AR9002 completion word");
 static void zero(void *p,unsigned n){uint8_t *d=p;while(n--)*d++=0;}
 static void copy(void *p,const void *q,unsigned n){uint8_t *d=p;const uint8_t *s=q;while(n--)*d++=*s++;}
@@ -612,6 +613,19 @@ int ar9287_rx_run(const struct ar9287_rx_io *o,const struct ar9287_rx_burst *b,
         if(!rx_wait(&x)||!rx_tx_idle(&x)||
            !rx_expect(&x,RX_DIAG,RX_NOACK|RX_BLOCK|RX_UNSAFE_DIAG,RX_NOACK)||
            !rx_expect(&x,RX_IER,1,0))goto fail;
+        /* Observe only MMIO, never CPU-read DMA-owned descriptors. Stop
+         * input before the finite chain runs out; no live replenishment.
+         * RXDP is a conservative pressure hint, not a completion count.
+         * A zero pointer means no more reliably visible headroom. */
+        if(b->count>AR9287_RX_TAIL_RESERVE){
+            uint32_t dp;
+            if(!rx_read(&x,RX_DP,&dp))goto fail;
+            t->rx_dp=dp;t->rx_dp_valid=1;
+            if(dp&&(dp<b->desc_phys||dp-b->desc_phys>=b->count*64u||(dp&63u)))goto fail;
+            if(!dp||dp-b->desc_phys>=(b->count-AR9287_RX_TAIL_RESERVE)*64u){
+                t->early_stop=1;break;
+            }
+        }
     }
     t->phase=AR_RX_STOP;
     /* ath9k setrxabort waits for the PCU receive state to go idle.
@@ -644,6 +658,7 @@ int ar9287_rx_run(const struct ar9287_rx_io *o,const struct ar9287_rx_burst *b,
     t->phase=AR_RX_COLLECT;
     struct ar9287_scan_result result={0};
     if(!ar9287_rx_collect(b,d,buf,ch,&result))goto fail;
+    if(t->early_stop)result.saturated=1;
     *out=result;t->phase=AR_RX_DONE;t->reg=0;t->observed=0;t->quarantine=0;
     return 1;
 fail:

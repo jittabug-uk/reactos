@@ -789,6 +789,9 @@ static void draw_wifi(const struct desktop *d){
                 v->rx.reg?v->rx.reg:v->phy.reg,4,INK);
             label(d,x+23,y+213,"OBS:",1,INK);hex(d,x+55,y+213,
                 v->rx.reg?v->rx.observed:v->phy.observed,8,INK);
+            if(v->rx.rx_dp_valid){
+                label(d,x+23,y+226,"RXDP:",1,INK);hex(d,x+62,y+226,v->rx.rx_dp,8,INK);
+            }
         }
         if(v->state==DESKTOP_WIFI_INI_REFUSED){
             label(d,x+23,y+187,"INI PHASE:",1,INK);number(d,x+95,y+187,v->ini.phase,1,INK);

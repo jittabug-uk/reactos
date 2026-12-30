@@ -2576,3 +2576,32 @@ UK or US token before modifying the current layout, preserve query-only
 KEYMAP, and refuse invalid or extra arguments without state changes.
 Add smoke coverage of the invalid-extra-token refusal and layout
 query. Existing physical Wi-Fi and Ethernet paths are unchanged.
+
+### Build 93: bounded passive RX headroom on busy channels
+
+Acer Build 92 hardware confirmed working keyboard and desktop Wi-Fi
+power toggle, but Fn+F3 still does not deliver a supported hotkey event.
+The passive survey stopped after 10/13 channels at channel 11, PHY
+phase 13, RX phase 5, AR_CR 0x0008 = 0x00000024 (RXE and RXD).
+Build 89 previously completed 13/13 and saw 24 APs, so this is not
+evidence of an unsupported channel or a permanently broken receiver.
+
+One possible contributor is finite-chain exhaustion under traffic.
+Expand each pinned RX arena from 32 to 63 descriptors (one descriptor
+page, still with a 64-byte tail guard, and 63 separate buffer pages).
+Read only the hardware RXDP during dwell; if zero or within the last
+16 descriptors, block receive and run the existing full verified stop.
+Never self-link or modify descriptors while DMA owns them. A shortened
+dwell is explicitly marked as limited coverage, even if it yields valid
+beacons after drain. The last sampled RXDP is diagnostic only.
+No result publication on any genuine RXE stall, invalid pointer,
+failed isolation or corrupted arena. No unsafe reset/reuse fallback.
+The exact cause of the physical stall remains unconfirmed; this is a
+headroom mitigation, not proof of reliable hardware shutdown.
+Linux ath9k v6.12 recv.c/mac.c and OpenBSD athn referenced for finite
+chain and DMA stop semantics; no Linux implementation copied.
+Fn+F3 firmware event support is not implemented by this change.
+
+Regression fixtures: channel 11 near-tail and zero-pointer early stop,
+out-of-chain pointer refusal, and persistent 0x24 even after early
+stop, preserving primary failure and suppressing all partial results.

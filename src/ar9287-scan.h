@@ -3,7 +3,8 @@
 #include <stdint.h>
 #include "ar9287-eeprom.h"
 
-#define AR9287_RX_MAX 32u
+#define AR9287_RX_MAX 63u
+#define AR9287_RX_TAIL_RESERVE 16u
 #define AR9287_RX_BYTES 3872u
 #define AR9287_AP_MAX 32u
 #define AR9287_SSID_MAX 32u
@@ -223,6 +224,8 @@ struct ar9287_rx_trace {
     unsigned phase,reg;
     uint32_t observed;
     unsigned isolated,stopped,quarantine;
+    uint32_t rx_dp;
+    unsigned rx_dp_valid,early_stop;
 };
 /* One finite burst, 1..500 ms. Only publish results after verified stop,
  * PCI bus mastering disabled, drain and descriptor validation.

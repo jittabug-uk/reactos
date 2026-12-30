@@ -527,7 +527,7 @@ static void shell_wifiscan(void){
     if(wifi_campaign.state==AR_CAMPAIGN_DONE){
         field("PASSIVE BEACONS ACCEPTED: ",wifi_results.accepted);
         field("DROPPED: ",wifi_results.dropped);field("NETWORKS: ",wifi_results.count);
-        field("FULL RX CHAINS: ",wifi_results.saturated);
+        field("LIMITED RX CHANNELS: ",wifi_results.saturated);
     }else logstr("NO COMPLETED LIVE SURVEY; USE DESKTOP WI-FI SCAN\n");
 }
 
@@ -1603,7 +1603,7 @@ static int desktop_wifi_step(void){
             logstr("[OK] PASSIVE SURVEY COMPLETE; RX STOPPED / BME OFF / PHY INACTIVE\n");
             field("NETWORKS: ",wifi_results.count);field("BEACONS ACCEPTED: ",wifi_results.accepted);
             field("DROPPED: ",wifi_results.dropped);field("LIST OVERFLOW: ",wifi_results.full);
-            field("FULL RX CHAINS: ",wifi_results.saturated);
+            field("LIMITED RX CHANNELS: ",wifi_results.saturated);
         }
     }
     if(wifi_campaign.state==AR_CAMPAIGN_FAILED){
@@ -1612,6 +1612,8 @@ static int desktop_wifi_step(void){
         field("PHY PHASE: ",wifi_campaign.phy.phase);field("PHY REG: ",wifi_campaign.phy.reg);
         field("PHY OBS: ",wifi_campaign.phy.observed);field("RX PHASE: ",wifi_campaign.rx.phase);
         field("RX REG: ",wifi_campaign.rx.reg);field("RX OBS: ",wifi_campaign.rx.observed);
+        if(wifi_campaign.rx.rx_dp_valid)field("LAST RXDP: ",wifi_campaign.rx.rx_dp);
+        field("RX EARLY STOP: ",wifi_campaign.rx.early_stop);
         field("PCI ISOLATED: ",wifi_campaign.phy.isolated&&wifi_campaign.rx.isolated);
     }
     if(wifi_campaign.state!=AR_CAMPAIGN_RUNNING)ar9287_pci_survey_end();
