@@ -45,25 +45,58 @@ int ar9287_tx_prepare(const struct ar9287_tx_plan *p,struct ar9287_tx_desc *d,ui
     d->ctl[7]=(uint32_t)p->chain<<2;
     return 1;
 }
-static int rd(const struct ar9287_tx_io *io,struct ar9287_tx_trace *t,unsigned reg,uint32_t *v)
+struct tx_exec {
+    const struct ar9287_tx_io *io;
+    const struct ar9287_tx_plan *p;
+    struct ar9287_tx_trace *t;
+    unsigned master;
+};
+static int guarded(struct tx_exec *x){return x->io->guard(x->io->ctx,x->p,x->master)==1;}
+static int rd(struct tx_exec *x,unsigned reg,uint32_t *v)
 {
-    t->reg=reg;t->observed=0xffffffffu;
-    if(!io->read(io->ctx,reg,v)) return 0;
-    t->observed=*v;return *v!=0xffffffffu;
+    x->t->reg=reg;x->t->observed=UINT32_MAX;
+    if(!guarded(x)||x->io->read(x->io->ctx,reg,v)!=1)return 0;
+    x->t->observed=*v;return *v!=UINT32_MAX;
 }
-static int wr(const struct ar9287_tx_io *io,struct ar9287_tx_trace *t,unsigned reg,uint32_t v)
+static int wr(struct tx_exec *x,unsigned reg,uint32_t v)
 {
-    t->reg=reg;t->observed=v;return io->write(io->ctx,reg,v);
+    x->t->reg=reg;x->t->observed=v;
+    return guarded(x)&&x->io->write(x->io->ctx,reg,v)==1;
 }
-static int eq(const struct ar9287_tx_io *io,struct ar9287_tx_trace *t,unsigned reg,uint32_t mask,uint32_t expected)
+static int eq(struct tx_exec *x,unsigned reg,uint32_t mask,uint32_t expected)
 {
-    uint32_t v;return rd(io,t,reg,&v)&&(v&mask)==expected;
+    uint32_t v;return rd(x,reg,&v)&&(v&mask)==expected;
 }
-static int idle(const struct ar9287_tx_io *io,struct ar9287_tx_trace *t,unsigned staged)
+static int idle(struct tx_exec *x,unsigned staged)
 {
-    if(!eq(io,t,TXE,QMASK,0)||!eq(io,t,TXD,QMASK,0))return 0;
+    if(!eq(x,TXE,QMASK,0)||!eq(x,TXD,QMASK,0))return 0;
     for(unsigned q=0;q<QUEUES;q++)
-        if(!eq(io,t,QSTS(q),3,0)||(!(staged&&q==0)&&!eq(io,t,TXDP(q),~0u,0)))return 0;
+        if(!eq(x,QSTS(q),3,0)||(!(staged&&q==0)&&!eq(x,TXDP(q),~0u,0)))return 0;
+    return 1;
+}
+/* AR9002 legacy DCF, one non-beacon queue, no CBR, ready timer or
+ * channel-time burst. Register facts checked against ath9k v6.12
+ * reg.h/mac.c. Preserve reserved bits; check every write. This
+ * inactive setup does not certify global slot/SIFS/EIFS timing. */
+static int rxset(struct tx_exec *x,unsigned reg,uint32_t mask,uint32_t value){
+    uint32_t v;return rd(x,reg,&v)&&wr(x,reg,(v&~mask)|value)&&eq(x,reg,mask,value);
+}
+static int queue_stage(struct tx_exec *x){
+    /* Disconnect all queue mappings before staging D0. */
+    for(unsigned q=0;q<QUEUES;q++)if(!rxset(x,0x1000+4*q,QMASK,0))return 0;
+    if(!rxset(x,0x1040,0x0fffffff,15u|(1023u<<10)|(2u<<20))||
+       !rxset(x,0x1080,0x000fff0f,1u|(1u<<8)|(1u<<14))||
+       !rxset(x,0x08c0,UINT32_MAX,0)||
+       !rxset(x,0x0900,0x01ffffff,0)||
+       !rxset(x,0x10c0,0x001fffff,0)||
+       !rxset(x,0x09c0,0xfff,0x800)||
+       !rxset(x,0x1100,0x00ffd3ff,0x1102)||
+       !rxset(x,0x1000,QMASK,1))return 0;
+    return idle(x,0);
+}
+static int queue_unmap(struct tx_exec *x){
+    if(!rxset(x,0x1000,QMASK,0))return 0;
+    for(unsigned q=0;q<QUEUES;q++)if(!eq(x,0x1000+4*q,QMASK,0))return 0;
     return 1;
 }
 enum ar9287_tx_result ar9287_tx_run(const struct ar9287_tx_plan *p,
@@ -78,31 +111,37 @@ enum ar9287_tx_result ar9287_tx_run(const struct ar9287_tx_plan *p,
        !io->set_master||!io->drained||!io->sync||!io->wait_ms||!io->isolate||
        !ar9287_tx_prepare(p,&expected,frame))return AR_TX_REFUSED;
     if(!io->guard(io->ctx,p,0)||!io->arena(io->ctx,p,d,f)||!io->drained(io->ctx))return AR_TX_REFUSED;
-    if(!idle(io,t,0))goto fail;
+    struct tx_exec x={io,p,t,0};
+    if(!idle(&x,0))goto fail;
+    t->phase=AR_TX_QUEUE;
+    if(!queue_stage(&x))goto fail;
     *d=expected;for(unsigned i=0;i<sizeof(frame);i++)f[i]=frame[i];
     t->phase=AR_TX_STAGE;
-    if(!io->sync(io->ctx,1)||!io->guard(io->ctx,p,0)||
-       !wr(io,t,TXDP(0),p->desc_phys)||!eq(io,t,TXDP(0),~0u,p->desc_phys)||
-       !idle(io,t,1))goto fail;
+    if(!io->sync(io->ctx,1)||!guarded(&x)||
+       !wr(&x,TXDP(0),p->desc_phys)||!eq(&x,TXDP(0),~0u,p->desc_phys)||
+       !idle(&x,1))goto fail;
     t->phase=AR_TX_MASTER;
-    if(!io->set_master(io->ctx,1)||!io->guard(io->ctx,p,1))goto fail;
+    if(!io->set_master(io->ctx,1))goto fail;
+    x.master=1;if(!guarded(&x))goto fail;
     t->phase=AR_TX_START;
-    if(!wr(io,t,TXE,1))goto fail;
+    if(!wr(&x,TXE,1))goto fail;
     t->phase=AR_TX_WAIT;
     for(t->polls=0;t->polls<AR9287_TX_POLLS;t->polls++){
-        if(!io->wait_ms(io->ctx)||!io->guard(io->ctx,p,1)||!rd(io,t,TXE,&v)||
-           (v&(QMASK&~1u))||!rd(io,t,QSTS(0),&s)||(s&3u)>1u)goto fail;
+        if(!io->wait_ms(io->ctx)||!guarded(&x)||!rd(&x,TXE,&v)||
+           (v&(QMASK&~1u))||!rd(&x,QSTS(0),&s)||(s&3u)>1u)goto fail;
         for(unsigned q=1;q<QUEUES;q++)
-            if(!eq(io,t,QSTS(q),3,0)||!eq(io,t,TXDP(q),~0u,0))goto fail;
+            if(!eq(&x,QSTS(q),3,0)||!eq(&x,TXDP(q),~0u,0))goto fail;
         if(!(v&1u)&&!(s&3u))break;
     }
     if(t->polls==AR9287_TX_POLLS)goto fail;
     t->phase=AR_TX_STOP;
-    if(!io->guard(io->ctx,p,1)||!wr(io,t,TXD,1)||!eq(io,t,TXE,QMASK,0)||
-       !eq(io,t,QSTS(0),3,0)||!wr(io,t,TXD,0)||!eq(io,t,TXD,QMASK,0))goto fail;
+    if(!guarded(&x)||!wr(&x,TXD,1)||!eq(&x,TXE,QMASK,0)||
+       !eq(&x,QSTS(0),3,0)||!wr(&x,TXD,0)||!eq(&x,TXD,QMASK,0))goto fail;
     t->phase=AR_TX_ISOLATE;
-    if(!io->set_master(io->ctx,0)||!io->guard(io->ctx,p,0)||!io->drained(io->ctx)||
-       !wr(io,t,TXDP(0),0)||!idle(io,t,0)||!io->sync(io->ctx,0))goto fail;
+    if(!io->set_master(io->ctx,0))goto fail;
+    x.master=0;
+    if(!guarded(&x)||!io->drained(io->ctx)||
+       !wr(&x,TXDP(0),0)||!idle(&x,0)||!queue_unmap(&x)||!io->sync(io->ctx,0))goto fail;
     if(!io->isolate(io->ctx))goto fail;
     t->isolated=1;t->rf_quiet=1;
     t->status1=d->status[1];t->status9=d->status[9];

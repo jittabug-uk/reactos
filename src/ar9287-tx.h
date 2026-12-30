@@ -19,7 +19,7 @@ int ar9287_tx_prepare(const struct ar9287_tx_plan *,struct ar9287_tx_desc *,
                       uint8_t *frame);
 enum ar9287_tx_phase {
     AR_TX_PREFLIGHT=1,AR_TX_STAGE,AR_TX_MASTER,AR_TX_START,AR_TX_WAIT,
-    AR_TX_STOP,AR_TX_ISOLATE,AR_TX_COMPLETE
+    AR_TX_STOP,AR_TX_ISOLATE,AR_TX_COMPLETE,AR_TX_QUEUE
 };
 enum ar9287_tx_result { AR_TX_REFUSED=0, AR_TX_ACKED=1, AR_TX_NO_ACK=2 };
 struct ar9287_tx_trace {
@@ -29,8 +29,9 @@ struct ar9287_tx_trace {
 /* MODEL ONLY: no physical backend is wired to this executor.
  * guard independently certifies precise silicon, ownership, awake PHY,
  * active-channel regulatory permission, RF switch, calibrated per-rate
- * power, approved AP/rate/chain/airtime, configured queue/DCU, blocked
+ * power, approved AP/rate/chain/airtime, global MAC timing, blocked
  * RX/auto TX/interrupts and expected BME state on every call.
+ * Queue/DCU mapping is staged by the executor with BME off.
  * arena certifies pinned separate below-4G DMA pages and coherent mappings.
  * sync(to_device) orders and synchronizes DMA memory; sync(0) is called
  * only after PCI isolation and drain. isolate must independently verify

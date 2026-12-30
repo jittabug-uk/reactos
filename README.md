@@ -2638,3 +2638,34 @@ This is a prerequisite only: no physical TX, association, key writes,
 password use or data path enabled. Real power programming, temperature
 compensation, active regulatory authorization, queue/DCU configuration,
 management response handling and key lifecycle are still outstanding.
+
+### Build 95: guarded transmit queue and management association
+
+Build 94 passed all 16 CI jobs. Keep the physically verified 13-channel
+passive scan, Ethernet, keyboard and desktop switch unchanged.
+
+The model-only one-frame TX executor now stages QCU/DCU queue 0
+with BME off: clear all queue mappings, configure contention/retry,
+disable CBR/ready-time/burst scheduling, select normal DCF backoff,
+and verify the sole queue mapping. Recheck ownership before each
+MMIO access and clear the queue mapping after verified stop, isolation
+and drain. Register fields independently checked against Linux ath9k
+v6.12 reg.h/mac.c. No physical transmit backend is connected.
+
+Add a separate WPA2 infrastructure management exchange. Require a fresh
+FCS-verified beacon from the selected AP with exact SSID/channel, supported
+legacy rates and the narrow WPA2 PSK/CCMP profile. Send open-system
+authentication followed by association request using the same station RSN
+IE as the existing M2 builder. Validate both real response formats,
+peer addresses, FCS, status and association ID; an ACK alone is never
+association. A bounded polling window, monotonic generation and
+independent teardown refuse timeout, corruption, policy/ownership loss
+and incompatible responses. Accepted association does not open the
+controlled port or authorize DHCP. Tests use a simulated transport,
+not on-air authentication; no real credentials are used.
+
+The physical active-radio backend, calibrated TX power programming,
+regulatory permission, duplex RX/TX, key installation/data protection
+and integration into the desktop connection path remain outstanding.
+No physical test requested until wireless DHCP and internet access
+are implemented.

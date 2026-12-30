@@ -205,3 +205,142 @@ done:
     else{(void)wpa2_keys_disconnect(k);s->phase=WPA2_FAILED;}
     return ok;
 }
+
+
+/* Narrow infrastructure STA management exchange. IEEE 802.11 management
+ * framing, independent implementation. The join backend remains separate
+ * from the passive survey and the controlled port. No RF or secrets here. */
+static unsigned jle16(const uint8_t *p){return p[0]|(unsigned)p[1]<<8;}
+static void jput16(uint8_t *p,unsigned v){p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8);}
+static int jfcs(const uint8_t *p,unsigned n){
+    if(!p||n<4)return 0;
+    n-=4;uint32_t c=UINT32_MAX;
+    for(unsigned i=0;i<n;i++){c^=p[i];for(unsigned k=0;k<8;k++)c=(c>>1)^((0u-(c&1u))&0xedb88320u);}
+    c=~c;
+    for(unsigned i=0;i<4;i++)if(p[n+i]!=(uint8_t)(c>>(8*i)))return 0;
+    return 1;
+}
+static int jheader(const uint8_t *f,unsigned n,unsigned type,const struct wpa2_join_peer *p,int beacon){
+    static const uint8_t broadcast[]={255,255,255,255,255,255};
+    return n>=28&&n<=WPA2_JOIN_FRAME_MAX&&f[0]==type&&!(f[1]&~8u)&&!(f[22]&15u)&&
+        eq(f+4,beacon?broadcast:p->station,6)&&eq(f+10,p->ap,6)&&eq(f+16,p->ap,6)&&jfcs(f,n);
+}
+static const uint8_t jrates[]={2,4,11,22,12,18,24,36,48,72,96,108};
+struct join_ies {
+    unsigned ssid,ds,ht,rsn,rates,ext,n;
+    uint8_t selected[12],ap_rsn[26],rsn_len;
+};
+static int jies(struct join_ies *v,const struct wpa2_join_peer *p,
+    const uint8_t *f,unsigned n,int beacon){
+    *v=(struct join_ies){0};
+    while(n){
+        if(n<2||f[1]>n-2)return 0;
+        unsigned id=f[0],len=f[1];const uint8_t *d=f+2;
+        if(id==0&&beacon){
+            if(v->ssid++||len!=p->ssid_len||!eq(d,p->ssid,len))return 0;
+        }else if(id==3){
+            if(v->ds++||len!=1||d[0]!=p->channel)return 0;
+        }else if(id==61){
+            if(v->ht++||len!=22||d[0]!=p->channel)return 0;
+        }else if(id==48){
+            if(v->rsn++||!wpa2_rsn_profile(d,len))return 0;
+            cp(v->ap_rsn,d,len);v->rsn_len=(uint8_t)len;
+        }else if(id==1||id==50){
+            if(!len||(id==1&&(v->rates++||len>8))||(id==50&&v->ext++))return 0;
+            for(unsigned i=0;i<len;i++){
+                unsigned r=d[i]&127u,k=0;
+                while(k<sizeof(jrates)&&jrates[k]!=r)k++;
+                if(k==sizeof(jrates)){if(d[i]&128u)return 0;continue;}
+                for(unsigned j=0;j<v->n;j++)if((v->selected[j]&127u)==r)return 0;
+                if(v->n==sizeof(v->selected))return 0;
+                v->selected[v->n++]=d[i];
+            }
+        }
+        f+=2+len;n-=2+len;
+    }
+    if(beacon&&(!v->ssid||!v->rsn||(!v->ds&&!v->ht)))return 0;
+    if(!v->rates)return 0;
+    /* This narrow initial transmitter supports management rate 6 Mbps. */
+    for(unsigned i=0;i<v->n;i++)if((v->selected[i]&127u)==12)return 1;
+    return 0;
+}
+static unsigned jrequest(uint8_t *f,const struct wpa2_join_peer *p,
+    const struct join_ies *v,unsigned sequence,int assoc){
+    wipe(f,128);f[0]=assoc?0:0xb0;
+    cp(f+4,p->ap,6);cp(f+10,p->station,6);cp(f+16,p->ap,6);
+    jput16(f+22,sequence<<4);
+    if(!assoc){jput16(f+26,1);return 30;}
+    jput16(f+24,0x0011); /* ESS + privacy, long preamble/slot */
+    jput16(f+26,1); /* listen interval */
+    unsigned pos=28;
+    f[pos++]=0;f[pos++]=p->ssid_len;cp(f+pos,p->ssid,p->ssid_len);pos+=p->ssid_len;
+    unsigned nr=v->n>8?8:v->n;
+    f[pos++]=1;f[pos++]=(uint8_t)nr;cp(f+pos,v->selected,nr);pos+=nr;
+    if(v->n>nr){f[pos++]=50;f[pos++]=(uint8_t)(v->n-nr);cp(f+pos,v->selected+nr,v->n-nr);pos+=v->n-nr;}
+    /* Exactly the same STA RSN IE as the M2 sender above. AP RSN bytes
+     * are separately retained for M3 verification, never echoed as STA. */
+    f[pos++]=48;f[pos++]=20;cp(f+pos,rsn,sizeof(rsn));pos+=20;
+    return pos;
+}
+static int jguard(const struct wpa2_join *j,const struct wpa2_join_io *o){
+    return o->guard(o->ctx,j->generation,&j->peer)==1;
+}
+static int jresponse(struct wpa2_join *j,const struct wpa2_join_io *o,
+    const struct join_ies *beacon,int assoc){
+    uint8_t f[WPA2_JOIN_FRAME_MAX];
+    for(unsigned i=0;i<WPA2_JOIN_POLLS;i++){
+        if(!jguard(j,o))return 0;
+        int n=o->recv(o->ctx,j->generation,f,sizeof(f));
+        if(n<0||(unsigned)n>sizeof(f)||!jguard(j,o))return 0;
+        if(n>=24&&f[0]==(assoc?0x10:0xb0)&&eq(f+4,j->peer.station,6)&&
+            eq(f+10,j->peer.ap,6)&&eq(f+16,j->peer.ap,6)){
+            if(!jheader(f,(unsigned)n,assoc?0x10:0xb0,&j->peer,0)||n<34)return 0;
+            if(!assoc)return n==34&&jle16(f+24)==0&&jle16(f+26)==2&&jle16(f+28)==0;
+            unsigned capability=jle16(f+24),aid=jle16(f+28);
+            struct join_ies v;
+            if((capability&0x13u)!=0x11||jle16(f+26)!=0||(aid&0xc000u)!=0xc000u||
+               !(aid&0x3fffu)||(aid&0x3fffu)>2007||
+               !jies(&v,&j->peer,f+30,(unsigned)n-34,0))return 0;
+            if(v.rsn&&(v.rsn_len!=beacon->rsn_len||!eq(v.ap_rsn,beacon->ap_rsn,v.rsn_len)))return 0;
+            /* Router response cannot add an unsupported or unadvertised
+             * required basic rate relative to the request. */
+            for(unsigned k=0;k<v.n;k++)if(v.selected[k]&128u){
+                unsigned found=0;
+                for(unsigned z=0;z<beacon->n;z++)if((v.selected[k]&127u)==(beacon->selected[z]&127u))found=1;
+                if(!found)return 0;
+            }
+            j->aid=(uint16_t)(aid&0x3fffu);return 1;
+        }
+        if(!o->wait(o->ctx))return 0;
+    }
+    return 0;
+}
+static int jabort(struct wpa2_join *j,const struct wpa2_join_io *o){
+    int ok=o->abort(o->ctx,j->generation)==1;
+    uint64_t g=j->generation;wipe(j,sizeof(*j));j->generation=g;
+    j->phase=ok?WPA2_JOIN_FAILED:WPA2_JOIN_QUARANTINED;return 0;
+}
+int wpa2_join_run(struct wpa2_join *j,const struct wpa2_join_io *o,uint64_t generation,
+    const struct wpa2_join_peer *p,const uint8_t *beacon,unsigned n,unsigned seq){
+    if(!j||!o||!o->guard||!o->send||!o->recv||!o->wait||!o->abort||!p||
+       (j->phase!=WPA2_JOIN_IDLE&&j->phase!=WPA2_JOIN_FAILED)||!generation||
+       generation<=j->generation||seq>4094||!unicast(p->ap)||!unicast(p->station)||
+       eq(p->ap,p->station,6)||!p->ssid_len||p->ssid_len>32||
+       p->channel<1||p->channel>13||!beacon||n<42||
+       !jheader(beacon,n,0x80,p,1)||(jle16(beacon+34)&0x13u)!=0x11)return 0;
+    struct join_ies v;
+    if(!jies(&v,p,beacon+36,n-40,1))return 0;
+    *j=(struct wpa2_join){.phase=WPA2_JOIN_AUTH,.generation=generation,.peer=*p,.io=o};
+    cp(j->ap_rsn,v.ap_rsn,v.rsn_len);j->ap_rsn_len=v.rsn_len;
+    uint8_t f[128];unsigned len=jrequest(f,p,&v,seq,0);
+    if(!jguard(j,o)||o->send(o->ctx,generation,f,len)!=1||!jresponse(j,o,&v,0))return jabort(j,o);
+    j->phase=WPA2_JOIN_ASSOC;len=jrequest(f,p,&v,seq+1,1);
+    if(!jguard(j,o)||o->send(o->ctx,generation,f,len)!=1||!jresponse(j,o,&v,1)||!jguard(j,o))return jabort(j,o);
+    j->phase=WPA2_JOIN_ACCEPTED;return 1;
+}
+int wpa2_join_disconnect(struct wpa2_join *j,const struct wpa2_join_io *o){
+    if(!j||!o||!o->abort||j->io!=o||j->phase!=WPA2_JOIN_ACCEPTED)return 0;
+    (void)jabort(j,o);
+    if(j->phase==WPA2_JOIN_QUARANTINED)return 0;
+    j->phase=WPA2_JOIN_IDLE;return 1;
+}

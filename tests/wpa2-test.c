@@ -176,7 +176,95 @@ static void install_tests(void){
     }
     puts("PASS: RFC3394 AES wrap vector, exact GTK/RSC and M4 MIC, one-shot key install, replay refusal, malformed KDE and rollback/quarantine");
 }
+enum join_fault { JOIN_OK,JOIN_NO_ACK,JOIN_AUTH_DENIED,JOIN_ASSOC_DENIED,
+    JOIN_BAD_AID,JOIN_FOREIGN,JOIN_BAD_FCS,JOIN_TIMEOUT,JOIN_GUARD,JOIN_ABORT_FAIL,
+    JOIN_BAD_RATES,JOIN_RSN_CHANGE };
+struct join_model {
+    unsigned fault,sends,reads,waits,aborts;
+    struct wpa2_join_peer peer;
+};
+static unsigned jc(uint8_t *f,unsigned n){
+    uint32_t c=UINT32_MAX;
+    for(unsigned i=0;i<n;i++){c^=f[i];for(unsigned k=0;k<8;k++)c=(c>>1)^((0u-(c&1u))&0xedb88320u);}
+    c=~c;for(unsigned i=0;i<4;i++)f[n+i]=(uint8_t)(c>>(8*i));return n+4;
+}
+static void jhead(uint8_t *f,const struct wpa2_join_peer *p,unsigned fc){
+    memset(f,0,128);f[0]=(uint8_t)fc;
+    if(fc==0x80)memset(f+4,255,6);else memcpy(f+4,p->station,6);
+    memcpy(f+10,p->ap,6);memcpy(f+16,p->ap,6);
+}
+static unsigned jbeacon(uint8_t *f,const struct wpa2_join_peer *p){
+    jhead(f,p,0x80);f[34]=0x11;
+    unsigned n=36;f[n++]=0;f[n++]=p->ssid_len;memcpy(f+n,p->ssid,p->ssid_len);n+=p->ssid_len;
+    f[n++]=1;f[n++]=4;f[n++]=0x82;f[n++]=0x84;f[n++]=0x8c;f[n++]=24;
+    f[n++]=3;f[n++]=1;f[n++]=p->channel;
+    f[n++]=48;f[n++]=18;memcpy(f+n,rsn,18);n+=18;return jc(f,n);
+}
+static int jg(void *a,uint64_t g,const struct wpa2_join_peer *p){
+    struct join_model *m=a;assert(g>0&&!memcmp(p,&m->peer,sizeof(*p)));
+    return !(m->fault==JOIN_GUARD&&m->sends);
+}
+static int js(void *a,uint64_t g,const uint8_t *f,unsigned n){
+    struct join_model *m=a;assert(g>0&&m->sends<2);
+    assert(!memcmp(f+4,m->peer.ap,6)&&!memcmp(f+10,m->peer.station,6)&&!memcmp(f+16,m->peer.ap,6));
+    if(!m->sends){assert(n==30&&f[0]==0xb0&&f[24]==0&&f[26]==1&&f[28]==0&&f[22]==0x20);}
+    else{
+        assert(f[0]==0&&f[22]==0x30&&f[24]==0x11&&f[26]==1&&f[28]==0&&f[29]==4);
+        assert(!memcmp(f+30,"IEEE",4)&&f[34]==1&&f[35]==4&&f[38]==0x8c);
+        assert(n==62&&f[40]==48&&f[41]==20&&!memcmp(f+42,rsn,18)&&!f[60]&&!f[61]);
+    }
+    m->sends++;return m->fault!=JOIN_NO_ACK;
+}
+static int jr(void *a,uint64_t g,uint8_t *f,unsigned cap){
+    struct join_model *m=a;assert(g>0&&cap>=128&&m->sends>0);
+    m->reads++;
+    if(m->fault==JOIN_TIMEOUT||m->fault==JOIN_ABORT_FAIL)return 0;
+    if(m->sends==1){
+        jhead(f,&m->peer,0xb0);f[26]=2;if(m->fault==JOIN_AUTH_DENIED)f[28]=13;
+        if(m->fault==JOIN_FOREIGN)f[10]^=4;
+        unsigned n=jc(f,30);if(m->fault==JOIN_BAD_FCS)f[n-1]^=1;return (int)n;
+    }
+    jhead(f,&m->peer,0x10);f[24]=0x11;f[28]=7;f[29]=0xc0;
+    if(m->fault==JOIN_ASSOC_DENIED)f[26]=17;
+    if(m->fault==JOIN_BAD_AID)f[29]=0;
+    f[30]=1;f[31]=4;f[32]=0x82;f[33]=0x84;f[34]=0x8c;f[35]=24;
+    if(m->fault==JOIN_BAD_RATES)f[35]=0xff;
+    if(m->fault==JOIN_RSN_CHANGE){
+        f[36]=48;f[37]=20;memcpy(f+38,rsn,18);f[56]=0;f[57]=0;return (int)jc(f,58);
+    }
+    return (int)jc(f,36);
+}
+static int jw(void *a){struct join_model *m=a;m->waits++;return 1;}
+static int ja(void *a,uint64_t g){
+    struct join_model *m=a;assert(g>0);m->aborts++;return m->fault!=JOIN_ABORT_FAIL;
+}
+static void join_exchange(void){
+    for(unsigned fault=JOIN_OK;fault<=JOIN_RSN_CHANGE;fault++){
+        struct join_model m={.fault=fault,.peer={.ap={2,0,0,0,0,1},.station={2,0,0,0,0,2},
+            .ssid={'I','E','E','E'},.ssid_len=4,.channel=6}};
+        struct wpa2_join j={0};
+        struct wpa2_join_io o={&m,jg,js,jr,jw,ja};
+        uint8_t beacon[128];unsigned n=jbeacon(beacon,&m.peer);
+        assert(!wpa2_join_run(&j,&o,1,&m.peer,beacon,n-1,2)&&!m.sends);
+        int ok=wpa2_join_run(&j,&o,1,&m.peer,beacon,n,2);
+        if(fault==JOIN_OK){
+            assert(ok&&j.phase==WPA2_JOIN_ACCEPTED&&j.aid==7&&j.ap_rsn_len==18&&m.sends==2&&!m.aborts);
+            assert(!wpa2_join_run(&j,&o,2,&m.peer,beacon,n,2));
+            struct wpa2_join_io other=o;
+            assert(!wpa2_join_disconnect(&j,&other));
+            assert(wpa2_join_disconnect(&j,&o)&&j.phase==WPA2_JOIN_IDLE&&m.aborts==1);
+        }else{
+            assert(!ok&&m.aborts==1&&!j.aid&&!j.ap_rsn_len);
+            assert(j.phase==(fault==JOIN_ABORT_FAIL?WPA2_JOIN_QUARANTINED:WPA2_JOIN_FAILED));
+            if(fault==JOIN_FOREIGN||fault==JOIN_TIMEOUT||fault==JOIN_ABORT_FAIL)
+                assert(m.reads==WPA2_JOIN_POLLS&&m.waits==WPA2_JOIN_POLLS);
+        }
+        assert(j.generation==1&&!wpa2_join_run(&j,&o,1,&m.peer,beacon,n,2));
+    }
+    puts("PASS: WPA2 management association, exact requests, peer/FCS/AID, timeout, downgrade and teardown fixtures; no live RF");
+}
 int main(void){
+    join_exchange();
     uint8_t pmk[32],expected[48],ie[26]={0};memcpy(ie,rsn,18);
     assert(wpa2_rsn_profile(ie,18)&&wpa2_rsn_profile(ie,20)&&wpa2_rsn_profile(ie,22));
     ie[18]=0x80;ie[23]=15; /* wrong BIP selector */

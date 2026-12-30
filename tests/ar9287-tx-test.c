@@ -3,31 +3,35 @@
 #include <stdio.h>
 #include <string.h>
 enum fault { NONE,NOACK,TIMEOUT,GUARD_LOSS,FOREIGN_QUEUE,IMMUTABLE,NO_DONE,CONFIG_ERR,
-    MASTER_REFUSAL,ISOLATE_REFUSAL,PREFLIGHT,ARENA,STALE,CONTRADICT,WR_FAIL,READ_FAIL };
+    MASTER_REFUSAL,ISOLATE_REFUSAL,PREFLIGHT,ARENA,STALE,CONTRADICT,WR_FAIL,READ_FAIL,QUEUE_IGNORED,QUEUE_GUARD_LOSS };
 struct model {
-    uint32_t regs[0x1000/4];
+    uint32_t regs[0x1200/4];
     struct ar9287_tx_desc d;
     uint8_t frame[AR9287_AUTH_BYTES];
-    unsigned master,starts,waits,isolates,syncs,fail,guard_lost,postloss_mmio;
+    unsigned master,starts,waits,isolates,syncs,fail,guard_lost,postloss_mmio,queue_writes;
 };
 static int guard(void *c,const struct ar9287_tx_plan *p,unsigned master)
 {
     struct model *m=c; (void)p;
-    if(m->fail==GUARD_LOSS&&m->waits){m->guard_lost=1;return 0;}
+    if((m->fail==GUARD_LOSS&&m->waits)||(m->fail==QUEUE_GUARD_LOSS&&m->queue_writes)){m->guard_lost=1;return 0;}
     return m->fail!=PREFLIGHT && m->master==master;
 }
 static int arena(void *c,const struct ar9287_tx_plan *p,const struct ar9287_tx_desc *d,const uint8_t *f)
 {struct model *m=c;(void)p;return m->fail!=ARENA&&d==&m->d&&f==m->frame;}
 static int readreg(void *c,unsigned reg,uint32_t *v)
-{struct model *m=c;assert(reg<0x1000&&!(reg&3));m->postloss_mmio+=m->guard_lost;
+{struct model *m=c;assert(reg<0x1200&&!(reg&3));m->postloss_mmio+=m->guard_lost;
  if(m->fail==READ_FAIL&&reg==0x800)return 0;
  *v=m->regs[reg/4];return 1;}
 static int writereg(void *c,unsigned reg,uint32_t v)
 {
-    struct model *m=c;assert(reg<0x1000&&!(reg&3));m->postloss_mmio+=m->guard_lost;
+    struct model *m=c;assert(reg<0x1200&&!(reg&3));m->postloss_mmio+=m->guard_lost;
     if(m->fail==WR_FAIL&&reg==0x840)return 0;
-    if(reg==0x840){assert(m->master&&v==1&&m->regs[0x800/4]);m->starts++;m->regs[0xa00/4]=1;}
+    if(reg==0x840){assert(m->master&&v==1&&m->regs[0x800/4]&&m->regs[0x1000/4]==1);m->starts++;m->regs[0xa00/4]=1;}
     if(reg==0x800)assert(!m->master);
+    if(reg>=0x1000||reg==0x08c0||reg==0x0900||reg==0x09c0){
+        assert(!m->master);m->queue_writes++;
+        if(m->fail==QUEUE_IGNORED&&reg==0x1040)return 1;
+    }
     m->regs[reg/4]=v;return 1;
 }
 static int master(void *c,unsigned en)
@@ -73,7 +77,7 @@ int main(void)
     bad=p;bad.channel=14;assert(!ar9287_tx_prepare(&bad,&d,f));
     bad=p;bad.bssid[0]=255;assert(!ar9287_tx_prepare(&bad,&d,f));
     bad=p;bad.sequence=4096;assert(!ar9287_tx_prepare(&bad,&d,f));
-    for(unsigned fail=NONE;fail<=READ_FAIL;fail++){
+    for(unsigned fail=NONE;fail<=QUEUE_GUARD_LOSS;fail++){
         struct model m={.fail=fail};
         struct ar9287_tx_io io={&m,guard,arena,readreg,writereg,master,drained,syncmem,waitms,isolate};
         struct ar9287_tx_trace t;
@@ -82,7 +86,8 @@ int main(void)
         if(fail==NONE||fail==NOACK){
             assert(r==(fail==NONE?AR_TX_ACKED:AR_TX_NO_ACK));
             assert(t.phase==AR_TX_COMPLETE&&t.isolated&&t.rf_quiet&&!t.quarantine);
-            assert(m.starts==1&&m.syncs==2&&!m.regs[0x800/4]);
+            assert(m.starts==1&&m.syncs==2&&!m.regs[0x800/4]&&!m.regs[0x1000/4]);
+            assert(m.regs[0x1040/4]==(15u|(1023u<<10)|(2u<<20)));
         }else{
             assert(r==AR_TX_REFUSED);
             if(fail==PREFLIGHT||fail==ARENA){assert(!m.starts&&!m.isolates&&!t.quarantine);}
@@ -92,6 +97,7 @@ int main(void)
         }
         assert(!m.master&&!m.postloss_mmio);
         if(fail==TIMEOUT)assert(m.waits==AR9287_TX_POLLS&&t.phase==AR_TX_WAIT);
+        if(fail==QUEUE_IGNORED||fail==QUEUE_GUARD_LOSS)assert(t.phase==AR_TX_QUEUE&&!m.starts);
         if(fail==MASTER_REFUSAL||fail==STALE||fail==PREFLIGHT||fail==ARENA||fail==WR_FAIL||fail==READ_FAIL)assert(!m.starts);
     }
     puts("AR9287 one-frame TX: descriptor, ACK/no-ACK, timeout, ownership and isolation fixtures passed");

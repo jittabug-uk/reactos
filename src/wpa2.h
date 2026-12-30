@@ -84,4 +84,46 @@ int wpa2_install_m3(struct wpa2_session *,const struct wpa2_crypto *,
     struct wpa2_keys *,const struct wpa2_key_io *,uint64_t,
     const uint8_t ap[6],const uint8_t station[6],const uint8_t *,unsigned);
 int wpa2_keys_disconnect(struct wpa2_keys *);
+/* Management exchange for a future real STA transport. No credentials,
+ * EAPOL or controlled-port authorization is part of this exchange.
+ * All RX frames include FCS, and must be verified by the backend as
+ * current-channel receiver completions. TX frames omit FCS. The backend
+ * certifies active regulatory policy, calibrated radio, peer selection,
+ * fresh generation, closed port and safe DMA on every guard; send()
+ * confirms actual management transmission/ACK, not association. Each
+ * recv() consumes at most one frame (0 empty, -1 failure); wait() provides
+ * a bounded elapsed interval. Abort independently stops radio/DMA and
+ * closes the port, usable after guard loss. No physical backend is wired. */
+#define WPA2_JOIN_FRAME_MAX 1024u
+#define WPA2_JOIN_POLLS 50u
+enum wpa2_join_phase { WPA2_JOIN_IDLE, WPA2_JOIN_AUTH, WPA2_JOIN_ASSOC,
+    WPA2_JOIN_ACCEPTED, WPA2_JOIN_FAILED, WPA2_JOIN_QUARANTINED };
+struct wpa2_join_peer {
+    uint8_t ap[6],station[6],ssid[32],ssid_len,channel;
+};
+struct wpa2_join_io;
+struct wpa2_join {
+    enum wpa2_join_phase phase;
+    uint64_t generation;
+    struct wpa2_join_peer peer;
+    const struct wpa2_join_io *io; /* must outlive an accepted association */
+    uint8_t ap_rsn[26],ap_rsn_len;
+    uint16_t aid;
+};
+struct wpa2_join_io {
+    void *ctx;
+    int (*guard)(void *,uint64_t,const struct wpa2_join_peer *);
+    int (*send)(void *,uint64_t,const uint8_t *,unsigned);
+    int (*recv)(void *,uint64_t,uint8_t *,unsigned);
+    int (*wait)(void *);
+    int (*abort)(void *,uint64_t);
+};
+/* fresh_beacon must have been received in this generation, not cached
+ * scan output; backend guard independently verifies freshness.
+ * Success is an accepted association response ONLY, not security or
+ * permission to start DHCP. On failure the generation remains consumed. */
+int wpa2_join_run(struct wpa2_join *,const struct wpa2_join_io *,uint64_t,
+    const struct wpa2_join_peer *,const uint8_t *fresh_beacon,unsigned,
+    unsigned initial_sequence);
+int wpa2_join_disconnect(struct wpa2_join *,const struct wpa2_join_io *);
 #endif
