@@ -164,6 +164,10 @@ with tempfile.TemporaryDirectory(prefix="ninja-desktop-") as td:
                     snap(io,"03d-wifi-panel")
                     command(["ret"],["DESKTOP WIFI SCAN REFUSED: LIVE BACKEND NOT READY; NO RF OR DMA"])
                     snap(io,"03e-wifi-scan-refused")
+                    # QEMU does not contain either supported physical endpoint.
+                    # Never invoke automatic hardware preparation on another NIC.
+                    assert "DESKTOP AUTOMATIC BCM57785 START" not in log.read_text()
+                    assert "DESKTOP WIFI CALIBRATION PREPARATION" not in log.read_text()
                     command(["esc"],["DESKTOP WIFI PANEL CLOSED"])
                     # GRUB requests 1024x768, but compute actual logical canvas
                     # for a firmware that supplies a different supported size.

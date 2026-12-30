@@ -383,4 +383,54 @@ static void phy_executor(void){
     }
     puts("PASS: AR9287 PHY register model, 23 calibration success/refusal fixtures; no RF, TX or DMA");
 }
-int main(void){beacons();rings();board();radio();survey();executor();channels();phy_executor();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}
+static void series(void){
+    struct ar9287_rom rom;seed(&rom,0);byte(&rom,197,172);
+    rom.radio.state=AR_RADIO_ON;
+    struct ar9287_survey survey;assert(ar9287_survey_plan(&rom,&survey)&&survey.count==13);
+    struct ar9287_scan_series s;
+    struct ar9287_scan_result out={.accepted=123},r={.count=1,.accepted=2,.dropped=1};
+    struct ar9287_phy_result phy={.agc_done=1,.nf_done=1,.iq_done=1};
+    struct ar9287_phy_trace pt={.phase=AR_PHY_DONE,.isolated=1,.rf_released=1};
+    struct ar9287_rx_trace rt={.phase=AR_RX_DONE,.isolated=1,.stopped=1};
+    r.aps[0]=(struct ar9287_ap){.bssid={2,1,2,3,4,5},.ssid={'A'},.ssid_len=1,.channel=1,.rssi=34,.security=AR9287_PRIVACY|AR9287_RSN};
+    assert(!ar9287_series_begin(&rom,0,&s)&&s.failed);
+    assert(!ar9287_series_begin(&rom,1u<<13,&s)&&s.failed);
+    seed(&rom,0);assert(!ar9287_series_begin(&rom,1u<<12,&s)&&s.failed);
+    byte(&rom,197,172);
+    assert(ar9287_series_begin(&rom,0x1fff,&s));
+    for(unsigned ch=1;ch<=13;ch++){
+        assert(!ar9287_series_publish(&s,&out)&&out.accepted==123);
+        assert(ar9287_channel_plan(&rom,ch,&phy.channel));
+        r.aps[0].channel=ch;
+        assert(ar9287_series_record(&s,ch,&phy,&pt,&r,&rt));
+    }
+    assert(ar9287_series_publish(&s,&out)&&out.count==13&&out.accepted==26&&out.dropped==13);
+    assert(out.aps[12].channel==13);
+    /* An incomplete, refused, or duplicate run must not leave cached results. */
+    assert(!ar9287_series_record(&s,13,&phy,&pt,&r,&rt)&&s.failed&&!s.cache.count);
+    assert(!ar9287_series_publish(&s,&out)&&out.count==13);
+    for(unsigned fault=0;fault<8;fault++){
+        assert(ar9287_series_begin(&rom,1,&s));
+        assert(ar9287_channel_plan(&rom,1,&phy.channel));r.aps[0].channel=1;
+        struct ar9287_phy_result p=phy;struct ar9287_phy_trace t=pt;
+        struct ar9287_rx_trace x=rt;struct ar9287_scan_result v=r;
+        unsigned ch=1;
+        if(fault==0)p.iq_done=0;
+        if(fault==1)t.quarantine=1;
+        if(fault==2)x.isolated=0;
+        if(fault==3)x.stopped=0;
+        if(fault==4)v.aps[0].channel=2;
+        if(fault==5)v.aps[0].ssid_len=33;
+        if(fault==6)v.accepted=33;
+        if(fault==7)ch=2;
+        assert(!ar9287_series_record(&s,ch,&p,&t,&v,&x)&&s.failed&&!s.cache.count);
+        assert(!ar9287_series_publish(&s,&out));
+    }
+    /* Empty results are legitimate only after every selected channel finishes. */
+    assert(ar9287_series_begin(&rom,1,&s));r=(struct ar9287_scan_result){0};
+    assert(ar9287_series_record(&s,1,&phy,&pt,&r,&rt));
+    assert(ar9287_series_publish(&s,&out)&&!out.count);
+    ar9287_series_abort(&s);assert(!ar9287_series_publish(&s,&out));
+    puts("PASS: Acer 13-channel survey publication, explicit mask, no partial/stale results and PHY/RX refusal fixtures");
+}
+int main(void){beacons();rings();board();radio();survey();executor();channels();phy_executor();series();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}

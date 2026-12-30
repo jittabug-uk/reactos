@@ -367,7 +367,20 @@ static void test_bcm_link(void){
     network_link_stop();bcm_rings_detach(&bcm_rings_fixture);
     puts("PASS: BCM57785 RAM descriptor transport carries real lwIP DHCP exchange");
 }
+static void autostart_policy(void){
+    unsigned claimed=0;
+    assert(!network_autostart_claim(&claimed,0,0)&&!claimed);
+    assert(!network_autostart_claim(&claimed,1,1)&&!claimed);
+    assert(network_autostart_claim(&claimed,0,1)&&claimed);
+    /* Failure, closure and a subsequent desktop entry cannot retry. */
+    assert(!network_autostart_claim(&claimed,0,1));
+    claimed=1; /* manual BCMNET, NETDOWN, or WIFIROM */
+    assert(!network_autostart_claim(&claimed,0,1));
+    assert(!network_autostart_claim(NULL,0,1));
+    puts("PASS: network automatic start once per boot, absent/active gate, manual start and explicit disconnect latch");
+}
 int main(void){
+    autostart_policy();
     http_parser();
     unsigned expected=NET_TEST_ARP|NET_TEST_ICMP|NET_TEST_BAD_CHECKSUM|NET_TEST_UDP|NET_TEST_DHCP;
     for(unsigned i=0;i<5;i++){

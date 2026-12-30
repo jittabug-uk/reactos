@@ -133,6 +133,8 @@ uint32_t ninja_net_rand(void){
 }
 void ninja_net_assert(const char *message){panic(message);}
 static int bcm_session_active;
+/* A manual start or disconnect consumes automatic startup for this boot. */
+static unsigned bcm_start_claimed;
 static unsigned bcm_speed;
 static struct network_lease bcm_lease;
 static enum network_link_state bcm_state;
@@ -247,6 +249,7 @@ static void bcm_stats(const struct bcm_net_result *r){
     field("TX PACKETS: ",r->tx_packets);field("TX COMPLETED: ",r->tx_completed);
 }
 static void bcm_session_close(int explicit_disconnect){
+    if(explicit_disconnect)bcm_start_claimed=1;
     if(!bcm_session_active){logstr("NO ACTIVE ETHERNET SESSION\n");return;}
     struct bcm_net_result r={0};
     network_link_stop();int closed=bcm_pci_net_close(&r,explicit_disconnect);
@@ -262,7 +265,11 @@ static void network_pump(void){
     if(!bcm_pci_net_service()){
         logstr("ETHERNET LIVE SAFETY CHECK FAILED; DISCONNECTING\n");bcm_session_close(0);return;
     }
+    enum network_link_state before=bcm_state;
     bcm_state=network_link_poll(&bcm_lease);
+    if(desktop_active&&before!=NETWORK_LINK_LEASED&&bcm_state==NETWORK_LINK_LEASED){
+        logstr("[OK] DESKTOP ETHERNET DHCP LEASE: ");ipv4_print(bcm_lease.address);emit('\n');
+    }
     if(bcm_state!=NETWORK_LINK_WAITING&&bcm_state!=NETWORK_LINK_LEASED){
         logstr("ETHERNET SESSION FAILED; DISCONNECTING\n");bcm_session_close(0);
     }
@@ -339,8 +346,9 @@ static void shell_udp(const char *host,unsigned port,const char *message){
     else logstr("NO UDP REPLY\n");
     network_app_close();
 }
-static void shell_bcmnet(void){
-    if(bcm_session_active){logstr("ETHERNET ALREADY ACTIVE; NETDOWN TO DISCONNECT\n");return;}
+static int bcm_session_start(void){
+    bcm_start_claimed=1;
+    if(bcm_session_active){logstr("ETHERNET ALREADY ACTIVE; NETDOWN TO DISCONNECT\n");return 0;}
     struct network_link link;struct bcm_net_result r;
     logstr("BCMNET BUILD 68: GUARDED RESET AND POLLING ETHERNET\n");
     if(!bcm_pci_net_open(&link,&r)){
@@ -352,11 +360,15 @@ static void shell_bcmnet(void){
         if(r.dma_phase){logstr("DMA PHASE: ");logstr(r.dma_phase);emit('\n');}
         if(r.reg){field("REGISTER: ",r.reg);field("OBSERVED: ",r.observed);}
         if(r.isolated)logstr("PCI BUS MASTERING OFF\n");
-        logstr("NO ETHERNET SESSION STARTED\n");return;
+        logstr("NO ETHERNET SESSION STARTED\n");return 0;
     }
     logstr("[OK] BCM57785 DMA ONLINE; PHY ");logdec(r.mbps);logstr(" Mbps\n");
     bcm_session_active=1;bcm_speed=r.mbps;bcm_state=NETWORK_LINK_WAITING;
-    if(network_link_start(&link,20000)){
+    if(network_link_start(&link,20000))return 1;
+    logstr("BCM57785 DHCP START FAILED\n");bcm_session_close(0);return 0;
+}
+static void shell_bcmnet(void){
+    if(bcm_session_start()){
         uint64_t begin=timer_ticks();
         while(bcm_session_active&&timer_ticks()-begin<2100){
             network_pump();
@@ -367,8 +379,8 @@ static void shell_bcmnet(void){
             if(!bcm_session_active)break;
             __asm__ volatile("hlt");
         }
+        logstr("BCM57785 DHCP NO LEASE\n");if(bcm_session_active)bcm_session_close(0);
     }
-    logstr("BCM57785 DHCP NO LEASE\n");if(bcm_session_active)bcm_session_close(0);
 }
 static void shell_bcmlink(void){
     struct bcm_link_result r;
@@ -426,7 +438,10 @@ static void shell_wifiinfo(void){
     logstr("NO EEPROM TRANSACTIONS, RADIO, DMA OR DISK WRITES\n");
 }
 static struct ar9287_rom wifi_cached_rom;
+static unsigned wifi_rom_claimed;
 static void shell_wifirom(void){
+    if(wifi_cached_rom.valid){logstr("[OK] AR9287 EEPROM ALREADY CACHED THIS BOOT\n");return;}
+    wifi_rom_claimed=1;
     struct ar9287_rom rom={0};
     enum ar9287_gate g=ar9287_pci_rom(&rom);
     if(rom.rtc_sampled)field("AR9287 INITIAL RTC STATUS: ",rom.rtc_initial);
@@ -1465,9 +1480,21 @@ static int desktop_browser_poll(void){
     b->state=browser_extract(type,data,n,&b->page)?BROWSER_READY:BROWSER_UNSUPPORTED;
     return 1;
 }
-/* Wi-Fi panel is an offline view of the existing PCI inventory and
- * same-boot EEPROM snapshot. No repeated enumeration, EEPROM access,
- * radio, DMA or PCI register writes. No scan backend is registered. */
+/* Match an exact, unique endpoint in a complete cached PCI inventory.
+ * This is an eligibility check only: existing drivers revalidate live
+ * identity, BAR, ownership, power and all their usual safety gates. */
+static int auto_endpoint(unsigned vendor,unsigned device,unsigned subclass){
+    if(pci_total()!=pci_count())return 0;
+    unsigned matches=0;
+    for(unsigned i=0;i<pci_count();i++){
+        const struct pci_device *p=pci_get(i);
+        if(p->vendor==vendor&&p->device_id==device&&p->class_code==2&&
+           p->subclass==subclass&&!p->header)matches++;
+    }
+    return matches==1;
+}
+/* Same-boot snapshot. Opening the panel is read-only; explicit Scan
+ * may prepare calibration once, using the existing guarded reader. */
 static void desktop_wifi_refresh(void){
     int found=0;
     for(unsigned i=0;i<workspace.pci_count;i++){
@@ -1477,7 +1504,7 @@ static void desktop_wifi_refresh(void){
     enum desktop_wifi_state state=DESKTOP_WIFI_ABSENT;
     unsigned count=0;
     if(found){
-        state=DESKTOP_WIFI_NO_ROM;
+        state=wifi_rom_claimed?DESKTOP_WIFI_FAILED:DESKTOP_WIFI_NO_ROM;
         struct ar9287_survey plan;
         if(ar9287_survey_plan(&wifi_cached_rom,&plan)){
             for(unsigned i=0;i<plan.count;i++){
@@ -1492,6 +1519,12 @@ static void desktop_wifi_refresh(void){
 }
 static void desktop_log(enum desktop_event ev){
     desktop_browser_event(ev);
+    if(ev==DESKTOP_WIFI_SCAN&&network_autostart_claim(&wifi_rom_claimed,wifi_cached_rom.valid,
+       auto_endpoint(0x168c,0x002e,0x80))){
+        logstr("DESKTOP WIFI CALIBRATION PREPARATION\n");
+        shell_wifirom();
+        network_pump();
+    }
     if(ev==DESKTOP_WIFI_OPEN||ev==DESKTOP_WIFI_SCAN)desktop_wifi_refresh();
     storage_event(ev);
     desktop_app_store_event(ev);
@@ -1564,6 +1597,10 @@ static void desktop_session(void){
     logstr(mouse_start()?"[OK] DESKTOP PS/2 MOUSE READY\n":"DESKTOP KEYBOARD MODE (NO PS/2 MOUSE)\n");
     console_present(desktop_render(&workspace),(unsigned)workspace.w,(unsigned)workspace.h);
     logstr("NINJA-OS GRAPHICAL DESKTOP READY\n");
+    if(network_autostart_claim(&bcm_start_claimed,bcm_session_active,auto_endpoint(0x14e4,0x16b5,0))){
+        logstr("DESKTOP AUTOMATIC BCM57785 START (ONCE PER BOOT)\n");
+        bcm_session_start();
+    }
     int quit=0,moved=0;
     while(!quit){
         network_pump();

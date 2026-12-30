@@ -156,5 +156,22 @@ int ar9287_rx_run(const struct ar9287_rx_io *,const struct ar9287_rx_burst *,
                   const struct ar9287_rx_desc *,const uint8_t *const *,
                   unsigned channel,unsigned dwell_ms,struct ar9287_scan_result *,
                   struct ar9287_rx_trace *);
+/* Multi-channel publication boundary for a future live passive backend.
+ * The mask is supplied by a separately verified regulatory policy, NOT
+ * derived from calibration or the cached GPIO sample. A successful PHY
+ * and RX trace from the same channel/session is mandatory. Caller owns
+ * fresh arenas, physical isolation and final shutdown. This helper does
+ * not perform hardware actions or authorize RF. No partial publication. */
+struct ar9287_scan_series {
+    unsigned requested,completed,failed;
+    struct ar9287_scan_result cache;
+};
+int ar9287_series_begin(const struct ar9287_rom *,unsigned authorized_mask,
+                        struct ar9287_scan_series *);
+int ar9287_series_record(struct ar9287_scan_series *,unsigned channel,
+    const struct ar9287_phy_result *,const struct ar9287_phy_trace *,
+    const struct ar9287_scan_result *,const struct ar9287_rx_trace *);
+void ar9287_series_abort(struct ar9287_scan_series *);
+int ar9287_series_publish(const struct ar9287_scan_series *,struct ar9287_scan_result *);
 #endif
 

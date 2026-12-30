@@ -1851,3 +1851,44 @@ The desktop boot smoke checks the panel and explicit scan refusal.
 Next: connect a guarded cold PHY setup and verified passive RX
 backend to real multi-channel results, then association, WPA2 and
 wireless IP networking. Physical validation remains necessary.
+
+### Build 73: automatic network preparation and survey publication model
+
+Build 72 physical Acer results: AR9287 detected, board calibration
+successfully cached with 13 candidate channels, BCM57785 DHCP leased,
+and the native desktop browser fetched and rendered the public HTTP
+example.com response. All 16 Build 72 CI jobs passed. No live wireless
+scan was performed.
+
+On first desktop entry, a unique exact BCM57785 14e4:16b5 Ethernet
+endpoint in a complete cached PCI inventory can request the existing
+guarded initialization. Hardware setup is synchronous and bounded;
+DHCP runs through the existing desktop poll loop. A manual BCMNET or
+NETDOWN consumes the automatic startup opportunity for the boot;
+failure is not retried automatically. The driver still controls
+isolation, reset, DMA, and explicit reconnect authorization. Boot
+with the cable attached for this physical test. No generic NIC
+autostart or hotplug retry is introduced.
+
+The Wi-Fi panel's explicit Scan request can now prepare the AR9287
+168c:002e calibration once via the existing guarded WIFIROM path when
+no current-boot snapshot is cached. No new PCI enumeration, EEPROM
+writes, or RF/DMA operations are authorized; the driver's established
+handover/wake and EEPROM-read guards remain mandatory. The old shell
+commands are available and a valid cached ROM is reused. A failed
+automatic preparation is not repeated and the panel reports refusal.
+
+The new multi-channel survey publication model accepts only a mask
+provided by a future independently verified regulatory policy,
+limited to calibration-covered channels. Each selected channel must
+report successful same-channel PHY and RX completion with isolation,
+RF-bus release, verified RX stop and no quarantine; a refusal,
+duplicate, malformed entry or partial survey cannot be published.
+The Acer 13-channel shape, explicit mask restrictions, empty result,
+invalid metadata and failed PHY/RX trace fixtures run in host tests.
+The model is NOT a physical scan backend and cannot itself certify
+hardware ownership, RF permission, fresh DMA arenas or final shutdown.
+Remaining live work: cold PHY reset, PLL/INI/board/spur configuration,
+platform switch and regulatory policy, isolated passive RX and actual
+scan result integration, authentication and wireless IP. HTTPS and
+Helium remain separate work.

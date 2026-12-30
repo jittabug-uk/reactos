@@ -7,6 +7,14 @@
 enum { NET_TEST_ARP=1, NET_TEST_ICMP=2, NET_TEST_BAD_CHECKSUM=4,
        NET_TEST_UDP=8, NET_TEST_DHCP=16 };
 unsigned network_selftest(void);
+/* Consume an automatic start before touching hardware. Manual start or
+ * explicit disconnect sets the same per-boot latch. A failed attempt does
+ * not re-arm it. Eligibility is established by cached exact PCI identity,
+ * not by a live probe; drivers still enforce their own safety gates. */
+static inline int network_autostart_claim(unsigned *claimed,int active,int eligible){
+    if(!claimed||*claimed||active||!eligible)return 0;
+    *claimed=1;return 1;
+}
 /* Native Ethernet driver boundary. Frames exclude FCS and VLAN tags.
  * Calls must be serialized in the kernel thread (not IRQ context).
  * send: copy bytes before return, 0 success, negative failure.

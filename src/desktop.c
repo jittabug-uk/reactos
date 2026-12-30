@@ -544,7 +544,7 @@ static void draw_wifi(const struct desktop *d){
         case DESKTOP_WIFI_BACKEND_PENDING:status="BOARD CALIBRATION CACHED";detail="LIVE SCAN BACKEND NOT READY";break;
         case DESKTOP_WIFI_SCANNING:status="PASSIVE SURVEY RUNNING";detail="WAITING FOR ISOLATED RESULTS";break;
         case DESKTOP_WIFI_RESULTS:status="PASSIVE SURVEY COMPLETE";detail="RAW RSSI / NO CONNECT SUPPORT";break;
-        case DESKTOP_WIFI_FAILED:status="PASSIVE SURVEY REFUSED";detail="NO VERIFIED RESULTS AVAILABLE";break;
+        case DESKTOP_WIFI_FAILED:status="WI-FI PREPARATION OR SCAN REFUSED";detail="NO VERIFIED RESULTS AVAILABLE";break;
         default:status="NO SUPPORTED WI-FI ADAPTER";detail="LIVE SCAN NOT ENABLED";break;
     }
     web_label(d,x+14,y+76,status,INK);web_label(d,x+14,y+90,detail,MUTED);

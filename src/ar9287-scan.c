@@ -593,3 +593,61 @@ fail:
     }
     t->isolated=o->isolate(o->ctx)==1;return 0;
 }
+
+/* No RF authorization inferred from EEPROM. A failed campaign is terminal;
+ * the physical orchestrator must still shut down and quarantine on failure. */
+void ar9287_series_abort(struct ar9287_scan_series *s){
+    if(s){s->failed=1;zero(&s->cache,sizeof(s->cache));}
+}
+int ar9287_series_begin(const struct ar9287_rom *rom,unsigned mask,struct ar9287_scan_series *s){
+    if(!s)return 0;
+    zero(s,sizeof(*s));
+    if(!mask||(mask&~0x1fffu)){ar9287_series_abort(s);return 0;}
+    for(unsigned ch=1;ch<=13;ch++)if(mask&(1u<<(ch-1))){
+        struct ar9287_channel c;
+        if(!ar9287_channel_plan(rom,ch,&c)){ar9287_series_abort(s);return 0;}
+    }
+    s->requested=mask;return 1;
+}
+int ar9287_series_record(struct ar9287_scan_series *s,unsigned ch,
+    const struct ar9287_phy_result *phy,const struct ar9287_phy_trace *pt,
+    const struct ar9287_scan_result *r,const struct ar9287_rx_trace *rt){
+    if(!s||s->failed)return 0;
+    if(ch<1||ch>13||!phy||!pt||!r||!rt||r==&s->cache)goto invalid;
+    unsigned bit=1u<<(ch-1);
+    if(!(s->requested&bit)||(s->completed&bit)||
+       phy->channel.channel!=ch||phy->channel.mhz!=2412+5*(ch-1)||
+       !phy->agc_done||!phy->nf_done||!phy->iq_done||
+       pt->phase!=AR_PHY_DONE||!pt->isolated||!pt->rf_released||pt->quarantine||
+       rt->phase!=AR_RX_DONE||!rt->isolated||!rt->stopped||rt->quarantine||
+       r->count>AR9287_AP_MAX||r->count>r->accepted||
+       r->accepted>AR9287_RX_MAX||r->dropped>AR9287_RX_MAX||
+       r->full>AR9287_RX_MAX||r->accepted+r->dropped+r->full>AR9287_RX_MAX)
+        goto invalid;
+    for(unsigned i=0;i<r->count;i++){
+        const struct ar9287_ap *a=&r->aps[i];
+        unsigned any=0;
+        for(unsigned j=0;j<6;j++)any|=a->bssid[j];
+        if(!any||(a->bssid[0]&1)||a->channel!=ch||a->ssid_len>AR9287_SSID_MAX||
+           (a->security&~(AR9287_PRIVACY|AR9287_RSN|AR9287_WPA))||
+           ((a->security&(AR9287_RSN|AR9287_WPA))&&!(a->security&AR9287_PRIVACY)))
+            goto invalid;
+        for(unsigned j=0;j<i;j++)if(equal(a->bssid,r->aps[j].bssid,6))goto invalid;
+    }
+    /* Channel is part of the AP key. Each channel runs once, each report
+     * contains distinct BSSIDs. Preserve total accepted/dropped frames;
+     * full additionally counts distinct entries not stored in the list. */
+    s->cache.accepted+=r->accepted;s->cache.dropped+=r->dropped;s->cache.full+=r->full;
+    for(unsigned i=0;i<r->count;i++){
+        if(s->cache.count==AR9287_AP_MAX)s->cache.full++;
+        else s->cache.aps[s->cache.count++]=r->aps[i];
+    }
+    s->completed|=bit;
+    return 1;
+invalid:
+    ar9287_series_abort(s);return 0;
+}
+int ar9287_series_publish(const struct ar9287_scan_series *s,struct ar9287_scan_result *out){
+    if(!s||!out||s->failed||!s->requested||s->completed!=s->requested)return 0;
+    *out=s->cache;return 1;
+}
