@@ -1465,8 +1465,34 @@ static int desktop_browser_poll(void){
     b->state=browser_extract(type,data,n,&b->page)?BROWSER_READY:BROWSER_UNSUPPORTED;
     return 1;
 }
+/* Wi-Fi panel is an offline view of the existing PCI inventory and
+ * same-boot EEPROM snapshot. No repeated enumeration, EEPROM access,
+ * radio, DMA or PCI register writes. No scan backend is registered. */
+static void desktop_wifi_refresh(void){
+    int found=0;
+    for(unsigned i=0;i<workspace.pci_count;i++){
+        const struct pci_device *d=&workspace.pci[i];
+        if(d->vendor==0x168c&&d->device_id==0x002e&&d->class_code==2){found=1;break;}
+    }
+    enum desktop_wifi_state state=DESKTOP_WIFI_ABSENT;
+    unsigned count=0;
+    if(found){
+        state=DESKTOP_WIFI_NO_ROM;
+        struct ar9287_survey plan;
+        if(ar9287_survey_plan(&wifi_cached_rom,&plan)){
+            for(unsigned i=0;i<plan.count;i++){
+                struct ar9287_channel c;
+                if(ar9287_channel_plan(&wifi_cached_rom,plan.channel[i],&c))count++;
+            }
+            if(count)state=plan.radio==AR_RADIO_OFF?DESKTOP_WIFI_RADIO_OFF:
+                plan.radio==AR_RADIO_ON?DESKTOP_WIFI_BACKEND_PENDING:DESKTOP_WIFI_RADIO_UNKNOWN;
+        }
+    }
+    desktop_set_wifi(&workspace,state,count,0);
+}
 static void desktop_log(enum desktop_event ev){
     desktop_browser_event(ev);
+    if(ev==DESKTOP_WIFI_OPEN||ev==DESKTOP_WIFI_SCAN)desktop_wifi_refresh();
     storage_event(ev);
     desktop_app_store_event(ev);
     switch(ev){
@@ -1483,6 +1509,10 @@ static void desktop_log(enum desktop_event ev){
         case DESKTOP_RESTORED:logstr("DESKTOP WINDOW RESTORED\n");break;
         case DESKTOP_CLOSED:logstr("DESKTOP WINDOW CLOSED\n");break;
         case DESKTOP_WALLPAPER:logstr("DESKTOP WALLPAPER CHANGED\n");break;
+        case DESKTOP_WIFI_OPEN:logstr("DESKTOP WIFI PANEL OPEN\n");break;
+        case DESKTOP_WIFI_CLOSE:logstr("DESKTOP WIFI PANEL CLOSED\n");break;
+        case DESKTOP_WIFI_SCAN:
+            logstr("DESKTOP WIFI SCAN REFUSED: LIVE BACKEND NOT READY; NO RF OR DMA\n");break;
         case DESKTOP_BROWSER_OPEN:logstr("DESKTOP WEB BROWSER OPEN\n");break;
         case DESKTOP_BROWSER_GO:
             logstr("DESKTOP WEB BROWSER NAVIGATION\n");
@@ -1520,6 +1550,7 @@ static void desktop_session(void){
     }
     workspace.pci_count=pci_count()<DESKTOP_PCI_LIMIT?pci_count():DESKTOP_PCI_LIMIT;
     for(unsigned i=0;i<workspace.pci_count;i++)workspace.pci[i]=*pci_get(i);
+    desktop_wifi_refresh();
     pending_app.active=0;desktop_app_disk_valid=0;
     workspace.apps=&catalog;workspace.storage=&storage_view;
     storage_init(&storage_view);storage_initialized=0;

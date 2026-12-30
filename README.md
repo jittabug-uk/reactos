@@ -1827,3 +1827,27 @@ enabled by WIFISCAN. Remaining: guarded cold PHY initialization and
 spur/PLL proof, NF loading/history and hardware calibration validation,
 platform RF and regulatory policy, isolated hardware RX integration,
 real scanning, association, WPA2 and wireless networking.
+
+### Build 72: desktop Wi-Fi panel foundation
+
+The native desktop has a separate Wi-Fi tray icon next to the clock,
+also accessible through Start / W. The panel exposes the existing
+same-boot PCI inventory and cached AR9287 EEPROM/radio snapshot, with
+the count of calibration-covered candidate channels (not regulatory
+authorization). It does not repeat PCI enumeration or EEPROM reads.
+The Scan button currently refuses live work explicitly: no physical
+scan backend is registered, no RF or DMA is enabled, and no synthetic
+network names are shown at runtime.
+
+A bounded result view is ready to accept completed driver survey
+snapshots, with SSID, channel, raw RSSI and privacy/RSN/WPA indicators,
+hidden SSID handling and scrolling. Invalid metadata is rejected;
+non-result states clear old results. This is a network list foundation,
+not association or credential support. Keyboard and mouse controls,
+the existing Ethernet status, browser, and desktop window behavior
+are retained. Synthetic AP fixtures are used only in host tests.
+The desktop boot smoke checks the panel and explicit scan refusal.
+
+Next: connect a guarded cold PHY setup and verified passive RX
+backend to real multi-channel results, then association, WPA2 and
+wireless IP networking. Physical validation remains necessary.

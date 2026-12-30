@@ -61,7 +61,7 @@ $(BUILD)/console-test: tests/console-test.c src/console.c src/console.h $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/console-test.c src/console.c $(BUILD)/logo.o -o $@
 $(BUILD)/install-test: tests/install-test.c src/install.c src/install.h src/volume.c src/volume.h | $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/install-test.c src/install.c src/volume.c -o $@
-$(BUILD)/desktop-test: tests/desktop-test.c src/desktop.c src/browser.c src/browser.h src/desktop.h src/apps.c src/apps.h src/rtc.c src/rtc.h src/console.c src/console.h $(BUILD)/logo.o | $(BUILD)
+$(BUILD)/desktop-test: tests/desktop-test.c src/desktop.c src/browser.c src/browser.h src/desktop.h src/ar9287-scan.h src/ar9287-eeprom.h src/apps.c src/apps.h src/rtc.c src/rtc.h src/console.c src/console.h $(BUILD)/logo.o | $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/desktop-test.c src/desktop.c src/browser.c src/apps.c src/rtc.c src/console.c $(BUILD)/logo.o -o $@
 $(BUILD)/fatread-test: tests/fatread-test.c src/fatread.c src/fatread.h src/volume.c src/volume.h | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/fatread-test.c src/fatread.c src/volume.c -o $@

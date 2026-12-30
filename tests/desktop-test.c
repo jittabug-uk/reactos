@@ -315,5 +315,36 @@ int main(void){
     assert(d.browser.state==BROWSER_READY&&!strcmp(d.browser.url,url));
     assert(desktop_key(&d,'\b')==DESKTOP_REDRAW&&d.browser.state==BROWSER_HOME);
     assert(desktop_key(&d,DESKTOP_KEY_F5)==DESKTOP_CLOSED&&!web->open);
+    /* Native tray popup: no fake networks on a pending/failed scan. */
+    assert(desktop_set_wifi(&d,DESKTOP_WIFI_BACKEND_PENDING,11,0));
+    assert(point(&d,d.w-122,d.h-18,1)==DESKTOP_WIFI_OPEN&&d.wifi.open);
+    point(&d,d.mx,d.my,0);
+    assert(desktop_key(&d,'\n')==DESKTOP_WIFI_SCAN&&!d.wifi.results.count);
+    capture(&d,"build/desktop-wifi-pending.ppm");
+    assert(desktop_key(&d,27)==DESKTOP_WIFI_CLOSE&&!d.wifi.open);
+    assert(desktop_key(&d,DESKTOP_KEY_F6)==DESKTOP_START);
+    assert(desktop_key(&d,'w')==DESKTOP_WIFI_OPEN);
+    /* Synthetic list only in host test; UI never declares an association. */
+    struct ar9287_scan_result results={.count=7,.accepted=7};
+    for(unsigned i=0;i<results.count;i++){
+        struct ar9287_ap *ap=&results.aps[i];ap->bssid[0]=2;ap->bssid[5]=(uint8_t)i;
+        ap->channel=(uint8_t)(1+i);ap->rssi=(uint8_t)(27+i);
+        ap->security=i%2?AR9287_PRIVACY|AR9287_RSN:0;
+        ap->ssid_len=5;memcpy(ap->ssid,"Lab-1",5);ap->ssid[4]=(uint8_t)('1'+i);
+    }
+    results.aps[2].ssid_len=0;results.aps[3].ssid[0]=0x1b;
+    assert(desktop_set_wifi(&d,DESKTOP_WIFI_RESULTS,11,&results)&&d.wifi.results.count==7);
+    assert(desktop_key(&d,DESKTOP_KEY_DOWN)==DESKTOP_REDRAW&&d.wifi.offset==1);
+    for(unsigned i=0;i<40;i++)desktop_key(&d,DESKTOP_KEY_DOWN);
+    assert(d.wifi.offset==2);
+    assert(desktop_key(&d,DESKTOP_KEY_UP)==DESKTOP_REDRAW&&d.wifi.offset==1);
+    capture(&d,"build/desktop-wifi-fixture.ppm");
+    results.aps[0].ssid_len=33;assert(!desktop_set_wifi(&d,DESKTOP_WIFI_RESULTS,11,&results));
+    assert(d.wifi.results.count==7);
+    assert(desktop_set_wifi(&d,DESKTOP_WIFI_FAILED,11,0)&&!d.wifi.results.count&&!d.wifi.offset);
+    assert(point(&d,d.w-122,d.h-18,1)==DESKTOP_WIFI_CLOSE&&!d.wifi.open);point(&d,d.mx,d.my,0);
+    assert(desktop_key(&d,DESKTOP_KEY_F12)==DESKTOP_BROWSER_OPEN);
+    assert(!d.wifi.open&&d.windows[DESKTOP_BROWSER].open);
+    puts("PASS: Wi-Fi tray, offline status, scan request, bounded list, scrolling and stale-result clearing");
     puts("PASS: RTC decoding, package validation, Start menu, task switching, app install/launch/remove, native desktop, minimize/maximize/restore, retained notes and window state, show desktop, PCI inventory, scrollable file previews, guarded GUI package import and modal catalog save/load controls, dragging, pointer speed, real UI scaling and refusal, bounded saved-under cursor, pixel-exact redraw and framebuffer clipping");
 }

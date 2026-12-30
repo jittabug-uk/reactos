@@ -6,6 +6,7 @@
 #include "storage.h"
 #include "pci.h"
 #include "browser.h"
+#include "ar9287-scan.h"
 #define DESKTOP_PCI_LIMIT 256
 #define DESKTOP_APPS 6
 #define DESKTOP_BROWSER 5
@@ -31,15 +32,29 @@ enum desktop_event {DESKTOP_NONE,DESKTOP_REDRAW,DESKTOP_SYSTEM,DESKTOP_NOTES,
  DESKTOP_APPEARANCE,DESKTOP_MOVED,DESKTOP_CLOSED,DESKTOP_WALLPAPER,DESKTOP_QUIT,DESKTOP_CURSOR,DESKTOP_SPEED,DESKTOP_START,DESKTOP_APPS_OPEN,DESKTOP_APP_INSTALLED,
  DESKTOP_APP_OPEN,DESKTOP_APP_REMOVED,DESKTOP_APP_REFUSED,DESKTOP_APP_INCREMENT,DESKTOP_STORAGE_OPEN,DESKTOP_STORAGE_SCAN,DESKTOP_STORAGE_USB,DESKTOP_STORAGE_ENTRY,DESKTOP_STORAGE_BACK,DESKTOP_MINIMIZED,DESKTOP_MAXIMIZED,DESKTOP_RESTORED,DESKTOP_SHOW_DESKTOP,DESKTOP_RESTORE_DESKTOP,DESKTOP_DEVICES,DESKTOP_OVERVIEW,DESKTOP_APP_IMPORTED,DESKTOP_IMPORT_REFUSED,DESKTOP_APP_STORE_OPEN,DESKTOP_APP_STORE_DISK,DESKTOP_APP_STORE_PART,
  DESKTOP_APP_STORE_LOAD,DESKTOP_APP_STORE_SAVE,DESKTOP_APP_STORE_CONFIRM,DESKTOP_APP_STORE_CANCEL,
- DESKTOP_SCALE_CHANGED,DESKTOP_SCALE_REFUSED,DESKTOP_BROWSER_OPEN,DESKTOP_BROWSER_GO,DESKTOP_BROWSER_STOP};
+ DESKTOP_SCALE_CHANGED,DESKTOP_SCALE_REFUSED,DESKTOP_BROWSER_OPEN,DESKTOP_BROWSER_GO,DESKTOP_BROWSER_STOP,DESKTOP_WIFI_OPEN,DESKTOP_WIFI_CLOSE,DESKTOP_WIFI_SCAN};
 struct desktop_rect {unsigned x,y,w,h;};
 struct desktop_window {int x,y,w,h,open,minimized,maximized,rx,ry,rw,rh;};
+enum desktop_wifi_state {
+    DESKTOP_WIFI_ABSENT,DESKTOP_WIFI_NO_ROM,DESKTOP_WIFI_RADIO_OFF,
+    DESKTOP_WIFI_RADIO_UNKNOWN,DESKTOP_WIFI_BACKEND_PENDING,
+    DESKTOP_WIFI_SCANNING,DESKTOP_WIFI_RESULTS,DESKTOP_WIFI_FAILED
+};
+/* A snapshot of verified driver state; no widget manipulates hardware.
+ * Only a completed, isolated survey may be published as RESULTS. */
+struct desktop_wifi {
+    enum desktop_wifi_state state;
+    unsigned candidates,offset;
+    struct ar9287_scan_result results;
+    int open;
+};
 struct desktop {
     int w,h,mx,my,active,drag,dx,dy,buttons,wallpaper,pointer_speed;
     unsigned ui_scale;
     int z[DESKTOP_APPS];
     int menu,clock_valid,clock_hour,clock_minute,app_selected,app_view;
     struct browser browser;
+    struct desktop_wifi wifi;
     unsigned network_state;
     uint8_t network_ip[4];
     int app_store_page,app_store_confirm;
@@ -55,6 +70,8 @@ struct desktop {
 };
 int desktop_init(struct desktop *d,unsigned width,unsigned height,unsigned mem,unsigned pci,const char *vendor);
 int desktop_set_network(struct desktop *,unsigned,const uint8_t [4]);
+int desktop_set_wifi(struct desktop *,enum desktop_wifi_state,unsigned,
+                     const struct ar9287_scan_result *);
 int desktop_set_clock(struct desktop *,int,const struct rtc_time *);
 const uint32_t *desktop_render(const struct desktop *d);
 /* Restore the old cursor's saved pixels and paint the new cursor.

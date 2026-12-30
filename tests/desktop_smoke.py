@@ -159,6 +159,12 @@ with tempfile.TemporaryDirectory(prefix="ninja-desktop-") as td:
                     command(["ret"],["DESKTOP BROWSER OFFLINE"])
                     snap(io,"03c-browser-offline")
                     command(["f5"],["DESKTOP WINDOW CLOSED"])
+                    # Offline Wi-Fi panel exposes real backend refusal, not fictional APs.
+                    command(["f6","w"],["DESKTOP WIFI PANEL OPEN"])
+                    snap(io,"03d-wifi-panel")
+                    command(["ret"],["DESKTOP WIFI SCAN REFUSED: LIVE BACKEND NOT READY; NO RF OR DMA"])
+                    snap(io,"03e-wifi-scan-refused")
+                    command(["esc"],["DESKTOP WIFI PANEL CLOSED"])
                     # GRUB requests 1024x768, but compute actual logical canvas
                     # for a firmware that supplies a different supported size.
                     if w>1024:h=h*1024//w;w=1024
