@@ -1,5 +1,6 @@
 #include "ar9287-link.h"
 #include "wifi-crypto.h"
+#include "entropy.h"
 static void cp(uint8_t *d,const uint8_t *s,size_t n){while(n--)*d++=*s++;}
 static void wipe(void *p,size_t n){volatile uint8_t *d=p;while(n--)*d++=0;}
 static int eq(const uint8_t *p,const uint8_t *q,size_t n){while(n--)if(*p++!=*q++)return 0;return 1;}
@@ -190,22 +191,24 @@ int ar9287_station_stop(struct ar9287_station *s){
         if(!station_revoke(s,s->connection.generation))safe=0;
         safe=0;
     }
-    wipe(&s->bank,sizeof(s->bank));s->io=0;s->quarantine|=!safe;
+    wipe(&s->bank,sizeof(s->bank));s->io=0;wipe(&s->eapol_io,sizeof(s->eapol_io));s->quarantine|=!safe;
     return safe&&!s->quarantine;
 }
-int ar9287_station_start(struct ar9287_station *s,const struct ar9287_station_io *o,
+static int station_start(struct ar9287_station *s,const struct ar9287_station_io *o,
     uint64_t g,const struct wpa2_join_peer *p,const uint8_t *beacon,unsigned n,unsigned seq,
-    const uint8_t *password,unsigned password_len,uint32_t timeout){
-    if(!s||s->quarantine||s->link.active||s->port||s->staged||s->io||
+    const uint8_t *password,unsigned password_len,uint32_t timeout,
+    int (*nonce)(void *,uint64_t,uint8_t [32])){
+    if(!s||!nonce||s->quarantine||s->link.active||s->port||s->staged||s->io||
        s->link.quarantine||s->used>=AR9287_KEY_HISTORY||!network_link_available()||
        !o||!o->send_m4||!o->open_port||!o->data.guard||!o->data.tx||!o->data.rx||
        !o->data.revoke||!timeout||timeout>60000||!g||g<=s->connection.generation||
        seq>4094)return 0;
     s->io=o;s->next_sequence=(seq+4)&4095u;
+    s->eapol_io=o->eapol;s->eapol_io.nonce=nonce;
     s->key_io=(struct wpa2_key_io){s,ninja_aes_unwrap,station_key_guard,stage_keys,
         station_m4,station_open,station_revoke};
     s->data_io=(struct ar9287_link_io){s,station_data_guard,station_tx,station_rx,station_disconnect};
-    if(!wpa2_connect(&s->connection,&ninja_wpa2_crypto,&o->join,&s->key_io,&o->eapol,g,
+    if(!wpa2_connect(&s->connection,&ninja_wpa2_crypto,&o->join,&s->key_io,&s->eapol_io,g,
                      p,beacon,n,seq,password,password_len)||
        !ar9287_link_start(&s->link,&s->connection.join,&s->connection.keys,&s->bank,
                          &ninja_ccmp_crypto,&s->data_io,timeout)){
@@ -213,6 +216,20 @@ int ar9287_station_start(struct ar9287_station *s,const struct ar9287_station_io
     }
     return 1;
 }
+/* Production association always sources nonces from kernel CSPRNG,
+ * never a radio-supplied callback or a synthetic fixture. */
+int ar9287_station_start(struct ar9287_station *s,const struct ar9287_station_io *o,
+    uint64_t g,const struct wpa2_join_peer *p,const uint8_t *beacon,unsigned n,unsigned seq,
+    const uint8_t *password,unsigned password_len,uint32_t timeout){
+    return station_start(s,o,g,p,beacon,n,seq,password,password_len,timeout,ninja_entropy_nonce);
+}
+#ifdef NINJA_STATION_TEST
+int ar9287_station_start_fixture(struct ar9287_station *s,const struct ar9287_station_io *o,
+    uint64_t g,const struct wpa2_join_peer *p,const uint8_t *beacon,unsigned n,unsigned seq,
+    const uint8_t *password,unsigned password_len,uint32_t timeout){
+    return station_start(s,o,g,p,beacon,n,seq,password,password_len,timeout,o?o->eapol.nonce:0);
+}
+#endif
 enum network_link_state ar9287_station_poll(struct ar9287_station *s,struct network_lease *lease){
     if(!s){if(lease)wipe(lease,sizeof(*lease));return NETWORK_LINK_FAILED;}
     enum network_link_state state=ar9287_link_poll(&s->link,lease);

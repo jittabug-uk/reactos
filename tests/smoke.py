@@ -161,7 +161,33 @@ with (out/"qemu.log").open("wb") as qlog:
                     if "QMP" not in hello:raise RuntimeError("invalid QMP greeting")
                     qmp_call(io,"qmp_capabilities")
                     send_command(io,"help")
-                    wait_markers(q,["NINJA> help","COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO BCMLINK BCMDMA BCMNET IPCONFIG PING NETSTAT DNS TCPCONNECT HTTPGET HTTPREAD HTTPSGET UDPSEND NETDOWN WIFIINFO WIFIROM WIFISCAN KEYMAP CANCEL ABOUT CLEAR HALT"],10)
+                    wait_markers(q,["NINJA> help","COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO BCMLINK BCMDMA BCMNET IPCONFIG PING NETSTAT DNS TCPCONNECT HTTPGET HTTPREAD HTTPSGET UDPSEND NETDOWN WIFIINFO WIFIROM WIFISCAN KEYMAP RNGINFO RNGSEED CANCEL ABOUT CLEAR HALT"],10)
+                    # Seed entry is private, including cancellation and short-input refusal.
+                    # Use only a public synthetic fixture in this disposable guest.
+                    start=len(content())
+                    send_command(io,"rnginfo")
+                    wait_markers(q,["EXTERNAL ONE-TIME SEED: NOT READY","NO CLOCK OR NETWORK PRNG FALLBACK\nNINJA> "],10,start)
+                    seed_cases=[("abcde12345","esc","NINJA> ",False),
+                                ("badcafe123","ret","SEED REFUSED - NO CHANGE\nNINJA> ",False)]
+                    if a.firmware=="bios" and a.memory==1024:
+                        seed_cases.append((bytes(range(1,49)).hex(),"ret",
+                            "EXTERNAL CSPRNG SEED ACCEPTED FOR THIS BOOT\nNINJA> ",True))
+                    for keys,terminal,marker,ready in seed_cases:
+                        start=len(content())
+                        send_command(io,"rngseed")
+                        prompt=wait_markers(q,["INPUT HIDDEN; ENTER SUBMITS, ESC CANCELS.\n"],10,start)
+                        private_start=len(prompt)
+                        # Let the input mode discard any pending command keystrokes.
+                        time.sleep(.25)
+                        for key in [*keys,terminal]:
+                            qmp_call(io,"send-key",{"keys":[{"type":"qcode","data":key}],"hold-time":50})
+                            time.sleep(.12)
+                        result=wait_markers(q,[marker],10,private_start)
+                        if result[private_start:]!=marker:raise RuntimeError("unexpected output during private seed entry")
+                        start=len(content())
+                        send_command(io,"rnginfo")
+                        expected="READY" if ready else "NOT READY"
+                        wait_markers(q,[f"EXTERNAL ONE-TIME SEED: {expected}\nNO CLOCK OR NETWORK PRNG FALLBACK\nNINJA> "],10,start)
                     # Exercise the guest's real PS/2 layout rather than only
                     # the host decoder. Harmless unknown command: no writes.
                     for layout,at_key,quote_key in (("uk","apostrophe","2"),("us","2","apostrophe")):

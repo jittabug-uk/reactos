@@ -1,3 +1,4 @@
+#include "entropy.h"
 #include "network.h"
 #include "wifi-net.h"
 #include "wifi-ccmp.h"
@@ -768,13 +769,14 @@ static unsigned sp_beacon(uint8_t *f){
     memcpy(f+n,(uint8_t[]){0,4,'I','E','E','E',1,4,0x82,0x84,0x8c,24,3,1,6,48,18},17);n+=17;
     memcpy(f+n,station_rsn,18);return append_fcs(f,n+18);
 }
-static void sp_prepare(struct station_peer *p,uint64_t g,unsigned nonce_variant,uint64_t group_floor){
+static void sp_prepare(struct station_peer *p,uint64_t g,unsigned nonce_variant,uint64_t group_floor,const uint8_t *trusted_nonce){
     memset(p,0,sizeof(*p));p->id.channel=6;p->id.ssid_len=4;memcpy(p->id.ssid,"IEEE",4);
     memcpy(p->id.ap,bssid,6);memcpy(p->id.station,client_mac,6);
     p->radio.generation=g;p->radio.group_tx=group_floor;
     p->radio.pair_key=p->ptk+32;p->radio.group_key=gtk;
     p->m1[0]=2;p->m1[1]=3;p->m1[3]=95;p->m1[4]=2;p->m1[6]=0x8a;p->m1[8]=16;p->m1[16]=1;
     for(unsigned i=0;i<32;i++){p->m1[17+i]=(uint8_t)(i+1);p->snonce[i]=(uint8_t)(i+33+nonce_variant);}
+    if(trusted_nonce)memcpy(p->snonce,trusted_nonce,32);
     struct wpa2_session s={0};
     assert(wpa2_begin(&s,&ninja_wpa2_crypto,station_rsn,18,p->id.ssid,4,
         (const uint8_t *)"password",8,bssid,client_mac,p->snonce));
@@ -797,13 +799,13 @@ static void station_lifecycle(void){
     /* Never even start association while Ethernet owns lwIP. */
     struct peer eth={0};struct network_link wired=make_link(&eth);
     assert(network_link_start(&wired,1000)&&!network_link_available());
-    sp_prepare(&p,1,1,0);
-    assert(!ar9287_station_start(&s,&io,1,&p.id,beacon,n,2,(const uint8_t *)"password",8,15000));
+    sp_prepare(&p,1,1,0,0);
+    assert(!ar9287_station_start_fixture(&s,&io,1,&p.id,beacon,n,2,(const uint8_t *)"password",8,15000));
     assert(!p.nonces&&!p.mgmt&&network_link_owned_by(&eth));
     network_link_stop();assert(network_link_available());
     for(unsigned g=1;g<=2;g++){
-        sp_prepare(&p,g,g,floor);
-        assert(ar9287_station_start(&s,&io,g,&p.id,beacon,n,2,(const uint8_t *)"password",8,15000));
+        sp_prepare(&p,g,g,floor,0);
+        assert(ar9287_station_start_fixture(&s,&io,g,&p.id,beacon,n,2,(const uint8_t *)"password",8,15000));
         assert(s.bank.group_rx==floor&&s.bank.tx_pn<=1);
         struct network_lease lease;
         for(unsigned i=0;i<140;i++){now+=100;if(ar9287_station_poll(&s,&lease)==NETWORK_LINK_LEASED)break;}
@@ -817,14 +819,31 @@ static void station_lifecycle(void){
         assert(s.history[s.group_slot].floor==floor);
     }
     /* Reject old TK even with a fresh generation. No M4 or DHCP. */
-    sp_prepare(&p,3,1,floor);
-    assert(!ar9287_station_start(&s,&io,3,&p.id,beacon,n,2,(const uint8_t *)"password",8,15000));
+    sp_prepare(&p,3,1,floor,0);
+    assert(!ar9287_station_start_fixture(&s,&io,3,&p.id,beacon,n,2,(const uint8_t *)"password",8,15000));
     assert(p.messages==1&&!p.radio.authorized&&!p.radio.tx_calls&&p.aborts==1&&s.used==3);
-    sp_prepare(&p,4,4,floor);p.fail_m4=1;p.fail_revoke=1;
-    assert(!ar9287_station_start(&s,&io,4,&p.id,beacon,n,2,(const uint8_t *)"password",8,15000));
+    sp_prepare(&p,4,4,floor,0);p.fail_m4=1;p.fail_revoke=1;
+    assert(!ar9287_station_start_fixture(&s,&io,4,&p.id,beacon,n,2,(const uint8_t *)"password",8,15000));
     assert(s.quarantine&&!p.radio.authorized&&!p.radio.tx_calls&&p.aborts==1);
     assert(!memcmp(&s.bank,&(struct ar9287_link_keybank){0},sizeof(s.bank)));
-    assert(!ar9287_station_start(&s,&io,5,&p.id,beacon,n,2,(const uint8_t *)"password",8,15000));
+    assert(!ar9287_station_start_fixture(&s,&io,5,&p.id,beacon,n,2,(const uint8_t *)"password",8,15000));
+    /* Exercise the production entry point with the known first
+     * HMAC_DRBG output for a public 01..30 seed; radio nonce must not run. */
+    struct ar9287_station secure={0};
+    char seed[97];for(unsigned i=0;i<48;i++)snprintf(seed+i*2,3,"%02x",i+1);
+    const uint8_t expected[32]={0xc7,0xff,0x15,0xb9,0x68,0x9a,0x1d,0x12,
+        0x67,0x67,0x4b,0xd4,0x11,0x27,0xf3,0xa6,0xa8,0x8c,0x1e,0xd1,0x58,0xee,0xda,0x21,
+        0x6e,0x3c,0xce,0x84,0xce,0x45,0x5e,0xdb};
+    assert(ninja_entropy_seed_hex(seed,96));
+    sp_prepare(&p,1,0,0,expected);
+    assert(ar9287_station_start(&secure,&io,1,&p.id,beacon,n,2,(const uint8_t *)"password",8,15000));
+    assert(!p.nonces&&p.messages==2&&secure.port);
+    struct network_lease secure_lease;
+    for(unsigned i=0;i<140;i++){now+=100;if(ar9287_station_poll(&secure,&secure_lease)==NETWORK_LINK_LEASED)break;}
+    assert(ar9287_station_poll(&secure,&secure_lease)==NETWORK_LINK_LEASED&&!memcmp(secure_lease.address,address,4));
+    assert(ar9287_station_stop(&secure)&&!secure.eapol_io.nonce);
+    ninja_entropy_forget();
+    puts("PASS: production station kernel-CSPRNG nonce, WPA2 and protected DHCP; injected radio nonce ignored");
     puts("PASS: complete simulated WPA2-to-CCMP-to-lwIP DHCP/DNS/ping, GTK floor across reconnect, TK reuse refusal and quarantine");
 }
 static void autostart_policy(void){

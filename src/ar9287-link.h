@@ -50,13 +50,13 @@ enum network_link_state ar9287_link_poll(struct ar9287_link *,struct network_lea
 int ar9287_link_stop(struct ar9287_link *);
 /* Owned software WPA2 key lifecycle and network attachment. The lower
  * radio must still provide a certified fresh beacon, calibrated active
- * channel, nonce source, M4 TX ACK, port gating and isolated raw RX/TX.
+ * channel, M4 TX ACK, port gating and isolated raw RX/TX.
  * Callbacks and context must remain valid until stop; serialized only.
  * No physical caller yet. No keys are passed to the radio backend. */
 #define AR9287_KEY_HISTORY 16u
 struct ar9287_station_io {
     struct wpa2_join_io join;
-    struct wpa2_eapol_io eapol;
+    struct wpa2_eapol_io eapol; /* nonce ignored in production */
     struct ar9287_link_io data;
     void *ctx;
     int (*send_m4)(void *,uint64_t,const uint8_t *,unsigned);
@@ -72,6 +72,7 @@ struct ar9287_station {
     struct ar9287_link link;
     struct ar9287_link_keybank bank;
     struct wpa2_key_io key_io;
+    struct wpa2_eapol_io eapol_io;
     struct ar9287_link_io data_io;
     const struct ar9287_station_io *io;
     struct ar9287_key_record history[AR9287_KEY_HISTORY];
@@ -80,6 +81,12 @@ struct ar9287_station {
 int ar9287_station_start(struct ar9287_station *,const struct ar9287_station_io *,
     uint64_t,const struct wpa2_join_peer *,const uint8_t *,unsigned,unsigned,
     const uint8_t *,unsigned,uint32_t);
+/* Deterministic nonce injection is compiled only for the host fixture. */
+#ifdef NINJA_STATION_TEST
+int ar9287_station_start_fixture(struct ar9287_station *,const struct ar9287_station_io *,
+    uint64_t,const struct wpa2_join_peer *,const uint8_t *,unsigned,unsigned,
+    const uint8_t *,unsigned,uint32_t);
+#endif
 enum network_link_state ar9287_station_poll(struct ar9287_station *,struct network_lease *);
 int ar9287_station_stop(struct ar9287_station *);
 #endif
