@@ -181,6 +181,36 @@ int ar9287_rx_copy_protected(const struct ar9287_rx_burst *b,const struct ar9287
        !mac_valid(p+16)||fcs(p,n)!=le32(p+n))return 0;
     copy(out,p,n);return (int)n;
 }
+int ar9287_rx_copy_handshake(const struct ar9287_rx_burst *b,const struct ar9287_rx_desc *d,
+    const uint8_t *const *buf,const struct ar9287_rx_trace *t,unsigned index,
+    const uint8_t station[6],const uint8_t bssid[6],enum ar9287_handshake_rx kind,
+    uint8_t *out,unsigned cap){
+    unsigned done=0;
+    if(!t||t->phase!=AR_RX_DONE||!t->isolated||!t->stopped||t->quarantine||
+       !station||!bssid||!mac_valid(station)||!mac_valid(bssid)||equal(station,bssid,6)||
+       !out||kind<AR_RX_BEACON||kind>AR_RX_EAPOL||!rx_prefix(b,d,buf,&done))return -1;
+    if(index>=done)return 0;
+    uint32_t s=d[index].status[8],l=d[index].status[1];
+    unsigned n=l&0xfffu;
+    if((index&&(d[index-1].status[1]&0x1000u))||(l&0x1000u)||
+       !(s&2u)||(s&0xc004007cu)||n<28||n>cap||n>AR9287_RX_BYTES)return 0;
+    const uint8_t *p=buf[index];
+    if((p[22]&15u)||!equal(p+10,bssid,6)||!equal(p+16,bssid,6)||
+       fcs(p,n-4)!=le32(p+n-4))return 0;
+    if(kind==AR_RX_EAPOL){
+        static const uint8_t llc[]={0xaa,0xaa,3,0,0,0,0x88,0x8e};
+        if(n<135||n>WPA2_EAPOL_MAX+36||p[0]!=8||(p[1]&~8u)!=2||
+           !equal(p+4,station,6)||!equal(p+24,llc,sizeof(llc))||
+           p[33]!=3||((unsigned)p[34]*256u+p[35])!=n-40)return 0;
+    }else{
+        static const uint8_t types[]={0x80,0xb0,0x10};
+        static const uint8_t broadcast[]={255,255,255,255,255,255};
+        if(n>WPA2_JOIN_FRAME_MAX||p[0]!=types[kind]||(p[1]&~8u)||
+           !equal(p+4,kind==AR_RX_BEACON?broadcast:station,6)||
+           n<(kind==AR_RX_BEACON?42u:34u))return 0;
+    }
+    copy(out,p,n);return (int)n;
+}
 int ar9287_rx_collect(const struct ar9287_rx_burst *b,const struct ar9287_rx_desc *d,
                      const uint8_t *const *buf,unsigned channel,struct ar9287_scan_result *r){
     unsigned done=0;
@@ -702,6 +732,56 @@ int ar9287_mac_timing_stage(const struct ar9287_rom *r,const struct ar9287_ini_i
        !ini_check(&x,0x801c,0x1fffc07f,0x12e0002b)||
        !ini_check(&x,0x10b0,0xffff,0x3e38)||
        o->isolate(o->ctx)!=1||!ini_safe(&x))goto fail;
+    t->phase=AR_INI_DONE;t->reg=0;t->observed=0;t->isolated=1;t->quarantine=0;return 1;
+fail:
+    t->isolated=o->isolate(o->ctx)==1;return 0;
+}
+/* Register facts: Linux v6.12 ath/reg.h, ath9k/reg.h and
+ * ath9k_hw_write_associd. Independent isolated programming; do not
+ * enable automatic response, decrypt or transmit in this stage. */
+/* All-ones is the legitimate exact BSSID-mask low word. Require a
+ * readable intermediate word and recheck the independent SREV witness;
+ * do not relax the generic all-ones MMIO failure check. */
+static int station_mask_check(struct ini_exec *x){
+    uint32_t v;
+    if(!ini_check(x,0x4020,UINT32_MAX,0x001812ff))return 0;
+    x->t->reg=0x80e0;x->t->observed=UINT32_MAX;
+    if(!ini_safe(x)||x->o->read(x->o->ctx,0x80e0,&v)!=1)return 0;
+    x->t->observed=v;
+    return v==UINT32_MAX&&ini_check(x,0x4020,UINT32_MAX,0x001812ff);
+}
+int ar9287_station_stage(const struct ar9287_rom *r,const uint8_t bssid[6],unsigned aid,
+    const struct ar9287_ini_io *o,struct ar9287_ini_trace *t){
+    if(!t)return 0;
+    *t=(struct ar9287_ini_trace){.phase=AR_INI_PREFLIGHT,.quarantine=1};
+    struct ar9287_board b;
+    if(!o||!o->safe||!o->read||!o->write||!o->flush||!o->isolate||
+       !r||r->revision!=2||!ar9287_board_decode(r,&b)||!bssid||
+       !mac_valid(r->mac)||!mac_valid(bssid)||equal(r->mac,bssid,6)||aid>2007)return 0;
+    struct ini_exec x={o,t};
+    if(!ini_idle(&x,1)||!ini_check(&x,0x9860,0x10003,0)||
+       !ini_check(&x,0x803c,UINT32_MAX,0))goto fail;
+    /* Clear AP/IBSS/power-save/PCF; disable key search while software
+     * handles CCMP. Preserve unrelated station mode bits. */
+    static const unsigned regs[]={0x8000,0x8004,0x8008,0x800c,0x80e0,0x80e4};
+    static const uint32_t masks[]={UINT32_MAX,0x001fffff,UINT32_MAX,0x07ffffff,UINT32_MAX,0xffff};
+    uint32_t values[]={le32(r->mac),le16(r->mac+4)|0x80000u,le32(bssid),
+        le16(bssid+4)|(aid<<16),UINT32_MAX,0xffff};
+    t->phase=AR_INI_BOARD;
+    for(unsigned i=0;i<6;i++){
+        t->index=i;
+        if(i==4){
+            if(!ini_set(&x,regs[i],UINT32_MAX,0xfffffffe,0)||
+               !ini_write(&x,regs[i],UINT32_MAX)||!ini_flush(&x)||!station_mask_check(&x))goto fail;
+        }else if(!ini_set(&x,regs[i],masks[i],values[i],0))goto fail;
+    }
+    t->phase=AR_INI_VERIFY;
+    for(unsigned i=0;i<6;i++){
+        if(i==4){if(!station_mask_check(&x))goto fail;}
+        else if(!ini_check(&x,regs[i],masks[i],values[i]))goto fail;
+    }
+    if(!ini_idle(&x,1)||!ini_check(&x,0x803c,UINT32_MAX,0)||
+       !ini_check(&x,0x9860,0x10003,0)||o->isolate(o->ctx)!=1||!ini_safe(&x))goto fail;
     t->phase=AR_INI_DONE;t->reg=0;t->observed=0;t->isolated=1;t->quarantine=0;return 1;
 fail:
     t->isolated=o->isolate(o->ctx)==1;return 0;

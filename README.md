@@ -2858,3 +2858,23 @@ suite and direct freestanding AMD64 compilation pass. No physical AR9287
 backend, CSPRNG binding, rekey or wireless DHCP authorization is added;
 no claim of live WPA2 or Internet connectivity. Ethernet and passive
 scan paths are unchanged. Do not request intermediate hardware testing.
+
+### Build 104: handshake RX extraction and inactive station identity
+
+Build 103 passed all 16 CI jobs. Add FCS-bearing RX descriptor extraction
+for the selected infrastructure beacon, authentication and association
+responses, and FromDS EAPOL. Require verified stopped/isolated/drained
+arena, contiguous completions, immutable descriptors, valid length, no
+split/error, exact peer/address direction and FCS; reject inconsistent
+EAPOL length. No cached scan data qualifies as a fresh handshake.
+
+Stage the EEPROM station address, exact BSSID and mask, and AID 0 or
+verified association AID 1..2007 while PHY, RX, DMA, IRQ and autonomous
+TX remain blocked. Register definitions checked against Linux v6.12
+ath/reg.h, ath9k/reg.h and hw.c (independent implementation). Verify all
+readbacks; exact all-ones BSSID mask requires a readable intermediate
+pattern and separate SREV witness, without weakening other MMIO checks.
+Host scan/TX regressions and freestanding compilation passed. No physical
+active caller, ACK enablement or DHCP authorized; real connection still
+requires calibrated duplex transport and entropy. Passive survey and
+Ethernet unchanged; no intermediate hardware test requested.

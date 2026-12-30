@@ -137,6 +137,12 @@ int ar9287_ht20_power_stage(const struct ar9287_rom *,unsigned channel,unsigned 
  * Requires exact baseline INI clock, latency and EIFS; no auto-ACK grant. */
 int ar9287_mac_timing_stage(const struct ar9287_rom *,const struct ar9287_ini_io *,
                             struct ar9287_ini_trace *);
+/* Inactive infrastructure station address, exact BSSID mask and AID.
+ * Use AID 0 before association, 1..2007 only after verified response.
+ * EEPROM station MAC is required. No RF, ACK or DMA activation. */
+int ar9287_station_stage(const struct ar9287_rom *,const uint8_t bssid[6],unsigned aid,
+    const struct ar9287_ini_io *,struct ar9287_ini_trace *);
+
 /* Fresh, valid detector sample only; return masked signed 6-bit compensation.
  * The caller must establish sample freshness. Does not write hardware. */
 int ar9287_olpc_temp(const struct ar9287_olpc_reference *,uint32_t detector,
@@ -299,6 +305,16 @@ struct ar9287_rx_trace {
 int ar9287_rx_copy_protected(const struct ar9287_rx_burst *,const struct ar9287_rx_desc *,
     const uint8_t *const *,const struct ar9287_rx_trace *,unsigned,
     const uint8_t station[6],const uint8_t bssid[6],uint8_t *,unsigned);
+/* Same ownership requirements as protected copy. Returns the exact
+ * FCS-bearing selected-peer frame needed by WPA2 join/EAPOL.
+ * Caller certifies fresh current-generation RX, correct channel and
+ * disabled hardware decryption. Never use cached passive scan data.
+ * Only beacon, auth response, assoc response or FromDS EAPOL accepted. */
+enum ar9287_handshake_rx { AR_RX_BEACON,AR_RX_AUTH,AR_RX_ASSOC,AR_RX_EAPOL };
+int ar9287_rx_copy_handshake(const struct ar9287_rx_burst *,const struct ar9287_rx_desc *,
+    const uint8_t *const *,const struct ar9287_rx_trace *,unsigned,
+    const uint8_t station[6],const uint8_t bssid[6],enum ar9287_handshake_rx,
+    uint8_t *,unsigned);
 /* One finite burst, 1..500 ms. Only publish results after verified stop,
  * PCI bus mastering disabled, drain and descriptor validation.
  * No reuse, TX, association or frequency programming. */

@@ -46,6 +46,40 @@ static void beacons(void){
     n=frame(p,32,1);assert(ar9287_beacon_parse(p,n,6,55,&a)&&a.ssid_len==32);
     assert(!ar9287_beacon_parse(p,AR9287_RX_BYTES+1,6,55,&a));
 }
+static void handshake_rx(void){
+    struct ar9287_rx_burst b;struct ar9287_rx_desc d[2];
+    uint8_t p[2][AR9287_RX_BYTES]={0},out[1024];
+    const uint8_t *buf[]={p[0],p[1]};const uint64_t addr[]={0x201000,0x202000};
+    const uint8_t sta[]={2,1,2,3,4,5},ap[]={2,0,0,0,0,1};
+    struct ar9287_rx_trace t={.phase=AR_RX_DONE,.isolated=1,.stopped=1};
+    assert(ar9287_rx_prepare(&b,d,0x200000,addr,2));
+    unsigned n=frame(p[0],4,1);
+    d[0].status[1]=n;d[0].status[8]=3;
+    assert(ar9287_rx_copy_handshake(&b,d,buf,&t,0,sta,ap,AR_RX_BEACON,out,sizeof(out))==(int)n&&!memcmp(out,p[0],n));
+    for(unsigned kind=AR_RX_AUTH;kind<=AR_RX_EAPOL;kind++){
+        memset(p[0],0,sizeof(p[0]));p[0][0]=kind==AR_RX_AUTH?0xb0:kind==AR_RX_ASSOC?0x10:8;
+        memcpy(p[0]+4,sta,6);memcpy(p[0]+10,ap,6);memcpy(p[0]+16,ap,6);
+        n=30;
+        if(kind==AR_RX_EAPOL){
+            p[0][1]=2;memcpy(p[0]+24,(uint8_t[]){0xaa,0xaa,3,0,0,0,0x88,0x8e},8);
+            p[0][32]=2;p[0][33]=3;p[0][35]=95;n=131;
+        }
+        n=checksum(p[0],n);d[0].status[1]=n;
+        assert(ar9287_rx_copy_handshake(&b,d,buf,&t,0,sta,ap,kind,out,sizeof(out))==(int)n&&!memcmp(out,p[0],n));
+        assert(!ar9287_rx_copy_handshake(&b,d,buf,&t,0,sta,ap,kind,out,n-1));
+        p[0][n-1]^=1;assert(!ar9287_rx_copy_handshake(&b,d,buf,&t,0,sta,ap,kind,out,sizeof(out)));p[0][n-1]^=1;
+        p[0][10]^=2;checksum(p[0],n-4);
+        assert(!ar9287_rx_copy_handshake(&b,d,buf,&t,0,sta,ap,kind,out,sizeof(out)));
+        p[0][10]^=2;checksum(p[0],n-4);
+        d[0].status[8]|=4;assert(!ar9287_rx_copy_handshake(&b,d,buf,&t,0,sta,ap,kind,out,sizeof(out)));d[0].status[8]=3;
+        d[0].status[1]|=0x1000;assert(!ar9287_rx_copy_handshake(&b,d,buf,&t,0,sta,ap,kind,out,sizeof(out)));d[0].status[1]=n;
+        t.quarantine=1;assert(ar9287_rx_copy_handshake(&b,d,buf,&t,0,sta,ap,kind,out,sizeof(out))==-1);t.quarantine=0;
+        d[1].data+=4;assert(ar9287_rx_copy_handshake(&b,d,buf,&t,0,sta,ap,kind,out,sizeof(out))==-1);d[1].data-=4;
+    }
+    p[0][35]--;checksum(p[0],n-4);
+    assert(!ar9287_rx_copy_handshake(&b,d,buf,&t,0,sta,ap,AR_RX_EAPOL,out,sizeof(out)));
+    puts("PASS: FCS-bearing auth, association, beacon and EAPOL RX descriptor extraction; no live RF");
+}
 static void rings(void){
     struct ar9287_rx_burst b={0};
     struct ar9287_rx_desc d[8];
@@ -359,6 +393,34 @@ static void ht20_power(void){
         assert(!ar9287_ht20_power_stage(&r,1,1,0x30,40,&o,&t)&&t.reg==0xa390&&t.quarantine);
     }
     puts("PASS: complete inactive 20MHz CCK/OFDM/HT20 rate table, CTL modes, guard loss and readback");
+}
+static void station_stage(void){
+    struct ar9287_rom r;struct ini_mock m;struct ar9287_ini_trace t;
+    struct ar9287_ini_io o={&m,ini_mock_safe,ini_mock_read,ini_mock_write,
+        ini_mock_flush,ini_mock_delay,ini_mock_isolate};
+    const uint8_t bssid[]={2,0x12,0x34,0x56,0x78,0x9a};
+    for(unsigned swap=0;swap<2;swap++){
+        seed(&r,swap);memcpy(r.mac,(uint8_t[]){2,1,2,3,4,5},6);
+        ini_mock_seed(&m);assert(ar9287_ini_prepare(&r,&o,&t));
+        m.regs[0x8004/4]=0x20000000;m.regs[0x800c/4]=0x80000000;m.regs[0x80e4/4]=0x20000000;
+        assert(ar9287_station_stage(&r,bssid,0,&o,&t)&&t.writes==7&&t.isolated&&!t.quarantine);
+        assert(m.regs[0x8000/4]==0x03020102&&m.regs[0x8004/4]==0x20080504);
+        assert(m.regs[0x8008/4]==0x56341202&&m.regs[0x800c/4]==0x80009a78);
+        assert(m.regs[0x80e0/4]==UINT32_MAX&&m.regs[0x80e4/4]==0x2000ffff);
+        assert(ar9287_station_stage(&r,bssid,2007,&o,&t)&&m.regs[0x800c/4]==0x87d79a78);
+        assert(!ar9287_station_stage(&r,bssid,2008,&o,&t)&&!t.writes);
+        assert(!ar9287_station_stage(&r,r.mac,1,&o,&t)&&!t.writes);
+        for(unsigned i=1;i<=7;i++){
+            m.lose_at=m.writes+i;
+            assert(!ar9287_station_stage(&r,bssid,0,&o,&t)&&t.writes==i&&t.quarantine);
+            m.lose_at=0;
+        }
+        m.ignore_reg=0x80e0;m.regs[0x80e0/4]=0;
+        assert(!ar9287_station_stage(&r,bssid,0,&o,&t)&&t.reg==0x80e0&&t.quarantine);
+        m.ignore_reg=0xffff;m.regs[0x803c/4]=0x14;
+        assert(!ar9287_station_stage(&r,bssid,0,&o,&t)&&!t.writes&&t.reg==0x803c);
+    }
+    puts("PASS: isolated station/BSSID, AID, exact mask, reserved bits and guard loss");
 }
 static void mac_timing(void){
     struct ar9287_rom r;struct ini_mock m;struct ar9287_ini_trace t;
@@ -1144,4 +1206,4 @@ static void reset_prepare(void){
     }
     puts("PASS: AR9287 inactive reset/PLL sequence, exact SREV and 13 refusal fixtures");
 }
-int main(void){beacons();rings();board();ofdm_power();ofdm_table();olpc_reference();olpc_stage();ht20_power();mac_timing();ini_executor();radio();survey();executor();tail_pressure();channels();phy_executor();cold_phy_executor();acer_nf_fixture();cold_rx_session();series();campaign();consecutive_sessions();reset_prepare();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}
+int main(void){beacons();handshake_rx();rings();board();ofdm_power();ofdm_table();olpc_reference();olpc_stage();ht20_power();mac_timing();station_stage();ini_executor();radio();survey();executor();tail_pressure();channels();phy_executor();cold_phy_executor();acer_nf_fixture();cold_rx_session();series();campaign();consecutive_sessions();reset_prepare();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}
