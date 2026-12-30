@@ -1,5 +1,6 @@
 #include "network.h"
 #include "wifi-net.h"
+#include "wifi-ccmp.h"
 #include "https.h"
 void https_tests(void);
 #include "bcm57785-rings.h"
@@ -397,12 +398,77 @@ static void test_bcm_link(void){
     network_link_stop();bcm_rings_detach(&bcm_rings_fixture);
     puts("PASS: BCM57785 RAM descriptor transport carries real lwIP DHCP exchange");
 }
-/* RAM-only AP model: transport callbacks assert a synthetic controlled
- * port, not a real WPA2 session. No crypto or RF in this fixture. */
+extern const struct wifi_ccmp_crypto ccmp;
+static const uint8_t tk[16]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};
+static const uint8_t gtk[16]={16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31};
+static int failed_seal(void *ctx,const uint8_t k[16],const uint8_t nonce[13],
+                       const uint8_t aad[22],const uint8_t *p,size_t n,uint8_t *out,uint8_t tag[8]){
+    (void)ctx;(void)k;(void)nonce;(void)aad;(void)p;
+    memset(out,0xff,n);memset(tag,0xff,8);return 0;
+}
+static void ccmp_vectors(void){
+    const uint8_t plain[]={0x08,0x41,0,0,2,0x11,0x22,0x33,0x44,0x55,
+        2,1,2,3,4,5,255,255,255,255,255,255,0,0,
+        0xaa,0xaa,3,0,0,0,8,6,1,2,3,4,5,6,7,8};
+    /* Cross-checked with a separate Python cryptography AESCCM invocation,
+     * explicit nonce 00020102030405010203040506 and raw 22-byte AAD. */
+    const uint8_t expected[]={0x08,0x41,0,0,2,0x11,0x22,0x33,0x44,0x55,
+        2,1,2,3,4,5,255,255,255,255,255,255,0,0,
+        6,5,0,0x20,4,3,2,1,0xc9,0x44,0xc8,0x59,0x22,0x53,0x5e,0x8a,
+        0x37,0x80,0xa9,0x1c,0x13,0xe9,0x5f,0xd6,0xde,0xb5,0x5e,0xa3,0x8e,0xad,0xff,0xd9};
+    uint8_t wire[sizeof(expected)],out[sizeof(plain)];
+    uint64_t tx=UINT64_C(0x010203040505),rx=0;
+    assert(wifi_ccmp_seal(&ccmp,tk,0,&tx,plain,sizeof(plain),wire,sizeof(wire))==sizeof(wire));
+    assert(!memcmp(wire,expected,sizeof(wire)));
+    assert(wifi_ccmp_open(&ccmp,tk,0,&rx,wire,sizeof(wire),out,sizeof(out))==sizeof(out));
+    assert(rx==tx&&!memcmp(out,plain,sizeof(out)));
+    assert(!wifi_ccmp_open(&ccmp,tk,0,&rx,wire,sizeof(wire),out,sizeof(out)));
+    const unsigned offsets[]={4,10,16,24,25,28,29,30,31,32,47,55};
+    for(unsigned i=0;i<sizeof(offsets)/sizeof(*offsets);i++){
+        rx=0;wire[offsets[i]]^=1;
+        assert(!wifi_ccmp_open(&ccmp,tk,0,&rx,wire,sizeof(wire),out,sizeof(out))&&!rx);
+        assert(!memcmp(out,(uint8_t[sizeof(out)]){0},sizeof(out)));
+        wire[offsets[i]]^=1;
+    }
+    rx=0;assert(!wifi_ccmp_open(&ccmp,gtk,0,&rx,wire,sizeof(wire),out,sizeof(out))&&!rx);
+    assert(!wifi_ccmp_open(&ccmp,tk,1,&rx,wire,sizeof(wire),out,sizeof(out)));
+    wire[26]=1;assert(!wifi_ccmp_open(&ccmp,tk,0,&rx,wire,sizeof(wire),out,sizeof(out)));wire[26]=0;
+    wire[27]=0;assert(!wifi_ccmp_open(&ccmp,tk,0,&rx,wire,sizeof(wire),out,sizeof(out)));wire[27]=0x20;
+    assert(!wifi_ccmp_open(&ccmp,tk,0,&rx,wire,sizeof(wire),out,sizeof(out)-1));
+    /* Retry bit and sequence number may legally change without new tag. */
+    wire[1]|=8;wire[22]=0x10;wire[23]=3;
+    assert(wifi_ccmp_open(&ccmp,tk,0,&rx,wire,sizeof(wire),out,sizeof(out))==sizeof(out));
+    struct wifi_ccmp_crypto failed=ccmp;failed.seal=failed_seal;
+    tx=0;assert(!wifi_ccmp_seal(&failed,tk,0,&tx,plain,sizeof(plain),wire,sizeof(wire))&&tx==1);
+    assert(!memcmp(wire,(uint8_t[sizeof(wire)]){0},sizeof(wire)));
+    tx=WIFI_CCMP_PN_MAX-1;
+    assert(wifi_ccmp_seal(&ccmp,tk,0,&tx,plain,sizeof(plain),wire,sizeof(wire))==sizeof(wire));
+    assert(tx==WIFI_CCMP_PN_MAX&&!wifi_ccmp_seal(&ccmp,tk,0,&tx,plain,sizeof(plain),wire,sizeof(wire)));
+    /* Group key ID 2, maximum unfragmented payload, FromDS header. */
+    uint8_t large[WIFI_NET_MPDU_MAX]={0},large_wire[WIFI_CCMP_MAX],large_out[WIFI_NET_MPDU_MAX];
+    memcpy(large,plain,sizeof(plain));large[1]=0x42;
+    memset(large+4,255,6);
+    for(unsigned i=sizeof(plain);i<sizeof(large);i++)large[i]=(uint8_t)i;
+    tx=0;rx=0;
+    assert(wifi_ccmp_seal(&ccmp,gtk,2,&tx,large,sizeof(large),large_wire,sizeof(large_wire))==sizeof(large_wire));
+    assert(large_wire[27]==0xa0);
+    assert(!wifi_ccmp_open(&ccmp,gtk,0,&rx,large_wire,sizeof(large_wire),large_out,sizeof(large_out))&&!rx);
+    assert(wifi_ccmp_open(&ccmp,gtk,2,&rx,large_wire,sizeof(large_wire),large_out,sizeof(large_out))==sizeof(large_out));
+    assert(rx==1&&!memcmp(large_out,large,sizeof(large)));
+    large[1]|=4; /* fragmented */
+    assert(!wifi_ccmp_seal(&ccmp,gtk,2,&tx,large,sizeof(large),large_wire,sizeof(large_wire))&&tx==1);
+    large[1]=0x42;large[0]=0x88; /* QoS unsupported */
+    assert(!wifi_ccmp_seal(&ccmp,gtk,2,&tx,large,sizeof(large),large_wire,sizeof(large_wire))&&tx==1);
+    puts("PASS: CCMP-128 reference vector, tampering, MIC, replay, exhausted PN and failed-encryption PN consumption");
+}
+/* RAM-only AP model with a synthetic controlled port. For the protected
+ * data fixture, both directions really encrypt and authenticate AES-CCM. */
 struct wifi_peer {
     struct peer peer;
     uint64_t generation;
     unsigned authorized,tx_calls,rx_calls,drop,revoked_on_rx,revoked_on_tx;
+    unsigned secure,protected_tx,protected_rx;
+    uint64_t sta_tx,ap_rx,ap_tx,sta_rx,group_tx,group_rx;
 };
 static const uint8_t bssid[]={2,0x11,0x22,0x33,0x44,0x55};
 static int wifi_authorized(void *ctx,const struct wifi_net_identity *id){
@@ -416,6 +482,13 @@ static int wifi_peer_tx(void *ctx,const struct wifi_net_identity *id,const uint8
     assert(n>=32&&n<=WIFI_NET_MPDU_MAX&&mpdu[0]==8&&mpdu[1]==0x41);
     assert(!memcmp(mpdu+4,bssid,6)&&!memcmp(mpdu+10,client_mac,6));
     assert(!memcmp(mpdu+24,"\xaa\xaa\x03\x00\x00\x00",6));
+    uint8_t verified[WIFI_NET_MPDU_MAX],wire[WIFI_CCMP_MAX];
+    if(p->secure){
+        size_t wn=wifi_ccmp_seal(&ccmp,tk,0,&p->sta_tx,mpdu,n,wire,sizeof(wire));
+        assert(wn==n+16&&memcmp(wire+32,mpdu+24,n-24));
+        assert(wifi_ccmp_open(&ccmp,tk,0,&p->ap_rx,wire,wn,verified,sizeof(verified))==n);
+        mpdu=verified;p->protected_tx++;
+    }
     uint8_t eth[WIFI_NET_ETH_MAX];memcpy(eth,mpdu+16,6);memcpy(eth+6,mpdu+10,6);
     memcpy(eth+12,mpdu+30,n-30);
     int result=peer_send(&p->peer,eth,n-18);
@@ -432,6 +505,16 @@ static int wifi_peer_rx(void *ctx,const struct wifi_net_identity *id,uint8_t *mp
     memset(mpdu,0,24);mpdu[0]=8;mpdu[1]=0x42;
     memcpy(mpdu+4,eth,6);memcpy(mpdu+10,bssid,6);memcpy(mpdu+16,eth+6,6);
     memcpy(mpdu+24,"\xaa\xaa\x03\x00\x00\x00",6);memcpy(mpdu+30,eth+12,(size_t)n-12);
+    if(p->secure){
+        uint8_t wire[WIFI_CCMP_MAX];
+        int group=!!(mpdu[4]&1u);const uint8_t *key=group?gtk:tk;unsigned kid=group?2:0;
+        uint64_t *tx=group?&p->group_tx:&p->ap_tx,*rx=group?&p->group_rx:&p->sta_rx;
+        size_t wn=wifi_ccmp_seal(&ccmp,key,kid,tx,mpdu,(size_t)n+18,wire,sizeof(wire));
+        assert(wn==(size_t)n+34);
+        memset(mpdu,0,cap);
+        assert(wifi_ccmp_open(&ccmp,key,kid,rx,wire,wn,mpdu,cap)==(size_t)n+18);
+        p->protected_rx++;
+    }
     return n+18;
 }
 static struct wifi_net_transport wifi_fixture(struct wifi_peer *p){
@@ -488,7 +571,7 @@ static void wifi_transport(void){
     network_link_stop();
     /* DHCP packets cross actual lwIP -> Ethernet -> 802.11 framing -> AP
      * fixture -> verified-frame callback -> Ethernet -> actual lwIP. */
-    p.drop=9;assert(wifi_net_start(&w,&t,15000));
+    p.secure=1;p.drop=9;assert(wifi_net_start(&w,&t,15000));
     assert(!wifi_net_start(&w,&t,15000)&&network_link_owned_by(&w));
     for(unsigned i=0;i<140;i++){
         now+=100;if(wifi_net_poll(&w,&lease)==NETWORK_LINK_LEASED)break;
@@ -503,6 +586,7 @@ static void wifi_transport(void){
     check_probe(NETWORK_PROBE_TCP,"10.0.2.2",443,1);
     assert(p.peer.dns&&p.peer.ping&&p.peer.tcp);
     app_services(&p.peer);assert(p.peer.http_get&&p.peer.udp_data);
+    assert(p.protected_tx&&p.protected_rx&&p.sta_tx==p.ap_rx&&p.ap_tx==p.sta_rx&&p.group_tx==p.group_rx);
     unsigned sent=p.tx_calls,received=p.rx_calls;
     p.generation++; /* key/association replacement invalidates session */
     assert(wifi_net_poll(&w,&lease)==NETWORK_LINK_FAILED&&!w.active);
@@ -525,7 +609,7 @@ static void wifi_transport(void){
     assert(network_link_start(&link,1000));assert(wifi_net_poll(&w,&lease)==NETWORK_LINK_FAILED);
     assert(network_link_owned_by(&eth));wifi_net_stop(&w);assert(network_link_owned_by(&eth));
     network_link_stop();
-    puts("PASS: real lwIP DHCP/DNS/ICMP/TCP/UDP/HTTP over isolated WLAN framing; port, generation, timeout, revocation and Ethernet isolation");
+    puts("PASS: real lwIP DHCP/DNS/ICMP/TCP/UDP/HTTP over AES-CCMP protected RAM WLAN; port, generation, timeout, revocation and Ethernet isolation");
 }
 static void autostart_policy(void){
     unsigned claimed=0;
@@ -550,6 +634,7 @@ int main(void){
         assert(result==expected);
     }
     test_bcm_link();
+    ccmp_vectors();
     wifi_framing();
     wifi_transport();
     test_link();

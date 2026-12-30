@@ -2669,3 +2669,33 @@ regulatory permission, duplex RX/TX, key installation/data protection
 and integration into the desktop connection path remain outstanding.
 No physical test requested until wireless DHCP and internet access
 are implemented.
+
+### Build 96: protected wireless DHCP and application traffic fixture
+
+Keep the working Ethernet, keyboard, passive survey and all radio/DMA
+gates unchanged. Add restricted non-QoS three-address CCMP-128 framing
+with explicit AES-CCM provider boundary, correct PN/key-ID header,
+13-byte nonce, masked 22-byte AAD and eight-byte authentication tag.
+Consume TX PN before encryption (including failed encryption), refuse
+wrap, reject replay, and advance RX PN only on authenticated success.
+The caller owns distinct buffers, authenticated peer/generation, FCS,
+key selection, persistent counters, and key lifecycle. This codec is
+not a production controlled-port or radio implementation.
+
+Use OpenSSL EVP AES-CCM in host tests only and compare with an
+independently generated AESCCM reference vector. Test tampered header,
+ciphertext, MIC, wrong key, replay, key ID, PN exhaustion and failed
+encryption; exercise maximum size and group-key frames. Upgrade the
+existing isolated AP fixture so real lwIP DHCP DISCOVER/OFFER/REQUEST/
+ACK, ARP, DNS, ICMP, TCP, UDP and HTTP traffic traverses actual
+encryption and authentication in both directions. Retain Ethernet
+ownership isolation and simulated port revocation tests. The fixture
+uses synthetic keys, no real credentials or RF; no physical Wi-Fi
+or internet connection is claimed. CCMP framing checked against Linux
+mac80211 wpa.c; implementation independently written.
+
+The remaining production blockers are a calibrated and regulatory-
+authorized live AR9287 TX/RX backend, verified kernel crypto/entropy,
+WPA2 key lifecycle bound to the physical session, controlled-port
+integration, and radio disconnect/reconnect. No hardware retest until
+the integrated wireless connection and DHCP path are implemented.
