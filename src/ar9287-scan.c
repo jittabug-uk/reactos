@@ -227,13 +227,18 @@ int ar9287_board_decode(const struct ar9287_rom *r,struct ar9287_board *out){
 _Static_assert(LEN(ar9287_1_1_regs)==LEN(ar9287_1_1_vals_2g20),"mode tables");
 _Static_assert(LEN(ar9287_1_1_cm_regs)==LEN(ar9287_1_1_cm_vals),"common tables");
 _Static_assert(LEN(ar9287_1_1_rx_gain_regs)==LEN(ar9287_1_1_rx_gain_vals_2g),"gain tables");
-unsigned ar9287_ini_count(void){return LEN(ar9287_1_1_regs)+LEN(ar9287_1_1_cm_regs)+LEN(ar9287_1_1_rx_gain_regs);}
+_Static_assert(LEN(ar9287_1_1_tx_gain_regs)==LEN(ar9287_1_1_tx_gain_vals_2g),"TX gain tables");
+/* OpenBSD ar5008_hw_init: modal, RX gain, TX gain, common.
+ * Values are only a plan; no live writes until the remaining guards
+ * and power/spur/PHY setup are complete. */
+unsigned ar9287_ini_count(void){return LEN(ar9287_1_1_regs)+LEN(ar9287_1_1_rx_gain_regs)+LEN(ar9287_1_1_tx_gain_regs)+LEN(ar9287_1_1_cm_regs);}
 int ar9287_ini_setting(unsigned i,struct ar9287_reg_setting *out){
     if(!out)return 0;
     uint16_t reg;uint32_t value;
     if(i<LEN(ar9287_1_1_regs)){reg=ar9287_1_1_regs[i];value=ar9287_1_1_vals_2g20[i];}
-    else if((i-=LEN(ar9287_1_1_regs))<LEN(ar9287_1_1_cm_regs)){reg=ar9287_1_1_cm_regs[i];value=ar9287_1_1_cm_vals[i];}
-    else if((i-=LEN(ar9287_1_1_cm_regs))<LEN(ar9287_1_1_rx_gain_regs)){reg=ar9287_1_1_rx_gain_regs[i];value=ar9287_1_1_rx_gain_vals_2g[i];}
+    else if((i-=LEN(ar9287_1_1_regs))<LEN(ar9287_1_1_rx_gain_regs)){reg=ar9287_1_1_rx_gain_regs[i];value=ar9287_1_1_rx_gain_vals_2g[i];}
+    else if((i-=LEN(ar9287_1_1_rx_gain_regs))<LEN(ar9287_1_1_tx_gain_regs)){reg=ar9287_1_1_tx_gain_regs[i];value=ar9287_1_1_tx_gain_vals_2g[i];}
+    else if((i-=LEN(ar9287_1_1_tx_gain_regs))<LEN(ar9287_1_1_cm_regs)){reg=ar9287_1_1_cm_regs[i];value=ar9287_1_1_cm_vals[i];}
     else return 0;
     *out=(struct ar9287_reg_setting){reg,(reg>=0x7800&&reg<=0x78b4)?100:0,UINT32_MAX,value};return 1;
 }
@@ -290,6 +295,68 @@ int ar9287_survey_plan(const struct ar9287_rom *rom,struct ar9287_survey *out){
     plan.radio=rom->radio.state;plan.board_valid=1;
     /* Cached sample is historical: never authorizes RX or TX. */
     *out=plan;return plan.count!=0;
+}
+
+/* AR9287 1.2 inactive reset/PLL preparation; register semantics from
+ * OpenBSD athn_reset and athn_init_pll / Linux ath9k hw.c.
+ * Reject host-interface timeout recovery rather than resetting PCIe.
+ * None of these writes activate the PHY or enable TX/RX. */
+struct reset_exec {const struct ar9287_reset_io *io;struct ar9287_reset_trace *t;};
+static int reset_read(struct reset_exec *x,unsigned reg,uint32_t *v){
+    x->t->reg=reg;x->t->observed=UINT32_MAX;
+    if(x->io->safe(x->io->ctx)!=1||x->io->read(x->io->ctx,reg,v)!=1)return 0;
+    x->t->observed=*v;return *v!=UINT32_MAX;
+}
+static int reset_check(struct reset_exec *x,unsigned reg,uint32_t mask,uint32_t expected){
+    uint32_t v;return reset_read(x,reg,&v)&&(v&mask)==expected;
+}
+static int reset_write(struct reset_exec *x,unsigned reg,uint32_t value){
+    x->t->reg=reg;x->t->observed=UINT32_MAX;
+    return x->io->safe(x->io->ctx)==1&&x->io->write(x->io->ctx,reg,value)==1;
+}
+static int reset_wait(struct reset_exec *x){
+    return x->io->safe(x->io->ctx)==1&&x->io->wait(x->io->ctx)==1&&x->io->safe(x->io->ctx)==1;
+}
+static int reset_poll(struct reset_exec *x,unsigned reg,uint32_t mask,uint32_t expected){
+    for(unsigned i=0;i<25;i++){
+        uint32_t v;if(!reset_read(x,reg,&v))return 0;
+        if((v&mask)==expected)return 1;
+        if(i<24&&!reset_wait(x))return 0;
+    }
+    return 0;
+}
+int ar9287_reset_prepare(const struct ar9287_reset_io *o,struct ar9287_reset_trace *t){
+    if(!t)return 0;
+    *t=(struct ar9287_reset_trace){.phase=AR_PREP_PREFLIGHT,.quarantine=1};
+    if(!o||!o->safe||!o->idle||!o->read||!o->write||!o->wait||!o->isolate)return 0;
+    struct reset_exec x={o,t};
+    if(o->safe(o->ctx)!=1||o->idle(o->ctx)!=1||
+       !reset_check(&x,0x4020,UINT32_MAX,0x001812ff)||
+       !reset_check(&x,0x7044,15,2)||!reset_check(&x,0x4028,0x3000,0)||
+       !reset_check(&x,0x4000,0x103,0)||!reset_check(&x,0x7000,3,0))return 0;
+    t->phase=AR_PREP_WAKE;
+    if(!reset_write(&x,0x704c,3)||!reset_check(&x,0x704c,3,3)||
+       !reset_wait(&x)||!reset_check(&x,0x7044,15,2))goto fail;
+    t->phase=AR_PREP_AHB;
+    if(!reset_write(&x,0x4000,1)||!reset_check(&x,0x4000,0x103,1))goto fail;
+    t->phase=AR_PREP_MAC_ASSERT;
+    if(!reset_write(&x,0x7000,1)||!reset_check(&x,0x7000,3,1)||!reset_wait(&x))goto fail;
+    t->phase=AR_PREP_MAC_RELEASE;
+    if(!reset_write(&x,0x7000,0)||!reset_poll(&x,0x7000,3,0)||
+       !reset_write(&x,0x4000,0)||!reset_check(&x,0x4000,0x103,0))goto fail;
+    t->phase=AR_PREP_PLL;
+    if(!reset_write(&x,0x7014,0x142c)||!reset_wait(&x)||
+       !reset_check(&x,0x7014,0xffff,0x142c)||
+       !reset_write(&x,0x7048,2)||!reset_check(&x,0x7048,6,2)||
+       !reset_write(&x,0x704c,3)||!reset_poll(&x,0x7044,15,2))goto fail;
+    t->phase=AR_PREP_FINAL;
+    if(!reset_check(&x,0x4028,0x3000,0)||o->idle(o->ctx)!=1||
+       o->isolate(o->ctx)!=1||o->safe(o->ctx)!=1)goto fail;
+    t->isolated=1;t->quarantine=0;t->phase=AR_PREP_DONE;t->reg=0;t->observed=0;return 1;
+fail:
+    /* Do not touch MMIO on a failed reset or lost ownership. BME was
+     * never enabled; independently verify isolation and quarantine. */
+    t->isolated=o->isolate(o->ctx)==1;return 0;
 }
 
 /* AR9002 receive-control register meanings checked against OpenBSD

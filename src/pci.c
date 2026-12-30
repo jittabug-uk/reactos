@@ -439,6 +439,100 @@ enum ar9287_gate ar9287_pci_rom(struct ar9287_rom *rom){
     return AR_GATE_PCI;
 }
 
+/* The physically identified Acer AR9287 (subsystem e034:105b) alone.
+ * Revalidate live PCI state rather than repeating enumeration/EEPROM.
+ * The existing temporary mapping permits writes only to RTC/AHB pages.
+ * No PHY/INI/RF or DMA activity is authorized here. */
+static int wifi_prepare_idle(void *arg){
+    struct wifi_rom_context *c=arg;
+    return wifi_idle(c)==AR_GATE_OK&&!(c->cmd&4u)&&wifi_pending(c)==0;
+}
+static int wifi_prepare_read(void *arg,unsigned off,uint32_t *v){
+    struct wifi_rom_context *c=arg;
+    if(!v)return 0;
+    switch(off){
+    case 0x4000:case 0x4020:case 0x4028:case 0x7000:case 0x7014:
+    case 0x7044:case 0x7048:case 0x704c:break;
+    default:return 0;
+    }
+    *v=wifi_reg(c,off);return 1;
+}
+static int wifi_prepare_isolate(void *arg){
+    struct wifi_rom_context *c=arg;
+    const struct pci_device *d=c->d;
+    uint32_t v=config(d->bus,d->slot,d->function,4);
+    /* Independent PCI check, no MMIO even if mapping/ownership failed. */
+    return v!=UINT32_MAX&&(v&0x404u)==0x400u&&
+        config(d->bus,d->slot,d->function,0)==0x002e168cu&&
+        wifi_pending(c)==0;
+}
+static int wifi_prepare_mask(struct wifi_rom_context *c){
+    if(!wifi_prepare_idle(c))return 0;
+    if(c->cmd&0x400u)return 1;
+    const struct pci_device *d=c->d;
+    uint32_t old=inl(0xcf8);select_config(d,4);
+    uint16_t cmd=(uint16_t)inl(0xcfc);
+    if(cmd!=(uint16_t)c->cmd){outl(0xcf8,old);return 0;}
+    uint16_t next=(uint16_t)(cmd|0x400u);
+    __asm__ volatile("outw %0,%1"::"a"(next),"Nd"((uint16_t)0xcfc));
+    uint16_t observed=(uint16_t)inl(0xcfc);outl(0xcf8,old);
+    if(observed!=next)return 0;
+    c->cmd=(c->cmd&0xffff0000u)|next;
+    return wifi_prepare_idle(c);
+}
+int ar9287_pci_reset_prepare(const struct ar9287_rom *rom,struct ar9287_reset_trace *t){
+    static int attempted;
+    if(!t)return 0;
+    *t=(struct ar9287_reset_trace){.phase=AR_PREP_PCI,.quarantine=1};
+    struct ar9287_board board;
+    if(attempted||!rom||rom->revision!=2||!ar9287_board_decode(rom,&board)||count!=total)return 0;
+    const struct pci_device *d=NULL;
+    for(unsigned i=0;i<count;i++){
+        const struct pci_device *p=&devices[i];
+        if(p->vendor==0x168c&&p->device_id==0x002e&&p->class_code==2&&p->subclass==0x80&&!p->header){
+            if(d)return 0;
+            d=p;
+        }
+    }
+    if(!d)return 0;
+    unsigned b=d->bus,s=d->slot,f=d->function;
+    uint32_t cmd=config(b,s,f,4),bar=config(b,s,f,0x10),hi=config(b,s,f,0x14);
+    t->reg=0;t->observed=config(b,s,f,0);
+    if(t->observed!=0x002e168cu)return 0;
+    t->reg=0x2c;t->observed=config(b,s,f,0x2c);
+    if(t->observed!=0xe034105bu)return 0;
+    t->reg=4;t->observed=cmd;
+    if(cmd==UINT32_MAX||(cmd&6u)!=2u||!passive_d0(b,s,f,cmd))return 0;
+    if(pci_endpoint_pending(d)!=0)return 0;
+    t->reg=0x10;t->observed=bar;
+    if(bar!=d->bar0||((bar&15u)!=0&&(bar&15u)!=4u)||((bar&4u)&&hi))return 0;
+    uint64_t base=bar&~15u;
+    if(base<0x80000000u||(base&0xffffu)||base>0xffff0000u)return 0;
+    volatile uint8_t *mmio=vm_mmio_map_ar9287(base);
+    if(!mmio)return 0;
+    struct wifi_rom_context c={.d=d,.mmio=mmio,.cmd=cmd,.bar=bar,.hi=hi,
+        .srev=0x001812ff,.start=timer_ticks(),.gate=AR_GATE_OK};
+    int ok=0;
+    t->reg=0x4020;t->observed=wifi_reg(&c,0x4020);
+    if(t->observed!=c.srev||!wifi_prepare_idle(&c))goto done;
+    struct ar9287_radio_io rio={&c,wifi_radio_safe,wifi_radio_read,wifi_wait};
+    struct ar9287_radio_status radio;
+    t->phase=AR_PREP_RADIO;t->reg=0;t->observed=0;
+    if(ar9287_radio_sample(rom,&rio,&radio)!=AR_RADIO_ON)goto done;
+    t->phase=AR_PREP_PCI;t->reg=4;t->observed=cmd;
+    attempted=1;
+    if(!wifi_prepare_mask(&c))goto done;
+    struct ar9287_reset_io io={&c,wifi_wake_safe,wifi_prepare_idle,
+        wifi_prepare_read,wifi_wake_write,wifi_wait,wifi_prepare_isolate};
+    ok=ar9287_reset_prepare(&io,t);
+    if(ok&&ar9287_radio_sample(rom,&rio,&radio)!=AR_RADIO_ON){
+        t->phase=AR_PREP_RADIO;t->quarantine=1;ok=0;
+    }
+done:
+    vm_mmio_unmap();
+    return ok;
+}
+
 /* Link-only ownership handoff. Do not reset the whole multifunction chip,
  * touch EEPROM, start MAC engines, or enable DMA. Only the two MDIO MMIO
  * registers may be written after exact identity, idle and firmware checks. */

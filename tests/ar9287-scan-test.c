@@ -107,7 +107,11 @@ static void board(void){
     byte(&r,196,111);assert(!ar9287_board_decode(&r,&b)&&!memcmp(&a,&b,sizeof(a)));
     seed(&r,0);r.valid=0;assert(!ar9287_board_decode(&r,&b));
     unsigned n=ar9287_ini_count();struct ar9287_reg_setting s;
-    assert(n>300&&ar9287_ini_setting(0,&s)&&s.reg==0x1030&&s.value==0x160);
+    assert(n==711&&ar9287_ini_setting(0,&s)&&s.reg==0x1030&&s.value==0x160);
+    assert(ar9287_ini_setting(43,&s)&&s.reg==0x9a00);
+    assert(ar9287_ini_setting(301,&s)&&s.reg==0xa300&&s.value==0);
+    assert(ar9287_ini_setting(345,&s)&&s.reg==0xa274&&s.value==0x0a1aa000);
+    assert(ar9287_ini_setting(346,&s)&&s.reg==0x000c);
     for(unsigned i=0;i<n;i++)assert(ar9287_ini_setting(i,&s)&&!(s.reg&3)&&s.mask==UINT32_MAX);
     assert(!ar9287_ini_setting(n,&s));
     printf("AR9287: %u upstream INI values; board plan and endian fixtures passed\n",n);
@@ -433,4 +437,75 @@ static void series(void){
     ar9287_series_abort(&s);assert(!ar9287_series_publish(&s,&out));
     puts("PASS: Acer 13-channel survey publication, explicit mask, no partial/stale results and PHY/RX refusal fixtures");
 }
-int main(void){beacons();rings();board();radio();survey();executor();channels();phy_executor();series();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}
+enum prep_fault { PREP_OK, PREP_NO_OWN, PREP_ACTIVE, PREP_REV, PREP_TIMEOUT,
+    PREP_WAKE_IGNORED, PREP_AHB_IGNORED, PREP_ASSERT_IGNORED, PREP_RELEASE_STUCK,
+    PREP_PLL_IGNORED, PREP_CLK_IGNORED, PREP_LOST, PREP_POST_ACTIVE, PREP_ISOLATE };
+struct prep_model {
+    uint32_t rev,rtc,cause,rc,mac,pll,clk,wake;
+    unsigned writes,waits,isolations,fault;
+};
+static int prep_safe(void *arg){
+    struct prep_model *m=arg;
+    return m->fault!=PREP_NO_OWN&&!(m->fault==PREP_LOST&&m->writes>=2);
+}
+static int prep_idle(void *arg){
+    struct prep_model *m=arg;
+    return m->fault!=PREP_ACTIVE&&!(m->fault==PREP_POST_ACTIVE&&m->writes);
+}
+static int prep_read(void *arg,unsigned reg,uint32_t *v){
+    struct prep_model *m=arg;
+    switch(reg){
+    case 0x4020:*v=m->rev;break;case 0x7044:*v=m->rtc;break;
+    case 0x4028:*v=m->cause;break;case 0x4000:*v=m->rc;break;
+    case 0x7000:*v=m->mac;break;case 0x7014:*v=m->pll;break;
+    case 0x7048:*v=m->clk;break;case 0x704c:*v=m->wake;break;
+    default:assert(0);return 0;
+    }
+    return 1;
+}
+static int prep_write(void *arg,unsigned reg,uint32_t v){
+    struct prep_model *m=arg;
+    assert(prep_safe(arg));
+    switch(reg){
+    case 0x704c:assert(v==3);if(m->fault!=PREP_WAKE_IGNORED)m->wake=v;break;
+    case 0x4000:
+        assert(v<=1&&m->wake==3);
+        if(m->fault!=PREP_AHB_IGNORED)m->rc=v;
+        break;
+    case 0x7000:
+        assert(v<=1&&m->rc==1);
+        if(!((v&&m->fault==PREP_ASSERT_IGNORED)||(!v&&m->fault==PREP_RELEASE_STUCK)))m->mac=v;
+        break;
+    case 0x7014:assert(!m->mac&&!m->rc&&v==0x142c);if(m->fault!=PREP_PLL_IGNORED)m->pll=v;break;
+    case 0x7048:assert(v==2&&m->pll==0x142c);if(m->fault!=PREP_CLK_IGNORED)m->clk=v;break;
+    default:assert(0);return 0;
+    }
+    m->writes++;return 1;
+}
+static int prep_wait(void *arg){struct prep_model *m=arg;m->waits++;return 1;}
+static int prep_isolate(void *arg){struct prep_model *m=arg;m->isolations++;return m->fault!=PREP_ISOLATE;}
+static void reset_prepare(void){
+    for(unsigned fault=PREP_OK;fault<=PREP_ISOLATE;fault++){
+        struct prep_model m={.rev=0x001812ff,.rtc=2,.fault=fault};
+        if(fault==PREP_REV)m.rev=0x001813ff;
+        if(fault==PREP_TIMEOUT)m.cause=0x3000;
+        struct ar9287_reset_io io={&m,prep_safe,prep_idle,prep_read,prep_write,prep_wait,prep_isolate};
+        struct ar9287_reset_trace t;
+        int ok=ar9287_reset_prepare(&io,&t);
+        if(fault==PREP_OK){
+            assert(ok&&t.phase==AR_PREP_DONE&&t.isolated&&!t.quarantine&&m.writes==8&&m.waits==3);
+            assert(m.pll==0x142c&&m.clk==2&&!m.mac&&!m.rc);
+        }else{
+            assert(!ok&&t.quarantine);
+            if(fault<=PREP_TIMEOUT)assert(t.phase==AR_PREP_PREFLIGHT&&!m.writes);
+            else assert(m.isolations);
+            if(fault==PREP_ASSERT_IGNORED)assert(t.phase==AR_PREP_MAC_ASSERT&&t.reg==0x7000);
+            if(fault==PREP_RELEASE_STUCK)assert(t.phase==AR_PREP_MAC_RELEASE&&t.reg==0x7000&&t.observed==1);
+            if(fault==PREP_PLL_IGNORED)assert(t.phase==AR_PREP_PLL&&t.reg==0x7014&&t.observed==0);
+            if(fault==PREP_LOST)assert(m.writes==2);
+            if(fault==PREP_ISOLATE)assert(!t.isolated);
+        }
+    }
+    puts("PASS: AR9287 inactive reset/PLL sequence, exact SREV and 13 refusal fixtures");
+}
+int main(void){beacons();rings();board();radio();survey();executor();channels();phy_executor();series();reset_prepare();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}

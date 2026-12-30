@@ -1892,3 +1892,61 @@ Remaining live work: cold PHY reset, PLL/INI/board/spur configuration,
 platform switch and regulatory policy, isolated passive RX and actual
 scan result integration, authentication and wireless IP. HTTPS and
 Helium remain separate work.
+
+### Build 74: live inactive MAC reset and clock preparation
+
+Build 73 physical Acer photo shows Ethernet leased and Wi-Fi board
+calibration cached with 13 candidate channels; all 16 CI jobs passed.
+The next explicit desktop Scan request now attempts a **new physical
+inactive MAC/PLL preparation stage** once per boot, after calibration,
+only on the uniquely identified AR9287 1.2 / SREV 0x001812ff and Acer
+subsystem 0xe034105b. No second EEPROM read or PCI enumeration is needed.
+The cached switch reading is not authorization: fresh idle-state GPIO
+sampling must report ON before and after the preparation. No PHY activation,
+channel tuning, autonomous transmission, receive DMA or association is
+permitted by this stage.
+
+The live PCI bridge revalidates identity, class/BAR/command, D0,
+MSI/MSI-X and pending transactions, requires BME already off, and
+verifies PCI INTx disable with a command-only write if needed. It uses
+the existing UC temporary mapping with writable AHB/RTC pages only.
+The independent reset executor verifies idle and RTC ON, rejects host
+interface timeout cause or already asserted reset, forces wake,
+asserts AHB and MAC warm reset, waits at least 100 us (PIT-backed
+longer delay on hardware), releases reset, programs and verifies
+2.4 GHz PLL value 0x142c and derived clock, and checks final idle and
+isolation. Refused or unobservable reset readbacks fail closed;
+no MMIO cleanup on guard loss, no new DMA authorized, no retry.
+The desktop shows either MAC RESET / PLL VERIFIED with PHY inactive,
+or numeric phase, register and observation for the first refusal.
+Physical success of this new stage is not assumed.
+
+Upstream review corrected the previously offline INI table order:
+OpenBSD ar5008_hw_init specifies modal, RX gain, TX gain, common;
+the plan now includes the 45 TX gain pairs, 711 total. These are data
+only and are not written to hardware by Build 74. The same ISC copyright
+notice and license are retained in ar9287-ini-data.h. The upstream
+high PHY register range (including 0xc968) requires separately guarded
+mapping before actual INI programming; no extra writable pages opened.
+The next prerequisites are a verified INI/board executor, spur and
+power-calibration handling, PCU RX disable/no-autonomous-TX proof,
+platform/regulatory policy, PHY calibration and actual passive RX DMA.
+No completed live scan is claimed.
+
+Reference versions verified by blob SHA:
+- OpenBSD sys/dev/ic/athn.c ea15ca9618cb1108d916da8f7f4ae848152b9d79
+  (athn_reset, athn_init_pll).
+- OpenBSD sys/dev/ic/ar5008.c eeadd6eb20daf5f3d94eb51e6025e05e7524ff0b
+  (ar5008_hw_init).
+- OpenBSD sys/dev/ic/ar9287.c ad2082cd3f753142c5e568e4d220f929a50bad15
+  and ar9287reg.h bd683eaf2b26620d646346a8b1b30af2e51a9ba2
+  (AR9287 gain tables and setup; ISC notice retained).
+- Linux v6.12 ath9k hw.c c3a6368bfc68abd3f04a907b02445f5e1cd11456
+  and reg.h 9f5b8a538071158fb2186408a4bb89411c38f86e (reset register
+  semantics and delay cross-check; no Linux code copied).
+
+Host register model exercises one success and 13 refusal cases:
+wrong SREV, active/ownership/timeout, ignored wake/AHB/reset clocks,
+stalled release, lost guard, failed final idle or isolation.
+Host desktop render tests show the new ready/refusal states, and QEMU
+smoke refuses physical setup when the corresponding endpoint is absent.

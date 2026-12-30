@@ -168,6 +168,7 @@ with tempfile.TemporaryDirectory(prefix="ninja-desktop-") as td:
                     # Never invoke automatic hardware preparation on another NIC.
                     assert "DESKTOP AUTOMATIC BCM57785 START" not in log.read_text()
                     assert "DESKTOP WIFI CALIBRATION PREPARATION" not in log.read_text()
+                    assert "DESKTOP WIFI INACTIVE MAC RESET PREPARATION" not in log.read_text()
                     command(["esc"],["DESKTOP WIFI PANEL CLOSED"])
                     # GRUB requests 1024x768, but compute actual logical canvas
                     # for a firmware that supplies a different supported size.

@@ -81,6 +81,30 @@ struct ar9287_channel {
     uint32_t synth,timing3,halfgi;
 };
 int ar9287_channel_plan(const struct ar9287_rom *,unsigned,struct ar9287_channel *);
+/* Inactive AR9287 1.2 MAC reset and 2.4GHz clock preparation.
+ * This does not activate PHY, run the INI tables, authorize RF or DMA.
+ * safe() proves exact idle-exclusive PCI ownership, BME off, IRQ isolation
+ * and no pending PCIe traffic; idle() is called before/after reset only.
+ * wait() guarantees >=100 us, bounded. isolate() is PCI-only verification.
+ * Failure after writes is terminal for this boot. */
+enum ar9287_reset_phase { AR_PREP_PREFLIGHT=1, AR_PREP_WAKE, AR_PREP_AHB,
+    AR_PREP_MAC_ASSERT, AR_PREP_MAC_RELEASE, AR_PREP_PLL, AR_PREP_FINAL,
+    AR_PREP_DONE, AR_PREP_PCI, AR_PREP_RADIO };
+struct ar9287_reset_trace {
+    unsigned phase,reg,isolated,quarantine;
+    uint32_t observed;
+};
+struct ar9287_reset_io {
+    void *ctx;
+    int (*safe)(void *);
+    int (*idle)(void *);
+    int (*read)(void *,unsigned,uint32_t *);
+    int (*write)(void *,unsigned,uint32_t);
+    int (*wait)(void *);
+    int (*isolate)(void *);
+};
+int ar9287_reset_prepare(const struct ar9287_reset_io *,struct ar9287_reset_trace *);
+int ar9287_pci_reset_prepare(const struct ar9287_rom *,struct ar9287_reset_trace *);
 /* One-shot receiver PHY tuning/calibration stage. This is not a cold
  * initialization, TX power/PA calibration, NF loading/history or live scan.
  * prepared() certifies reset, PLL, INI, validated board/chain settings and

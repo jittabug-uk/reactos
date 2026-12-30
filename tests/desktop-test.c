@@ -341,7 +341,13 @@ int main(void){
     capture(&d,"build/desktop-wifi-fixture.ppm");
     results.aps[0].ssid_len=33;assert(!desktop_set_wifi(&d,DESKTOP_WIFI_RESULTS,11,&results));
     assert(d.wifi.results.count==7);
+    assert(desktop_set_wifi(&d,DESKTOP_WIFI_RESET_READY,13,0)&&!d.wifi.results.count);
+    capture(&d,"build/desktop-wifi-reset-ready.ppm");
+    assert(desktop_set_wifi(&d,DESKTOP_WIFI_RESET_REFUSED,13,0));
+    d.wifi.reset=(struct ar9287_reset_trace){.phase=AR_PREP_PLL,.reg=0x7014,.observed=0x1234,.quarantine=1};
+    capture(&d,"build/desktop-wifi-reset-refused.ppm");
     assert(desktop_set_wifi(&d,DESKTOP_WIFI_FAILED,11,0)&&!d.wifi.results.count&&!d.wifi.offset);
+    assert(!d.wifi.reset.phase&&!d.wifi.reset.reg);
     assert(point(&d,d.w-122,d.h-18,1)==DESKTOP_WIFI_CLOSE&&!d.wifi.open);point(&d,d.mx,d.my,0);
     assert(desktop_key(&d,DESKTOP_KEY_F12)==DESKTOP_BROWSER_OPEN);
     assert(!d.wifi.open&&d.windows[DESKTOP_BROWSER].open);
