@@ -233,6 +233,108 @@ int ar9287_board_decode(const struct ar9287_rom *r,struct ar9287_board *out){
     setting(&b,0x78b4,0xc0000000,(uint32_t)rb(r,m+33)<<30,100);
     b.valid=1;*out=b;return 1;
 }
+/* AR9287 EEPROM packed layout, checked against Linux v6.12
+ * eeprom.h/eeprom_9287.c. 198-byte header/piers, 2*3*40-byte
+ * open-loop calibration entries, then 3*5-byte CCK targets,
+ * 3*5-byte OFDM targets, two 3*9-byte HT target tables, 12 CTL
+ * indices and 12*2*4*2-byte CTL edges. No multibyte endian
+ * conversion for any of these byte arrays. Do not copy another
+ * chipset's eight-edge count into AR9287's four-edge rows.
+ * Independent conservative interpolation and CTL intersection. */
+enum { OFDM_TARGET=453, OFDM_CTL_INDEX=522, OFDM_CTL_DATA=534 };
+_Static_assert(OFDM_CTL_DATA+12*2*4*2==AR9287_ROM_WORDS*2,"AR9287 CTL extent");
+static unsigned lower(unsigned a,unsigned b){return a<b?a:b;}
+static int ofdm_target(const struct ar9287_rom *r,unsigned bin,unsigned *out){
+    unsigned prev=0,pp=0,found=0,value=0,ended=0;
+    for(unsigned i=0;i<3;i++){
+        unsigned at=OFDM_TARGET+5*i,f=rb(r,at),p=rb(r,at+1);
+        if(f==255){ended=1;continue;}
+        if(ended||f<112||f>184||f<=prev||!p||p>63)return 0;
+        /* Validate all four OFDM target powers, including unused rates. */
+        for(unsigned j=2;j<5;j++)if(!rb(r,at+j)||rb(r,at+j)>63)return 0;
+        if(bin==f){value=p;found=1;}
+        else if(prev&&bin>prev&&bin<f){
+            /* Weighted interpolation floors toward a lower power. */
+            value=(pp*(f-bin)+p*(bin-prev))/(f-prev);found=1;
+        }
+        prev=f;pp=p;
+    }
+    if(!found)return 0;
+    *out=value;return 1;
+}
+static int ofdm_edge(const struct ar9287_rom *r,unsigned at,unsigned bin,unsigned *out){
+    unsigned prev=0,prev_ctl=0,found=0,value=0,ended=0;
+    for(unsigned i=0;i<4;i++){
+        unsigned f=rb(r,at+2*i),ctl=rb(r,at+2*i+1);
+        if(f==255){ended=1;continue;}
+        if(ended||f<112||f>184||f<=prev||!(ctl&63u))return 0;
+        if(bin==f){value=ctl&63u;found=1;}
+        else if(prev&&bin>prev&&bin<f&&(prev_ctl&0xc0u)){
+            value=prev_ctl&63u;found=1;
+        }
+        prev=f;prev_ctl=ctl;
+    }
+    if(!found)return 0; /* no extrapolation or unflagged interval */
+    *out=value;return 1;
+}
+int ar9287_ofdm_ceiling(const struct ar9287_rom *r,unsigned ch,
+    unsigned chain,unsigned group,unsigned eirp,struct ar9287_ofdm_ceiling *out){
+    struct ar9287_board b;
+    if(!out||!r||r->revision!=2||ch<1||ch>13||
+       (chain!=1&&chain!=2)||!group||(group&~0xf0u)||group>=0xe0||
+       !eirp||eirp>63||!ar9287_board_decode(r,&b)||!(b.tx_mask&chain))return 0;
+    unsigned mhz=2407+5*ch,bin=mhz-2300,target,edge=63,matched=0,ended=0;
+    if(!ofdm_target(r,bin,&target))return 0;
+    /* EEPROM CTL chain rows are indexed by number of active chains,
+     * not physical chain number. Only the single-chain row is used. */
+    for(unsigned i=0;i<12;i++){
+        unsigned index=rb(r,OFDM_CTL_INDEX+i);
+        if(!index){ended=1;continue;}
+        if(ended)return 0;
+        if(index!=(group|2u))continue; /* exact 11g CTL */
+        unsigned v;
+        if(!ofdm_edge(r,OFDM_CTL_DATA+16*i,bin,&v))return 0;
+        edge=lower(edge,v);matched=1;
+    }
+    if(!matched)return 0;
+    /* Positive antenna gain consumes EIRP headroom; never raise the
+     * conducted ceiling for negative gain. Gain bytes are signed dB. */
+    int gain=(int8_t)rb(r,108+(chain==2));
+    if(gain>0&&(unsigned)(2*gain)>=eirp)return 0;
+    unsigned conducted=eirp-(gain>0?(unsigned)(2*gain):0u);
+    unsigned ceiling=lower(lower(target,edge),conducted);
+    if(!ceiling)return 0;
+    *out=(struct ar9287_ofdm_ceiling){mhz,chain,group|2u,target,edge,conducted,ceiling};
+    return 1;
+}
+int ar9287_olpc_reference(const struct ar9287_rom *r,unsigned ch,
+    unsigned chain,struct ar9287_olpc_reference *out){
+    struct ar9287_board b;
+    if(!r||!out||r->revision!=2||ch<1||ch>13||(chain!=1&&chain!=2)||
+       !ar9287_board_decode(r,&b)||b.open_loop!=1||!(b.tx_mask&chain))return 0;
+    /* AR9287 v6.12 eeprom_9287.c and OpenBSD ar9287.c take the
+     * arithmetic mean of the two enclosing signed factory references.
+     * No out-of-range calibration extrapolation in this narrow path. */
+    unsigned base=198+(chain==2?120:0),bin=107+5*ch,prev=0,found=0;
+    int ref=0,previous=0;
+    for(unsigned i=0;i<3&&b.pier[i]!=255;i++){
+        unsigned f=b.pier[i];
+        int p=(int8_t)rb(r,base+40*i);
+        /* Refuse erased/unusable or out-of-range calibration entries. */
+        unsigned pd=rb(r,base+40*i+10);
+        if(p<0||p>63||!pd||pd==255)return 0;
+        if(bin==f){ref=p;found=1;}
+        else if(prev&&prev<bin&&bin<f){ref=(previous+p)/2;found=1;}
+        previous=p;prev=f;
+    }
+    unsigned pdadc=rb(r,208),mask=rb(r,122);
+    int offset=(int8_t)rb(r,32),temp=(int8_t)rb(r,33),pal=(int8_t)rb(r,34);
+    /* This snapshot only supports the standard AR9287 -5 dB table
+     * offset and a non-erased detector reference. No guess at PDADC. */
+    if(!found||!pdadc||pdadc==255||!mask||(mask&~15u)||offset!=-5)return 0;
+    *out=(struct ar9287_olpc_reference){2300+bin,chain,pdadc,mask,ref,offset,temp,pal};
+    return 1;
+}
 #define LEN(a) (sizeof(a)/sizeof((a)[0]))
 _Static_assert(LEN(ar9287_1_1_regs)==LEN(ar9287_1_1_vals_2g20),"mode tables");
 _Static_assert(LEN(ar9287_1_1_cm_regs)==LEN(ar9287_1_1_cm_vals),"common tables");

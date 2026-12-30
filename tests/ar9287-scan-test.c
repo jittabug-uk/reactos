@@ -109,6 +109,73 @@ static void seed(struct ar9287_rom *r,unsigned swapped){
     for(unsigned i=0;i<6;i++)byte(r,139+i,i+1);
     byte(r,195,112);byte(r,196,137);byte(r,197,162);
 }
+static void ofdm_power(void){
+    for(unsigned swapped=0;swapped<2;swapped++){
+        struct ar9287_rom r;seed(&r,swapped);
+        /* Synthetic EEPROM arrays, not a claim about Acer board data. */
+        for(unsigned i=0;i<3;i++){
+            byte(&r,453+5*i,112+30*i);
+            for(unsigned j=1;j<5;j++)byte(&r,453+5*i+j,40-5*i);
+        }
+        byte(&r,108,3);byte(&r,109,0xfe);
+        byte(&r,522,0x32);byte(&r,523,0x32);
+        for(unsigned i=0;i<2;i++){
+            unsigned at=534+16*i;
+            byte(&r,at,112);byte(&r,at+1,0x40|(i?30:36));
+            byte(&r,at+2,172);byte(&r,at+3,i?28:34);
+            byte(&r,at+4,255);byte(&r,at+6,255);
+            /* Poison unused two-chain row; must never access it. */
+            for(unsigned j=8;j<16;j++)byte(&r,at+j,255);
+        }
+        struct ar9287_ofdm_ceiling p;
+        assert(ar9287_ofdm_ceiling(&r,1,1,0x30,40,&p));
+        assert(p.mhz==2412&&p.target_half_dbm==40&&p.edge_half_dbm==30&&
+            p.conducted_limit_half_dbm==34&&p.ceiling_half_dbm==30&&p.ctl_index==0x32);
+        assert(ar9287_ofdm_ceiling(&r,6,1,0x30,32,&p)&&p.target_half_dbm==35&&
+            p.ceiling_half_dbm==26);
+        assert(ar9287_ofdm_ceiling(&r,13,2,0x30,40,&p)&&p.edge_half_dbm==28&&
+            p.target_half_dbm==30&&p.conducted_limit_half_dbm==40&&p.ceiling_half_dbm==28);
+        struct ar9287_ofdm_ceiling old=p;
+        assert(!ar9287_ofdm_ceiling(&r,14,1,0x30,40,&p));
+        assert(!ar9287_ofdm_ceiling(&r,1,3,0x30,40,&p));
+        assert(!ar9287_ofdm_ceiling(&r,1,1,0xe0,40,&p));
+        assert(!ar9287_ofdm_ceiling(&r,1,1,0x10,40,&p));
+        assert(!ar9287_ofdm_ceiling(&r,1,1,0x30,6,&p));
+        assert(!memcmp(&old,&p,sizeof(p)));
+        byte(&r,551,30); /* remove edge coverage in second CTL */
+        assert(!ar9287_ofdm_ceiling(&r,6,1,0x30,40,&p));
+        byte(&r,551,0x40|30);byte(&r,463,142); /* duplicate target pier */
+        assert(!ar9287_ofdm_ceiling(&r,6,1,0x30,40,&p));
+        byte(&r,463,172);byte(&r,524,0);byte(&r,525,0x32);
+        assert(!ar9287_ofdm_ceiling(&r,1,1,0x30,40,&p));
+    }
+    puts("PASS: AR9287 single-chain OFDM target/CTL/EIRP ceilings; no TX authorization");
+}
+static void olpc_reference(void){
+    for(unsigned swapped=0;swapped<2;swapped++){
+        struct ar9287_rom r;seed(&r,swapped);
+        byte(&r,32,251);byte(&r,33,9);byte(&r,34,253);byte(&r,122,3);
+        byte(&r,197,172);
+        for(unsigned chain=0;chain<2;chain++)for(unsigned i=0;i<3;i++){
+            byte(&r,198+120*chain+40*i,30+chain*4+i*3);
+            byte(&r,208+120*chain+40*i,100+chain*10+i);
+        }
+        struct ar9287_olpc_reference p;
+        assert(ar9287_olpc_reference(&r,1,1,&p)&&p.reference_half_dbm==30&&p.initial_pdadc==100);
+        assert(ar9287_olpc_reference(&r,6,2,&p)&&p.reference_half_dbm==37&&p.xpd_mask==3);
+        assert(ar9287_olpc_reference(&r,7,2,&p)&&p.reference_half_dbm==38&&p.table_offset_db==-5&&
+            p.temp_slope==9&&p.pal_slope==-3);
+        struct ar9287_olpc_reference old=p;
+        byte(&r,197,162);assert(!ar9287_olpc_reference(&r,13,2,&p));
+        byte(&r,197,172);byte(&r,328,255);
+        assert(!ar9287_olpc_reference(&r,1,2,&p)&&!memcmp(&p,&old,sizeof(p)));
+        byte(&r,328,110);byte(&r,32,0);
+        assert(!ar9287_olpc_reference(&r,1,2,&p));
+        byte(&r,32,251);byte(&r,31,0);
+        assert(!ar9287_olpc_reference(&r,1,2,&p));
+    }
+    puts("PASS: AR9287 factory open-loop references, detector bytes, chain offsets and refusal fixtures");
+}
 struct ini_mock {
     uint32_t regs[0xe000/4];
     unsigned writes,flushes,delays,analog_delays,isolates,lose_at,ignore_reg;
@@ -912,4 +979,4 @@ static void reset_prepare(void){
     }
     puts("PASS: AR9287 inactive reset/PLL sequence, exact SREV and 13 refusal fixtures");
 }
-int main(void){beacons();rings();board();ini_executor();radio();survey();executor();tail_pressure();channels();phy_executor();cold_phy_executor();acer_nf_fixture();cold_rx_session();series();campaign();consecutive_sessions();reset_prepare();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}
+int main(void){beacons();rings();board();ofdm_power();olpc_reference();ini_executor();radio();survey();executor();tail_pressure();channels();phy_executor();cold_phy_executor();acer_nf_fixture();cold_rx_session();series();campaign();consecutive_sessions();reset_prepare();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}

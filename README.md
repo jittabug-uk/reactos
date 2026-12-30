@@ -2605,3 +2605,36 @@ Fn+F3 firmware event support is not implemented by this change.
 Regression fixtures: channel 11 near-tail and zero-pointer early stop,
 out-of-chain pointer refusal, and persistent 0x24 even after early
 stop, preserving primary failure and suppressing all partial results.
+
+### Build 94: AR9287 transmit calibration prerequisites
+
+Physical Build 93 passed the Acer 13/13-channel passive survey (20 APs,
+41 accepted beacons, 44 dropped frames); WPA2 PSK/CCMP selection and
+password format clearing were also verified. All 16 CI jobs passed.
+Keep the working survey, Ethernet, UI and software switch unchanged.
+
+Add independent offline decoding for the AR9287's legacy 6 Mbps OFDM
+target group and its exact 11g CTL index. Use the actual 4-edge AR9287
+CTL row per chain count rather than the generic 8-edge layout. Intersect
+the interpolated target, explicit matching CTL edge(s) and caller-
+supplied EIRP ceiling (conservative positive antenna-gain reduction).
+Reject missing, malformed, out-of-range and unflagged regulatory
+intervals; no default/deduced active-channel policy. Only single-chain
+candidates are supported. The result is a conducted-power ceiling,
+not a descriptor field or permission to transmit.
+
+Decode the open-loop factory reference from the selected chain's
+40-byte pier records, using the enclosing reference mean, initial
+PDADC and XPD/temperature fields. Refuse extrapolation, closed-loop
+EEPROM, nonstandard power-table offset and unusable detector data
+rather than guessing. A snapshot is not a calibrated output power.
+Sources consulted: Linux v6.12 ath9k eeprom.h, eeprom_9287.c, eeprom.c,
+and OpenBSD sys/dev/ic/ar9287.c. No upstream code copied.
+
+Synthetic native/swapped byte-array fixtures cover CTL row bounds,
+duplicate CTL limits, missing CTL, prohibited extrapolation, reduced
+EIRP, invalid geometry, and open-loop reference/temperature decoding.
+This is a prerequisite only: no physical TX, association, key writes,
+password use or data path enabled. Real power programming, temperature
+compensation, active regulatory authorization, queue/DCU configuration,
+management response handling and key lifecycle are still outstanding.

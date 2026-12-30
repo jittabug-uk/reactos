@@ -52,6 +52,28 @@ struct ar9287_board {
     unsigned count;
 };
 int ar9287_board_decode(const struct ar9287_rom *,struct ar9287_board *);
+/* Offline 6 Mbps OFDM conducted-power ceiling, in half-dB units.
+ * Requires a separately selected exact regulatory CTL group and EIRP
+ * ceiling. Never grants active-channel permission or calibrates RF.
+ * Single chain only; no extrapolation or missing CTL defaults.
+ * Result is NOT a descriptor power field or a PHY register value. */
+struct ar9287_ofdm_ceiling {
+    unsigned mhz,chain,ctl_index,target_half_dbm,edge_half_dbm,
+        conducted_limit_half_dbm,ceiling_half_dbm;
+};
+int ar9287_ofdm_ceiling(const struct ar9287_rom *,unsigned channel,
+    unsigned chain,unsigned ctl_group,unsigned eirp_half_dbm,
+    struct ar9287_ofdm_ceiling *);
+/* Factory open-loop reference snapshot. This is not a calibrated output
+ * level: a physical backend still needs gain/error-estimator programming,
+ * temperature compensation, channel permission and verified queue setup. */
+struct ar9287_olpc_reference {
+    unsigned mhz,chain,initial_pdadc,xpd_mask;
+    int reference_half_dbm,table_offset_db,temp_slope,pal_slope;
+};
+int ar9287_olpc_reference(const struct ar9287_rom *,unsigned channel,
+    unsigned chain,struct ar9287_olpc_reference *);
+
 /* Sequence access for imported OpenBSD 2G20/common/RX gain tables.
  * No radio or DMA actions are performed by these functions. */
 unsigned ar9287_ini_count(void);
