@@ -2203,3 +2203,41 @@ credential clearing. Synthetic screenshots are included in CI.
 No change to wireless RF/DMA or Ethernet/HTTP paths is intended.
 Actual hardware scanning, WPA authentication, key installation,
 association and wireless IP connectivity are not confirmed.
+
+### Build 82: WPA2-Personal authentication protocol foundation
+
+Recognize a deliberately narrow RSN profile: single CCMP group and
+pairwise ciphers, PSK AKM, no required protected management frames or
+unsupported extensions. Other valid RSN advertisements remain visible
+but unqualified. The password dialog displays the advertised profile,
+not verified security or connection state.
+
+Add an offline, one-shot supplicant protocol model with explicit
+cryptographic provider callbacks: passphrase PBKDF2-HMAC-SHA1 (4096
+iterations, 32-byte PMK) or a 64-digit hexadecimal PMK; ordered address
+and nonce PTK derivation; strict RSN EAPOL-Key message 1 parsing and
+message 2 construction with HMAC-SHA1-128; message 3 peer, nonce,
+monotonic replay counter, encrypted-key-data framing and MIC checks.
+Unexpected, replayed, malformed or provider-failed frames are terminal.
+Wipe session secrets on failure, cancellation and even successful M3
+MIC verification; do not export a connected state or attempt key
+installation. Reference protocol semantics:
+https://mail.w1.fi/wpa_supplicant/devel/wpa__common_8c.html
+and https://www.w1.fi/wpa_supplicant/devel/wpa__common_8h_source.html.
+Independent framing code, no copied hostap crypto.
+
+Host regression tests use OpenSSL libcrypto only on the test host;
+known PBKDF2 and independently generated Python HMAC/PTK/M2/M3
+fixtures, every byte of M3 mutated, truncation, peer mismatch,
+MIC-valid stale replay/nonce change, provider failures and erasure.
+OpenSSL is not linked into the kernel. M3 ciphertext in the fixture is
+synthetic; no AES unwrap or authenticated GTK yet. The protocol model
+is compiled in the kernel but NOT called by the desktop, RX or TX.
+The provided nonce is a test fixture, not kernel entropy. No retransmit,
+PMKID, WPA3, enterprise, required PMF, mixed cipher negotiation or
+rekey support. A real supplicant still needs reviewed kernel crypto,
+CSPRNG, verified association and TX, authenticated key-data unwrap,
+GTK and CCMP key lifecycle, M4, and controlled-port gating. Password UI
+remains format-only: use disposable test values, not actual router
+credentials. No alteration to passive radio/DMA authorization or the
+working Ethernet transport.

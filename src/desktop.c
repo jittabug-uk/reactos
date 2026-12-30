@@ -287,6 +287,8 @@ int desktop_set_wifi(struct desktop *d,enum desktop_wifi_state state,unsigned ca
             unsigned any=0;for(unsigned j=0;j<6;j++)any|=a->bssid[j];
             if(!any||(a->bssid[0]&1)||a->ssid_len>AR9287_SSID_MAX||a->channel<1||a->channel>13||
                (a->security&~(AR9287_PRIVACY|AR9287_RSN|AR9287_WPA))||
+               a->wpa2_psk_ccmp>1||
+               (a->wpa2_psk_ccmp&&!(a->security&AR9287_RSN))||
                ((a->security&(AR9287_RSN|AR9287_WPA))&&!(a->security&AR9287_PRIVACY)))return 0;
             for(unsigned j=0;j<i;j++)if(wifi_same_ap(a,&result->aps[j]))return 0;
         }
@@ -687,7 +689,7 @@ static void draw_wifi_password(const struct desktop *d){
             hex(d,x+58+18*(int)j,y+78,a->bssid[j],2,INK);
             if(j<5)label(d,x+70+18*(int)j,y+78,":",1,INK);
         }
-        label(d,x+16,y+91,"RSN ADVERTISED - PSK NOT VERIFIED",1,MUTED);
+        label(d,x+16,y+91,a->wpa2_psk_ccmp?"WPA2 PSK/CCMP ADVERTISED":"RSN ADVERTISED - PSK NOT VERIFIED",1,MUTED);
     }
     rect(d,x+14,y+110,WIFI_PANEL_W-28,1,EDGE);
     label(d,x+16,y+123,"PASSWORD FORMAT TEST",1,INK);

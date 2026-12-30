@@ -404,6 +404,7 @@ int main(void){
     results.aps[2].ssid_len=0;results.aps[3].ssid[0]=0x1b;
     results.aps[0].rssi=128;results.aps[1].rssi=15;results.aps[4].rssi=55;
     results.aps[5].rssi=55;results.aps[5].security=AR9287_PRIVACY|AR9287_RSN|AR9287_WPA;
+    results.aps[5].wpa2_psk_ccmp=1;
     results.aps[6].rssi=127;results.aps[6].ssid_len=32;memset(results.aps[6].ssid,'X',32);
     results.saturated=1;
     assert(!desktop_wifi_signal_bars(128)&&!desktop_wifi_signal_bars(255));
@@ -435,6 +436,8 @@ int main(void){
     struct ar9287_scan_result invalid_wifi=results;
     invalid_wifi.aps[1]=invalid_wifi.aps[0];assert(!desktop_set_wifi(&d,DESKTOP_WIFI_RESULTS,11,&invalid_wifi));
     assert(d.wifi.password.state==WIFI_PASSWORD_CLOSED);password_bytes_clear(&d);
+    invalid_wifi=results;invalid_wifi.aps[0].wpa2_psk_ccmp=1;assert(!desktop_set_wifi(&d,DESKTOP_WIFI_RESULTS,11,&invalid_wifi));
+    invalid_wifi=results;invalid_wifi.aps[5].wpa2_psk_ccmp=2;assert(!desktop_set_wifi(&d,DESKTOP_WIFI_RESULTS,11,&invalid_wifi));
     invalid_wifi=results;invalid_wifi.aps[1].security=AR9287_RSN;assert(!desktop_set_wifi(&d,DESKTOP_WIFI_RESULTS,11,&invalid_wifi));
     invalid_wifi=results;invalid_wifi.aps[1].bssid[0]=1;assert(!desktop_set_wifi(&d,DESKTOP_WIFI_RESULTS,11,&invalid_wifi));
     invalid_wifi=results;invalid_wifi.saturated=12;assert(!desktop_set_wifi(&d,DESKTOP_WIFI_RESULTS,11,&invalid_wifi));

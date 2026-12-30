@@ -21,6 +21,7 @@
  * ar5008reg.h/ar5008.c and ar9287.c/ar9287reg.h. Ninja's finite RX burst,
  * bounds checks and beacon parser are independent implementations. */
 #include "ar9287-scan.h"
+#include "wpa2.h"
 #include "ar9287-ini-data.h"
 #include <stddef.h>
 _Static_assert(sizeof(struct ar9287_rx_desc)==64,"AR9002 descriptor size");
@@ -118,6 +119,7 @@ int ar9287_beacon_parse(const uint8_t *p,unsigned n,unsigned channel,unsigned rs
         }else if(id==48){
             if((a.security&AR9287_RSN)||!rsn_ok(v,len))return 0;
             a.security|=AR9287_RSN;
+            a.wpa2_psk_ccmp=(uint8_t)wpa2_rsn_profile(v,len);
         }else if(id==221&&len>=4&&v[0]==0&&v[1]==0x50&&v[2]==0xf2&&v[3]==1){
             /* WPA vendor IE uses same version/cipher/AKM prefix. */
             if((a.security&AR9287_WPA)||!rsn_ok(v+4,len-4))return 0;
@@ -138,7 +140,7 @@ static void add_ap(struct ar9287_scan_result *r,const struct ar9287_ap *a){
          * or a weaker later beacon. Security is still the latest hint. */
         if(ar9287_rssi_known(a->rssi)&&(!ar9287_rssi_known(old->rssi)||a->rssi>old->rssi))
             old->rssi=a->rssi;
-        old->security=a->security;r->accepted++;return;
+        old->security=a->security;old->wpa2_psk_ccmp=a->wpa2_psk_ccmp;r->accepted++;return;
     }
     if(r->count==AR9287_AP_MAX){r->full++;return;}
     r->aps[r->count++]=*a;r->accepted++;
@@ -1003,6 +1005,8 @@ int ar9287_series_record(struct ar9287_scan_series *s,unsigned ch,
         for(unsigned j=0;j<6;j++)any|=a->bssid[j];
         if(!any||(a->bssid[0]&1)||a->channel!=ch||a->ssid_len>AR9287_SSID_MAX||
            (a->security&~(AR9287_PRIVACY|AR9287_RSN|AR9287_WPA))||
+           a->wpa2_psk_ccmp>1||
+           (a->wpa2_psk_ccmp&&!(a->security&AR9287_RSN))||
            ((a->security&(AR9287_RSN|AR9287_WPA))&&!(a->security&AR9287_PRIVACY)))
             goto invalid;
         for(unsigned j=0;j<i;j++)if(equal(a->bssid,r->aps[j].bssid,6))goto invalid;

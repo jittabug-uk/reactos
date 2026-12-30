@@ -30,7 +30,10 @@ static void beacons(void){
     unsigned n=frame(p,10,1);
     assert(ar9287_beacon_parse(p,n,6,55,&a));
     assert(a.ssid_len==10&&a.rssi==55&&a.bssid[5]==1&&a.channel==6);
-    assert(!memcmp(a.ssid,"ABCDEFGHIJ",10)&&a.security==(AR9287_PRIVACY|AR9287_RSN));
+    assert(!memcmp(a.ssid,"ABCDEFGHIJ",10)&&a.security==(AR9287_PRIVACY|AR9287_RSN)&&a.wpa2_psk_ccmp);
+    /* Enterprise AKM stays a valid RSN advertisement, not PSK. */
+    p[n-5]=1;checksum(p,n-4);assert(ar9287_beacon_parse(p,n,6,55,&a)&&!a.wpa2_psk_ccmp);
+    n=frame(p,10,1);assert(ar9287_beacon_parse(p,n,6,55,&a)&&a.wpa2_psk_ccmp);
     struct ar9287_ap old=a;
     p[n-1]^=1;assert(!ar9287_beacon_parse(p,n,6,55,&a)&&!memcmp(&a,&old,sizeof(a)));
     n=frame(p,10,1);assert(!ar9287_beacon_parse(p,n,1,55,&a));

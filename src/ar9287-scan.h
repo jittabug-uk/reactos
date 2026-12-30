@@ -18,7 +18,7 @@ struct ar9287_rx_burst {
     unsigned count;
 };
 struct ar9287_ap {
-    uint8_t bssid[6],ssid[AR9287_SSID_MAX],ssid_len,channel,rssi,security;
+    uint8_t bssid[6],ssid[AR9287_SSID_MAX],ssid_len,channel,rssi,security,wpa2_psk_ccmp;
 };
 enum { AR9287_PRIVACY=1, AR9287_RSN=2, AR9287_WPA=4 };
 /* Hardware combined RSSI is signed relative to noise. 0x80 is invalid
