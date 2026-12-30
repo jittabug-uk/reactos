@@ -229,8 +229,7 @@ _Static_assert(LEN(ar9287_1_1_cm_regs)==LEN(ar9287_1_1_cm_vals),"common tables")
 _Static_assert(LEN(ar9287_1_1_rx_gain_regs)==LEN(ar9287_1_1_rx_gain_vals_2g),"gain tables");
 _Static_assert(LEN(ar9287_1_1_tx_gain_regs)==LEN(ar9287_1_1_tx_gain_vals_2g),"TX gain tables");
 /* OpenBSD ar5008_hw_init: modal, RX gain, TX gain, common.
- * Values are only a plan; no live writes until the remaining guards
- * and power/spur/PHY setup are complete. */
+ * The inactive executor below applies explicit safety overrides. */
 unsigned ar9287_ini_count(void){return LEN(ar9287_1_1_regs)+LEN(ar9287_1_1_rx_gain_regs)+LEN(ar9287_1_1_tx_gain_regs)+LEN(ar9287_1_1_cm_regs);}
 int ar9287_ini_setting(unsigned i,struct ar9287_reg_setting *out){
     if(!out)return 0;
@@ -241,6 +240,125 @@ int ar9287_ini_setting(unsigned i,struct ar9287_reg_setting *out){
     else if((i-=LEN(ar9287_1_1_tx_gain_regs))<LEN(ar9287_1_1_cm_regs)){reg=ar9287_1_1_cm_regs[i];value=ar9287_1_1_cm_vals[i];}
     else return 0;
     *out=(struct ar9287_reg_setting){reg,(reg>=0x7800&&reg<=0x78b4)?100:0,UINT32_MAX,value};return 1;
+}
+
+/* Inactive staging, not a complete ar5008_hw_init implementation.
+ * Keep PCU blocked throughout (including the common DIAG word), suppress
+ * autonomous TX, interrupt sources and calibration triggers. The upstream
+ * tables include reserved/volatile registers; do not demand blanket equality.
+ * Physical register semantics and the restricted MMIO backend still need
+ * verification before enabling this executor on the Acer. */
+struct ini_exec {const struct ar9287_ini_io *o;struct ar9287_ini_trace *t;};
+static int ini_safe(struct ini_exec *x){return x->o->safe(x->o->ctx)==1;}
+static int ini_read(struct ini_exec *x,unsigned r,uint32_t *v){
+    x->t->reg=r;x->t->observed=UINT32_MAX;
+    if(!ini_safe(x)||x->o->read(x->o->ctx,r,v)!=1)return 0;
+    x->t->observed=*v;return *v!=UINT32_MAX;
+}
+static int ini_check(struct ini_exec *x,unsigned r,uint32_t mask,uint32_t expected){
+    uint32_t v;return ini_read(x,r,&v)&&(v&mask)==expected;
+}
+static int ini_flush(struct ini_exec *x){
+    return ini_safe(x)&&x->o->flush(x->o->ctx)==1&&ini_safe(x);
+}
+static int ini_delay(struct ini_exec *x,unsigned us){
+    return ini_flush(x)&&x->o->delay_us(x->o->ctx,us)==1&&ini_safe(x);
+}
+static int ini_write(struct ini_exec *x,unsigned r,uint32_t v){
+    x->t->reg=r;x->t->observed=UINT32_MAX;
+    if(!ini_safe(x)||x->o->write(x->o->ctx,r,v)!=1)return 0;
+    x->t->writes++;return 1;
+}
+static int ini_set(struct ini_exec *x,unsigned r,uint32_t mask,uint32_t value,unsigned us){
+    uint32_t v=value;
+    if(mask!=UINT32_MAX){
+        if(!ini_read(x,r,&v))return 0;
+        v=(v&~mask)|value;
+    }
+    return ini_write(x,r,v)&&(us?ini_delay(x,us):ini_flush(x))&&
+        ini_check(x,r,mask,value);
+}
+#define INI_DIAG_BLOCK 0x0200003eu
+#define INI_DIAG_UNSAFE 0x007000c1u
+static int ini_idle(struct ini_exec *x,int blocked){
+    if(!ini_check(x,0x4020,UINT32_MAX,0x001812ff)||
+       !ini_check(x,0x7044,15,2)||!ini_check(x,0x7014,0xffff,0x142c)||
+       !ini_check(x,0x981c,1,0)||!ini_check(x,0x0008,4,0)||
+       !ini_check(x,0x0024,1,0)||!ini_check(x,0x0840,0x3ff,0)||
+       !ini_check(x,0x0014,0x1f,0))return 0;
+    for(unsigned i=0;i<10;i++)
+        if(!ini_check(x,0xa00+4*i,3,0))return 0;
+    if(!blocked)return 1;
+    if(!ini_check(x,0x8048,INI_DIAG_BLOCK|INI_DIAG_UNSAFE,INI_DIAG_BLOCK)||
+       !ini_check(x,0x8240,UINT32_MAX,0)||!ini_check(x,0x832c,7,0)||
+       !ini_check(x,0x8004,0x30000,0)||!ini_check(x,0x000c,UINT32_MAX,0))return 0;
+    for(unsigned i=0;i<10;i++)
+        if(!ini_check(x,0x800+4*i,UINT32_MAX,0))return 0;
+    const unsigned irq[]={0x402c,0x4030,0x4034,0x403c};
+    for(unsigned i=0;i<LEN(irq);i++)if(!ini_check(x,irq[i],UINT32_MAX,0))return 0;
+    return 1;
+}
+static uint32_t ini_override(unsigned r,uint32_t v){
+    switch(r){
+    case 0x4030:case 0x403c:case 0x8240:case 0x832c:return 0;
+    case 0x8048:return (v&~INI_DIAG_UNSAFE)|INI_DIAG_BLOCK;
+    case 0x9860:return v&~0x10003u; /* no CAL/NF/filter-cal trigger */
+    default:return v;
+    }
+}
+int ar9287_ini_prepare(const struct ar9287_rom *rom,const struct ar9287_ini_io *o,
+                       struct ar9287_ini_trace *t){
+    if(!t)return 0;
+    *t=(struct ar9287_ini_trace){.phase=AR_INI_PREFLIGHT,.quarantine=1};
+    struct ar9287_board b;
+    if(!o||!o->safe||!o->read||!o->write||!o->flush||!o->delay_us||
+       !o->isolate||!rom||rom->revision!=2||!ar9287_board_decode(rom,&b))return 0;
+    struct ini_exec x={o,t};
+    if(!ini_idle(&x,0))goto fail;
+    t->phase=AR_INI_BLOCK;
+    if(!ini_set(&x,0x8048,INI_DIAG_BLOCK|INI_DIAG_UNSAFE,INI_DIAG_BLOCK,0)||
+       !ini_set(&x,0x8240,UINT32_MAX,0,0)||!ini_set(&x,0x832c,7,0,0)||
+       !ini_set(&x,0x402c,UINT32_MAX,0,0)||!ini_set(&x,0x4030,UINT32_MAX,0,0)||
+       !ini_set(&x,0x4034,UINT32_MAX,0,0)||!ini_set(&x,0x403c,UINT32_MAX,0,0)||
+       !ini_write(&x,0x9800,7)||!ini_write(&x,0x9830,1)||
+       !ini_write(&x,0x9830,0)||!ini_flush(&x))goto fail;
+    t->phase=AR_INI_TABLE;
+    for(unsigned i=0;i<ar9287_ini_count();i++){
+        t->index=i;
+        struct ar9287_reg_setting s;
+        if(!ar9287_ini_setting(i,&s))goto fail;
+        uint32_t v=ini_override(s.reg,s.value);
+        if(v!=s.value)t->overrides++;
+        if(!ini_write(&x,s.reg,v))goto fail;
+        if(s.delay_us){if(!ini_delay(&x,s.delay_us))goto fail;}
+        else if((i&31u)==0&&!ini_delay(&x,1))goto fail;
+    }
+    if(!ini_flush(&x)||!ini_idle(&x,1))goto fail;
+    t->phase=AR_INI_HT20;t->index=0;
+    /* ar5008_hw_init workarounds and HT20/chain setup, no TX power.
+     * PHY mode 4 is the single-chip 2GHz dynamic mode. */
+    if(!ini_set(&x,0x8344,0x02100000,0,0)||
+       !ini_set(&x,0xa200,0x18f,4,0)||
+       !ini_set(&x,0x9804,0x3ff,0x3c0,0)||
+       !ini_set(&x,0x8318,UINT32_MAX,0,0)||
+       !ini_set(&x,0x99a4,7,b.rx_mask,0)||
+       !ini_set(&x,0xa39c,7,b.rx_mask,0))goto fail;
+    t->phase=AR_INI_BOARD;
+    for(unsigned i=0;i<b.count;i++){
+        t->index=i;
+        const struct ar9287_reg_setting *s=&b.settings[i];
+        if(!ini_set(&x,s->reg,s->mask,s->value,s->delay_us))goto fail;
+    }
+    t->phase=AR_INI_VERIFY;t->index=0;
+    if(!ini_idle(&x,1)||!ini_check(&x,0x997c,1,0)||
+       !ini_check(&x,0x9c20,1,0)||!ini_check(&x,0x9860,0x10003,0)||
+       !ini_check(&x,0x9920,0x10000,0)||!ini_check(&x,0xa200,0x18f,4)||
+       !ini_check(&x,0x9804,0x3ff,0x3c0)||!ini_check(&x,0x8318,1,0)||
+       !ini_check(&x,0x99a4,7,b.rx_mask)||!ini_check(&x,0xa39c,7,b.rx_mask)||
+       o->isolate(o->ctx)!=1||!ini_safe(&x))goto fail;
+    t->phase=AR_INI_DONE;t->reg=0;t->observed=0;t->isolated=1;t->quarantine=0;return 1;
+fail:
+    t->isolated=o->isolate(o->ctx)==1;return 0;
 }
 
 /* OpenBSD ar5008/athn: AR9287 has 11 GPIOs. The input bit is in

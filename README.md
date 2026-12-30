@@ -1950,3 +1950,32 @@ wrong SREV, active/ownership/timeout, ignored wake/AHB/reset clocks,
 stalled release, lost guard, failed final idle or isolation.
 Host desktop render tests show the new ready/refusal states, and QEMU
 smoke refuses physical setup when the corresponding endpoint is absent.
+
+### Build 75: inactive AR9287 INI and EEPROM board staging executor
+
+Build 74 physical Acer confirmed MAC reset / PLL verified, PHY inactive,
+13 candidate channels, Ethernet leased. Do not repeat physical tests
+until the consolidated hardware-test ISO is ready.
+
+Added a model-tested, isolated 2G20 executor for the 711 existing OpenBSD
+INI words, preserving modal/RX gain/TX gain/common order. It preserves
+receive blocking and no ACK/CTS, masks async/sync interrupts, disables
+timer and self-generation masks, and suppresses calibration triggers
+during staging. It performs ordered analog settling, HT20 and chain
+setup and masked EEPROM board-word application, then verifies critical
+inactive-state readbacks. Every access is guarded, and failure preserves
+the first register/phase/index and independently verifies PCI isolation.
+The upstream HWWAR1/HWWAR2 PCU workaround is applied. Reject unsupported
+revision, invalid board data or unverified reset/PLL. Source references:
+OpenBSD ar5008.c eeadd6eb20daf5f3d94eb51e6025e05e7524ff0b,
+ar5008reg.h 817e90df478224963a7c2ce06e962846791dce11 and
+athnreg.h a5dff33f5024b6a9ba139fc99ae343144a514b5f.
+Existing ISC notices retained.
+
+Native and byte-swapped board fixtures exercise 746 writes and every
+possible write-position guard loss, ignored critical register writes,
+wrong SREV, active PHY, delay refusal and invalid EEPROM data.
+The physical backend is deliberately NOT registered: the extended
+MMIO mapping, full board/power/spur setup and live RF/DMA authorization
+remain prerequisites. No actual Wi-Fi RX, SSID detection, association
+or HTTPS success is claimed. Existing Ethernet and HTTP paths unchanged.

@@ -95,6 +95,81 @@ static void seed(struct ar9287_rom *r,unsigned swapped){
     for(unsigned i=0;i<6;i++)byte(r,139+i,i+1);
     byte(r,195,112);byte(r,196,137);byte(r,197,162);
 }
+struct ini_mock {
+    uint32_t regs[0xe000/4];
+    unsigned writes,flushes,delays,analog_delays,isolates,lose_at,ignore_reg;
+    unsigned pending_analog,bad,fail_delay;
+};
+static int ini_mock_safe(void *v){
+    struct ini_mock *m=v;
+    return !m->bad&&(!m->lose_at||m->writes<m->lose_at);
+}
+static int ini_mock_read(void *v,unsigned r,uint32_t *out){
+    struct ini_mock *m=v;
+    assert(ini_mock_safe(m)&&r<0xe000&&!(r&3));
+    *out=m->regs[r/4];return 1;
+}
+static int ini_mock_write(void *v,unsigned r,uint32_t w){
+    struct ini_mock *m=v;
+    assert(ini_mock_safe(m)&&r<0xe000&&!(r&3)&&!m->pending_analog);
+    /* No intermediate writes are permitted to activate RF, DMA or IRQ. */
+    if(r==0x981c||r==0x000c||r==0x8240||r==0x832c||
+       r==0x402c||r==0x4030||r==0x4034||r==0x403c)assert(!w);
+    if(r==0x8048)assert((w&0x027000ff)==0x0200003e);
+    if(r==0x9860)assert(!(w&0x10003));
+    if(r>=0x7800&&r<=0x78b4)m->pending_analog=1;
+    m->writes++;
+    if(r!=m->ignore_reg)m->regs[r/4]=w;
+    return 1;
+}
+static int ini_mock_flush(void *v){
+    struct ini_mock *m=v;assert(ini_mock_safe(m));m->flushes++;return 1;
+}
+static int ini_mock_delay(void *v,unsigned us){
+    struct ini_mock *m=v;assert(ini_mock_safe(m)&&us);
+    if(m->pending_analog){assert(us>=100);m->analog_delays++;m->pending_analog=0;}
+    m->delays++;return !m->fail_delay;
+}
+static int ini_mock_isolate(void *v){
+    struct ini_mock *m=v;m->isolates++;return 1;
+}
+static void ini_mock_seed(struct ini_mock *m){
+    memset(m,0,sizeof(*m));m->ignore_reg=0xffff;
+    m->regs[0x4020/4]=0x001812ff;m->regs[0x7044/4]=2;
+    m->regs[0x7014/4]=0x142c;
+}
+static void ini_executor(void){
+    struct ar9287_rom r;struct ini_mock m;struct ar9287_ini_trace t;
+    struct ar9287_ini_io o={&m,ini_mock_safe,ini_mock_read,ini_mock_write,
+        ini_mock_flush,ini_mock_delay,ini_mock_isolate};
+    for(unsigned swapped=0;swapped<2;swapped++){
+        seed(&r,swapped);ini_mock_seed(&m);
+        assert(ar9287_ini_prepare(&r,&o,&t)&&t.phase==AR_INI_DONE&&
+            t.isolated&&!t.quarantine&&t.writes==746&&t.overrides==6);
+        assert(m.writes==t.writes&&m.analog_delays>40&&m.isolates==1);
+        assert(m.regs[0x9964/4]==0x99aabbcc&&m.regs[0x99a4/4]==3&&
+            m.regs[0xa39c/4]==3&&m.regs[0x9804/4]==0x3c0&&
+            m.regs[0x981c/4]==0&&m.regs[0x8048/4]==0x4200003e);
+    }
+    ini_mock_seed(&m);m.regs[0x981c/4]=1;
+    assert(!ar9287_ini_prepare(&r,&o,&t)&&!m.writes&&t.reg==0x981c&&t.quarantine);
+    ini_mock_seed(&m);m.regs[0x4020/4]=0x001811ff;
+    assert(!ar9287_ini_prepare(&r,&o,&t)&&!m.writes&&t.reg==0x4020);
+    ini_mock_seed(&m);m.ignore_reg=0x8048;
+    assert(!ar9287_ini_prepare(&r,&o,&t)&&t.phase==AR_INI_BLOCK&&t.reg==0x8048&&m.writes==1);
+    ini_mock_seed(&m);m.ignore_reg=0x9964;
+    assert(!ar9287_ini_prepare(&r,&o,&t)&&t.phase==AR_INI_BOARD&&t.reg==0x9964&&t.quarantine);
+    ini_mock_seed(&m);m.fail_delay=1;
+    assert(!ar9287_ini_prepare(&r,&o,&t)&&t.phase==AR_INI_TABLE&&t.index==0&&t.isolated);
+    /* Losing the guard on ANY write must prohibit all further MMIO. */
+    for(unsigned i=1;i<=746;i++){
+        ini_mock_seed(&m);m.lose_at=i;
+        assert(!ar9287_ini_prepare(&r,&o,&t)&&m.writes==i&&t.quarantine&&t.isolated&&m.isolates>=1);
+    }
+    ini_mock_seed(&m);r.valid=0;
+    assert(!ar9287_ini_prepare(&r,&o,&t)&&!m.writes);
+    puts("PASS: AR9287 inactive INI/board staging, 711 table words, 746 guard-loss fixtures; no physical backend");
+}
 static void board(void){
     struct ar9287_rom r;struct ar9287_board a,b;
     seed(&r,0);assert(ar9287_board_decode(&r,&a)&&a.valid&&a.count==19);
@@ -508,4 +583,4 @@ static void reset_prepare(void){
     }
     puts("PASS: AR9287 inactive reset/PLL sequence, exact SREV and 13 refusal fixtures");
 }
-int main(void){beacons();rings();board();radio();survey();executor();channels();phy_executor();series();reset_prepare();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}
+int main(void){beacons();rings();board();ini_executor();radio();survey();executor();channels();phy_executor();series();reset_prepare();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}
