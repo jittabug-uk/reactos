@@ -382,6 +382,28 @@ static int wifi_radio_read(void *arg,unsigned reg,uint32_t *v){
     if(!v||(reg!=0x4048u&&reg!=0x404cu))return 0;
     *v=wifi_reg(c,reg);return 1;
 }
+static const struct pci_device *wifi_radio_device;
+static uint32_t wifi_radio_bar,wifi_radio_hi;
+enum ar9287_radio_state ar9287_pci_radio_refresh(const struct ar9287_rom *rom,
+    struct ar9287_radio_status *out){
+    if(!out)return AR_RADIO_UNKNOWN;
+    *out=(struct ar9287_radio_status){0};
+    const struct pci_device *d=wifi_radio_device;
+    if(!d||!rom||!rom->valid||rom->fault||rom->revision!=2)return AR_RADIO_UNKNOWN;
+    unsigned b=d->bus,s=d->slot,f=d->function;
+    uint32_t cmd=config(b,s,f,4),bar=config(b,s,f,0x10),hi=config(b,s,f,0x14);
+    if(cmd==UINT32_MAX||(cmd&6u)!=2u||bar!=wifi_radio_bar||hi!=wifi_radio_hi||
+       config(b,s,f,0)!=0x002e168cu||config(b,s,f,0x2c)!=0xe034105bu||
+       !passive_d0(b,s,f,cmd)||pci_endpoint_pending(d)!=0)return AR_RADIO_UNKNOWN;
+    volatile uint8_t *mmio=vm_mmio_map(bar&~15u,0xa000);
+    if(!mmio)return AR_RADIO_UNKNOWN;
+    struct wifi_rom_context c={.d=d,.mmio=mmio,.cmd=cmd,.bar=bar,.hi=hi,
+        .srev=0x001812ff,.start=timer_ticks(),.gate=AR_GATE_OK};
+    struct ar9287_radio_io radio={&c,wifi_radio_safe,wifi_radio_read,wifi_wait};
+    if(wifi_radio_safe(&c))ar9287_radio_sample(rom,&radio,out);
+    vm_mmio_unmap();
+    return out->state;
+}
 enum ar9287_gate ar9287_pci_rom(struct ar9287_rom *rom){
     static int attempted;
     struct ar9287_probe p;
@@ -432,6 +454,10 @@ enum ar9287_gate ar9287_pci_rom(struct ar9287_rom *rom){
         if(c.gate==AR_GATE_OK&&rom->valid){
             struct ar9287_radio_io radio={&c,wifi_radio_safe,wifi_radio_read,wifi_wait};
             ar9287_radio_sample(rom,&radio,&rom->radio);
+            if(count==total&&rom->revision==2&&p.srev==0x001812ff&&
+               config(b,s,f,0x2c)==0xe034105bu){
+                wifi_radio_device=d;wifi_radio_bar=bar;wifi_radio_hi=hi;
+            }
         }
         vm_mmio_unmap();
         return c.gate;
@@ -821,7 +847,7 @@ static int wifi_rx_read(void *arg,unsigned r,uint32_t *v){
     if(!v||(r&3))return 0;
     switch(r){
     case 0x0008:case 0x000c:case 0x0014:case 0x0024:case 0x0034:
-    case 0x0840:case 0x8004:case 0x803c:case 0x8048:case 0x810c:case 0x8114:case 0x8240:break;
+    case 0x0840:case 0x8004:case 0x803c:case 0x8048:case 0x806c:case 0x810c:case 0x8114:case 0x8240:break;
     default:
         if(!((r>=0x800&&r<=0x824)||(r>=0xa00&&r<=0xa24)))return 0;
     }
@@ -831,10 +857,18 @@ static int wifi_rx_write(void *arg,unsigned r,uint32_t v){
     struct wifi_rx_context *x=arg;
     struct wifi_rom_context *c=&x->phy->ini.c;
     switch(r){
-    case 0x0008:if(!x->master||(v!=4&&v!=0x20))return 0;break;
+    case 0x0008:
+        if(!x->master||(v!=4&&v!=0x20))return 0;
+        if(v==0x20&&((wifi_reg(c,0x8048)&0x027000ffu)!=0x0200003eu||
+           (wifi_reg(c,0x806c)&0x01f00000u)||wifi_reg(c,0x803c)))return 0;
+        break;
     case 0x000c:if(x->master||(v&&v!=x->burst.desc_phys))return 0;break;
     case 0x0034:if(x->master||(v&0x1fu)!=5)return 0;break;
-    case 0x803c:if(x->master||(v&&v!=0x14))return 0;break;
+    case 0x803c:
+        if(v&&v!=0x14)return 0;
+        if(x->master&&(v||(wifi_reg(c,0x8048)&0x027000ffu)!=0x0200003eu||
+           (wifi_reg(c,0x806c)&0x01f00000u)))return 0;
+        break;
     case 0x810c:if(x->master||v)return 0;break;
     case 0x8114:if(x->master||v!=512)return 0;break;
     case 0x8048:

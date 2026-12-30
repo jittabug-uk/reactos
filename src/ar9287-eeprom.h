@@ -62,6 +62,7 @@ enum ar9287_gate ar9287_dma_handoff(const struct ar9287_handoff_io *,int *disabl
 enum ar9287_gate ar9287_rom_gate(uint32_t cmd,uint32_t rtc,uint32_t cr,
     uint32_t ier,uint32_t txe,uint32_t phy);
 enum ar9287_gate ar9287_pci_rom(struct ar9287_rom *);
+enum ar9287_radio_state ar9287_pci_radio_refresh(const struct ar9287_rom *,struct ar9287_radio_status *);
 int ar9287_revision(uint32_t srev,uint8_t *rev);
 int ar9287_read_rom(struct ar9287_rom *,const struct ar9287_rom_io *,uint32_t pci_id);
 struct ar9287_probe {
@@ -72,3 +73,4 @@ struct ar9287_probe {
 };
 int ar9287_pci_probe(struct ar9287_probe *);
 #endif
+

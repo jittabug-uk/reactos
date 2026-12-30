@@ -55,6 +55,7 @@ struct desktop_wifi_password {
  * Only a completed, isolated survey may be published as RESULTS. */
 struct desktop_wifi {
     enum desktop_wifi_state state;
+    enum ar9287_radio_state radio;
     unsigned candidates,offset,completed,channel;
     int selected;
     struct ar9287_scan_result results;
@@ -89,6 +90,7 @@ int desktop_init(struct desktop *d,unsigned width,unsigned height,unsigned mem,u
 int desktop_set_network(struct desktop *,unsigned,const uint8_t [4]);
 unsigned desktop_wifi_signal_bars(uint8_t raw);
 void desktop_wifi_password_clear(struct desktop *);
+int desktop_set_wifi_radio(struct desktop *,enum ar9287_radio_state);
 int desktop_set_wifi(struct desktop *,enum desktop_wifi_state,unsigned,
                      const struct ar9287_scan_result *);
 int desktop_set_clock(struct desktop *,int,const struct rtc_time *);

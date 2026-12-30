@@ -2478,3 +2478,35 @@ References (independent code, no upstream source copied):
 https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/ath/ath9k/ar9002_calib.c
 https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/ath/ath9k/eeprom_9287.c
 https://github.com/openbsd/src/blob/master/sys/dev/ic/ar9287.c
+
+### Build 89: truthful radio indicator and receive shutdown ordering
+
+Physical Build 88 completed 10 of 13 passive channels; channel 11
+failed at RX phase 5 (stop), PHY phase 13, CR 0x0008 = 0x00000024
+(RXE and RXD). Ethernet still had its DHCP lease. This is not proof
+of an empty Wi-Fi environment or a disabled radio.
+
+The desktop Wi-Fi slash now denotes confirmed RF switch off or absent
+adapter, not lack of association. Radio on is an unslashed normal icon;
+unverified/unwired radio is muted, with an explicit unknown panel
+status. A bounded read-only GPIO sample refreshes at two-second
+intervals after valid board calibration on the exact supported Acer
+endpoint, only while the existing idle/ownership checks permit it.
+A scan retains its last verified state while running; no polling
+interleaves with DMA. Scan failure, association and Ethernet lease
+remain separate from the RF switch. No EEPROM rereads or GPIO writes.
+
+Linux ath9k v6.12 mac.c (ath9k_hw_setrxabort) waits for
+AR_OBS_BUS_1 (0x806c) receive state mask 0x01f00000 to become idle;
+OpenBSD athn.c (athn_switch_chan) clears the receive filter before RXD.
+Apply these prerequisites before RX DMA shutdown. The physical MMIO
+allowlist permits only a zero receive filter write during bus mastering,
+with RX blocked and verified PCU idle. RXD still requires RXE to clear;
+stuck PCU or RXE preserves the primary diagnostic and quarantines DMA.
+No forced success, reset, partial publication or transmit authorization.
+
+Host tests verify slash pixels independently of scan/connection state,
+and the exact channel 11 CR 0x24 permanent refusal plus a delayed
+PCU/RXE transition that succeeds only after proper shutdown ordering.
+The exact cause of the physical RXE stall and hardware switch
+transitions remain to be verified on the Acer.

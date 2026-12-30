@@ -1546,6 +1546,7 @@ static void desktop_wifi_refresh(void){
         state=wifi_campaign.state==AR_CAMPAIGN_RUNNING?DESKTOP_WIFI_SCANNING:
             wifi_campaign.state==AR_CAMPAIGN_DONE?DESKTOP_WIFI_RESULTS:DESKTOP_WIFI_FAILED;
     }
+    desktop_set_wifi_radio(&workspace,found&&wifi_cached_rom.valid?wifi_cached_rom.radio.state:AR_RADIO_UNKNOWN);
     if(!desktop_set_wifi(&workspace,state,count,state==DESKTOP_WIFI_RESULTS?&wifi_results:0)){
         desktop_set_wifi(&workspace,DESKTOP_WIFI_FAILED,0,0);
         logstr("DESKTOP WIFI SNAPSHOT REFUSED; NO LIST PUBLISHED\n");
@@ -1557,6 +1558,17 @@ static void desktop_wifi_refresh(void){
     workspace.wifi.rx=wifi_campaign.rx;
     if(wifi_reset_claimed)workspace.wifi.reset=wifi_reset_trace;
     if(wifi_ini_claimed)workspace.wifi.ini=wifi_ini_trace;
+}
+static int desktop_wifi_radio_poll(void){
+    if(!wifi_cached_rom.valid||wifi_campaign.state==AR_CAMPAIGN_RUNNING)return 0;
+    struct ar9287_radio_status radio;
+    ar9287_pci_radio_refresh(&wifi_cached_rom,&radio);
+    wifi_cached_rom.radio=radio;
+    int changed=desktop_set_wifi_radio(&workspace,radio.state);
+    if(changed&&(workspace.wifi.state==DESKTOP_WIFI_RADIO_OFF||
+        workspace.wifi.state==DESKTOP_WIFI_RADIO_UNKNOWN||
+        workspace.wifi.state==DESKTOP_WIFI_BACKEND_PENDING))desktop_wifi_refresh();
+    return changed;
 }
 static int desktop_wifi_receive(void *ctx,const struct ar9287_rom *rom,unsigned channel,
     unsigned mask,struct ar9287_phy_result *cal,struct ar9287_phy_trace *pt,
@@ -1609,6 +1621,7 @@ static void desktop_log(enum desktop_event ev){
         shell_wifirom();
         network_pump();
     }
+    if(ev==DESKTOP_WIFI_SCAN)desktop_wifi_radio_poll();
     if(ev==DESKTOP_WIFI_SCAN&&wifi_cached_rom.valid&&wifi_cached_rom.radio.state==AR_RADIO_ON&&
        network_autostart_claim(&wifi_reset_claimed,0,auto_endpoint(0x168c,0x002e,0x80))){
         logstr("DESKTOP WIFI INACTIVE MAC RESET PREPARATION\n");
@@ -1715,7 +1728,7 @@ static void desktop_session(void){
     int valid=rtc_read(&now);
     desktop_set_clock(&workspace,valid,&now);
     desktop_set_network(&workspace,bcm_session_active?bcm_state:0,bcm_lease.address);
-    uint64_t last_clock=timer_ticks();
+    uint64_t last_clock=timer_ticks(),last_radio=last_clock;
     desktop_active=1;
     logstr(valid?"[OK] DESKTOP RTC CLOCK READY\n":"DESKTOP RTC CLOCK UNAVAILABLE\n");
     logstr(mouse_start()?"[OK] DESKTOP PS/2 MOUSE READY\n":"DESKTOP KEYBOARD MODE (NO PS/2 MOUSE)\n");
@@ -1748,6 +1761,10 @@ static void desktop_session(void){
             else {desktop_log(ev);if(!(mouse.buttons&1))moved=0;}
             if(ev==DESKTOP_CURSOR)pointer=1;
             else if(ev!=DESKTOP_NONE)redraw=1;
+        }
+        if(!quit&&timer_ticks()-last_radio>=200){
+            last_radio=timer_ticks();
+            if(desktop_wifi_radio_poll())redraw=1;
         }
         if(!quit&&timer_ticks()-last_clock>=100){
             last_clock=timer_ticks();

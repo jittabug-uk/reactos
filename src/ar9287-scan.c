@@ -525,7 +525,7 @@ fail:
 enum {
     RX_CR=0x0008,RX_DP=0x000c,RX_CFG=0x0014,RX_IER=0x0024,
     RX_CONFIG=0x0034,RX_Q_TXE=0x0840,RX_STA=0x8004,
-    RX_FILTER=0x803c,RX_DIAG=0x8048,RX_PHYERR=0x810c,RX_FIFO=0x8114,RX_TIMER=0x8240,
+    RX_FILTER=0x803c,RX_DIAG=0x8048,RX_OBS=0x806c,RX_PCU_STATE=0x01f00000,RX_PHYERR=0x810c,RX_FIFO=0x8114,RX_TIMER=0x8240,
     RX_ENABLE=4,RX_DISABLE=0x20,RX_NOACK=0x1e,RX_BLOCK=0x02000020,
     RX_UNSAFE_DIAG=0x007000c1
 };
@@ -614,7 +614,18 @@ int ar9287_rx_run(const struct ar9287_rx_io *o,const struct ar9287_rx_burst *b,
            !rx_expect(&x,RX_IER,1,0))goto fail;
     }
     t->phase=AR_RX_STOP;
-    if(!rx_set(&x,RX_DIAG,RX_NOACK|RX_BLOCK,RX_NOACK|RX_BLOCK)||
+    /* ath9k setrxabort waits for the PCU receive state to go idle.
+     * athn clears the receive filter before issuing RXD. Do not interpret
+     * RXD as proof of stopped DMA: RXE must still clear. */
+    if(!rx_set(&x,RX_DIAG,RX_NOACK|RX_BLOCK,RX_NOACK|RX_BLOCK))goto fail;
+    int pcu_idle=0;
+    for(unsigned i=0;i<100;i++){
+        uint32_t obs;
+        if(!rx_read(&x,RX_OBS,&obs))goto fail;
+        if(!(obs&RX_PCU_STATE)){pcu_idle=1;break;}
+        if(!rx_wait(&x))goto fail;
+    }
+    if(!pcu_idle||!rx_set(&x,RX_FILTER,UINT32_MAX,0)||
        !rx_write(&x,RX_CR,RX_DISABLE))goto fail;
     for(unsigned i=0;i<100;i++){
         uint32_t cr;

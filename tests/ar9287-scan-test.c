@@ -269,7 +269,7 @@ static void survey(void){
  * register values and ordering are asserted independently of executor. */
 enum fault { OK, NO_RF, NO_ARENA, SWAP, TX_ACTIVE, TIMER, STALE,
     DROP_ACK, BAD_POINTER, MASTER_FAIL, GUARD_LOSS, STOP_STUCK,
-    DRAIN_STUCK, CORRUPT, ISOLATE_FAIL, TX_DURING };
+    DRAIN_STUCK, CORRUPT, ISOLATE_FAIL, TX_DURING, PCU_STUCK, STOP_DELAYED };
 struct model {
     uint32_t regs[0x8300/4];
     struct ar9287_rx_desc *d;
@@ -295,7 +295,8 @@ static int mwrite(void *p,unsigned r,uint32_t v){
         if(v==4){assert(m->master&&m->posted&&m->regs[0x8048/4]==0x0200003e);
             m->starts++;m->regs[r/4]=4;}
         else {assert(v==0x20&&m->master&&m->regs[0x8048/4]==0x0200003e);
-            m->stops++;if(m->fault!=STOP_STUCK)m->regs[r/4]=0;}
+            assert(!m->regs[0x803c/4]&&!(m->regs[0x806c/4]&0x01f00000));
+            m->stops++;m->regs[r/4]=(m->fault==STOP_STUCK||m->fault==STOP_DELAYED)?0x24:0;}
         if(m->phy_cr)*m->phy_cr=m->regs[r/4];
         return 1;
     }
@@ -303,6 +304,10 @@ static int mwrite(void *p,unsigned r,uint32_t v){
     if(r==0x000c){assert(!m->master&&(v==(m->desc_phys?m->desc_phys:0x200000)||(!v&&m->stops)));
         if(v){m->posted++;if(m->fault==BAD_POINTER)v+=64;}}
     if(r==0x8048&&m->fault==DROP_ACK)v&=~2u;
+    if(r==0x8048&&v==0x0200003e&&m->master&&
+       (m->fault==PCU_STUCK||m->fault==STOP_DELAYED))m->regs[0x806c/4]=0x00100000;
+    if(r==0x803c&&m->master)assert(!v&&m->regs[0x8048/4]==0x0200003e&&
+        !(m->regs[0x806c/4]&0x01f00000));
     m->regs[r/4]=v;
     if(r==0x000c&&m->phy_dp)*m->phy_dp=v;
     if(r==0x8048&&m->phy_diag)*m->phy_diag=v;
@@ -331,6 +336,10 @@ static int marena(void *p,const struct ar9287_rx_burst *b,
 }
 static int mwait(void *p){
     struct model *m=p;m->waits++;
+    if(m->fault==STOP_DELAYED&&m->master){
+        if(m->waits==4)m->regs[0x806c/4]=0;
+        if(m->stops&&m->waits==6)m->regs[0x0008/4]=0;
+    }
     if(m->master&&m->starts&&!m->received&&m->regs[0x8048/4]==0x1e){
         m->d->status[1]=frame(m->buffer,10,7);
         if(m->channel){m->buffer[50]=m->channel;checksum(m->buffer,m->d->status[1]-4);}
@@ -341,8 +350,8 @@ static int mwait(void *p){
     return 1;
 }
 static void executor(void){
-    for(unsigned f=OK;f<=TX_DURING;f++){
-        struct model m={.fault=f};struct ar9287_rx_burst b;
+    for(unsigned f=OK;f<=STOP_DELAYED;f++){
+        struct model m={.fault=f,.channel=(f>=PCU_STUCK||f==STOP_STUCK)?11:6};struct ar9287_rx_burst b;
         struct ar9287_rx_desc d;uint8_t data[AR9287_RX_BYTES];
         const uint8_t *buf[]={data};uint64_t phys[]={0x210000};
         m.d=&d;m.buffer=data;
@@ -354,11 +363,11 @@ static void executor(void){
         struct ar9287_rx_io io={&m,mguard,mread,mwrite,mmaster,mdrained,marena,mwait};
         struct ar9287_scan_result r={.count=2};struct ar9287_scan_result old=r;
         struct ar9287_rx_trace t;
-        int ok=ar9287_rx_run(&io,&b,&d,buf,6,3,&r,&t);
-        if(f==OK){
+        int ok=ar9287_rx_run(&io,&b,&d,buf,m.channel,3,&r,&t);
+        if(f==OK||f==STOP_DELAYED){
             assert(ok&&t.phase==AR_RX_DONE&&t.stopped&&t.isolated&&!t.quarantine);
             assert(r.count==1&&r.accepted==1&&r.aps[0].ssid_len==10&&r.aps[0].rssi==50);
-            assert(!m.master&&m.starts==1&&m.stops==1&&m.off==1&&m.waits==3);
+            assert(!m.master&&m.starts==1&&m.stops==1&&m.off==1&&m.waits==(f==STOP_DELAYED?6u:3u));
             assert(!m.regs[0x000c/4]&&!m.regs[0x803c/4]);
         }else{
             assert(!ok&&t.quarantine&&!memcmp(&r,&old,sizeof(r)));
@@ -367,12 +376,15 @@ static void executor(void){
             else assert(!m.master&&t.isolated&&m.off);
             if(f==DROP_ACK||f==BAD_POINTER)assert(!m.starts&&t.phase==AR_RX_STAGE);
             if(f==GUARD_LOSS||f==TX_DURING)assert(t.phase==AR_RX_DWELL&&!m.stops);
-            if(f==STOP_STUCK)assert(t.phase==AR_RX_STOP&&!t.stopped&&m.waits==103);
+            if(f==STOP_STUCK)assert(t.phase==AR_RX_STOP&&!t.stopped&&m.waits==103&&
+                t.reg==0x0008&&t.observed==0x24);
+            if(f==PCU_STUCK)assert(t.phase==AR_RX_STOP&&!t.stopped&&!m.stops&&
+                t.reg==0x806c&&t.observed==0x00100000);
             if(f==DRAIN_STUCK)assert(t.phase==AR_RX_ISOLATE&&t.stopped&&m.waits==103);
             if(f==CORRUPT)assert(t.phase==AR_RX_COLLECT&&t.stopped);
         }
     }
-    puts("PASS: AR9287 RX control register model; 16 success/refusal fixtures, no live RF");
+    puts("PASS: AR9287 RX control register model; 18 success/refusal fixtures, no live RF");
 }
 static void channels(void){
     struct ar9287_rom r;struct ar9287_channel c;

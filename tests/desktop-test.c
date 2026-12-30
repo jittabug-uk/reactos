@@ -87,6 +87,28 @@ static void password_tests(struct desktop *d){
     desktop_wifi_password_clear(d);password_bytes_clear(d);
     assert(p->state==WIFI_PASSWORD_CLOSED);
 }
+static unsigned wifi_slash_pixels(struct desktop *d){
+    const uint32_t *pixels=desktop_render(d);
+    unsigned n=0;
+    for(int y=d->h-26;y<d->h-8;y++)
+        for(int x=d->w-131;x<d->w-113;x++)
+            n+=pixels[y*d->w+x]==0x923948;
+    return n;
+}
+static void wifi_indicator_tests(struct desktop *d){
+    assert(desktop_set_wifi(d,DESKTOP_WIFI_BACKEND_PENDING,13,0));
+    assert(desktop_set_wifi_radio(d,AR_RADIO_OFF)&&wifi_slash_pixels(d)>0);
+    assert(desktop_set_wifi_radio(d,AR_RADIO_ON)&&!wifi_slash_pixels(d));
+    assert(d->wifi.state==DESKTOP_WIFI_BACKEND_PENDING);
+    assert(!desktop_set_wifi_radio(d,AR_RADIO_ON));
+    assert(!desktop_set_wifi_radio(d,(enum ar9287_radio_state)4));
+    assert(desktop_set_wifi_radio(d,AR_RADIO_UNKNOWN)&&!wifi_slash_pixels(d));
+    assert(desktop_set_wifi(d,DESKTOP_WIFI_FAILED,13,0));
+    assert(desktop_set_wifi_radio(d,AR_RADIO_ON)&&!wifi_slash_pixels(d));
+    assert(desktop_set_wifi_radio(d,AR_RADIO_OFF)&&wifi_slash_pixels(d)>0);
+    assert(desktop_set_wifi(d,DESKTOP_WIFI_ABSENT,0,0)&&wifi_slash_pixels(d)>0);
+    puts("PASS: Wi-Fi slash follows confirmed radio off, not connection or scan failure");
+}
 int main(void){
     struct rtc_time t;
     assert(rtc_decode(2,0x23,0x59,0x58,&t)&&t.hour==23&&t.minute==59&&t.second==58);
@@ -110,6 +132,7 @@ int main(void){
     assert(!desktop_init(&d,320,200,0,0,""));
     assert(desktop_init(&d,1024,768,3930,18,"GenuineIntel"));
     assert(d.active==-1&&d.pointer_speed==2);
+    wifi_indicator_tests(&d);
     t=(struct rtc_time){12,34,56};
     assert(desktop_set_clock(&d,1,&t)&&!desktop_set_clock(&d,1,&t));
     const uint8_t leased_ip[4]={192,168,0,123};

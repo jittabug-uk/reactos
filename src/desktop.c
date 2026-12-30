@@ -272,6 +272,10 @@ static enum desktop_event wifi_password_key(struct desktop *d,int key){
 }
 /* UI copies validated bounded snapshots; stale lists are cleared when
  * no verified results exist, including failed and pending scans. */
+int desktop_set_wifi_radio(struct desktop *d,enum ar9287_radio_state state){
+    if(!d||(unsigned)state>AR_RADIO_ON||d->wifi.radio==state)return 0;
+    d->wifi.radio=state;return 1;
+}
 int desktop_set_wifi(struct desktop *d,enum desktop_wifi_state state,unsigned candidates,
                      const struct ar9287_scan_result *result){
     if(!d)return 0;
@@ -293,6 +297,7 @@ int desktop_set_wifi(struct desktop *d,enum desktop_wifi_state state,unsigned ca
             for(unsigned j=0;j<i;j++)if(wifi_same_ap(a,&result->aps[j]))return 0;
         }
     }
+    if(state==DESKTOP_WIFI_ABSENT)d->wifi.radio=AR_RADIO_UNKNOWN;
     d->wifi.state=state;d->wifi.candidates=candidates;d->wifi.offset=0;
     d->wifi.reset=(struct ar9287_reset_trace){0};
     d->wifi.ini=(struct ar9287_ini_trace){0};
@@ -625,13 +630,14 @@ static int task_step(const struct desktop *d){return min(86,(d->w-136-102-(d->w>
 #define WIFI_ROWS 5
 static int wifi_x(const struct desktop *d){return d->w-WIFI_PANEL_W-8;}
 static int wifi_y(const struct desktop *d){return d->h-36-WIFI_PANEL_H-4;}
-static void wifi_symbol(const struct desktop *d,int x,int y,uint32_t color,int disconnected){
+static void wifi_symbol(const struct desktop *d,int x,int y,uint32_t color){
+    int disabled=d->wifi.state==DESKTOP_WIFI_ABSENT||d->wifi.radio==AR_RADIO_OFF;
     /* Three stepped 5x7-style arcs and a dot; no implication of measured link. */
     rect(d,x+3,y,12,2,color);rect(d,x+1,y+2,4,2,color);rect(d,x+13,y+2,4,2,color);
     rect(d,x,y+4,3,2,color);rect(d,x+15,y+4,3,2,color);
     rect(d,x+5,y+5,8,2,color);rect(d,x+3,y+7,4,2,color);rect(d,x+11,y+7,4,2,color);
     rect(d,x+7,y+10,4,2,color);rect(d,x+8,y+14,2,2,color);
-    if(disconnected)for(int i=0;i<17;i++)rect(d,x+i,y+16-i,2,2,0x923948);
+    if(disabled)for(int i=0;i<17;i++)rect(d,x+i,y+16-i,2,2,0x923948);
 }
 static void wifi_select(struct desktop *d,int at){
     desktop_wifi_password_clear(d);
@@ -726,9 +732,11 @@ static void draw_wifi(const struct desktop *d){
     rect(d,x,y,WIFI_PANEL_W,WIFI_PANEL_H,EDGE);
     rect(d,x+1,y+1,WIFI_PANEL_W-2,WIFI_PANEL_H-2,FACE);
     rect(d,x+3,y+3,WIFI_PANEL_W-6,34,title_colors[d->wallpaper]);
-    wifi_symbol(d,x+13,y+12,WHITE,1);label(d,x+42,y+12,"WI-FI",2,WHITE);
+    wifi_symbol(d,x+13,y+12,WHITE);label(d,x+42,y+12,"WI-FI",2,WHITE);
     button(d,x+WIFI_PANEL_W-32,y+8,24,22,"X");
     label(d,x+14,y+45,"WIRELESS: NOT CONNECTED",1,INK);
+    label(d,x+14,y+60,v->radio==AR_RADIO_ON?"RF SWITCH: ON":
+        v->radio==AR_RADIO_OFF?"RF SWITCH: OFF":"RF SWITCH: UNKNOWN",1,MUTED);
     if(v->state==DESKTOP_WIFI_RESULTS)label(d,x+WIFI_PANEL_W-76,y+50,"CACHED",1,MUTED);
     else button(d,x+WIFI_PANEL_W-82,y+41,66,24,v->state==DESKTOP_WIFI_SCANNING?"CANCEL":"SCAN");
     const char *status,*detail;
@@ -989,7 +997,7 @@ const uint32_t *desktop_render(const struct desktop *d){
     }
     if(d->w>=760)label(d,d->w-222,bar+15,d->network_state==2?"NET: LEASED":d->network_state==1?"NET: DHCP":"NET: OFFLINE",1,INK);
     button(d,d->w-136,bar+5,28,26,"");
-    wifi_symbol(d,d->w-131,bar+10,d->wifi.state==DESKTOP_WIFI_ABSENT?MUTED:INK,1);
+    wifi_symbol(d,d->w-131,bar+10,d->wifi.radio==AR_RADIO_ON?INK:MUTED);
     if(d->wifi.open)rect(d,d->w-135,bar+28,26,2,SELECT);
     char time[6]="--:--";
     if(d->clock_valid){
