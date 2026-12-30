@@ -105,6 +105,7 @@ static void seed(struct ar9287_rom *r,unsigned swapped){
     byte(r,6,2);word(r,20,0x1234,2);byte(r,31,1);
     word(r,96,0x11223344,4);word(r,100,0x55667788,4);word(r,104,0x99aabbcc,4);
     byte(r,120,160);byte(r,121,161);byte(r,129,2);byte(r,138,1);
+    byte(r,124,0xfc);byte(r,125,2);byte(r,126,0xfe);byte(r,127,3);
     for(unsigned i=0;i<6;i++)byte(r,139+i,i+1);
     byte(r,195,112);byte(r,196,137);byte(r,197,162);
 }
@@ -202,6 +203,7 @@ static void board(void){
     seed(&r,0);assert(ar9287_board_decode(&r,&a)&&a.valid&&a.count==19);
     assert(a.rf_silent==0x1234&&a.pier[0]==112&&a.pier[2]==162&&a.noise[0]==-96);
     assert(a.settings[0].reg==0x9964&&a.settings[0].value==0x99aabbcc);
+    assert(a.iq_factory[0]==0x79e&&a.iq_factory[1]==0x43);
     assert(a.settings[15].reg==0x7808&&a.settings[15].delay_us==100);
     assert(a.settings[18].reg==0x78b4&&a.settings[18].value==0x80000000u);
     for(unsigned i=0;i<a.count;i++)assert((a.settings[i].value&~a.settings[i].mask)==0);
@@ -396,10 +398,10 @@ static void channels(void){
 enum phy_fault { PHY_OK, PHY_RF_OFF, PHY_WRONG_SREV, PHY_UNPREPARED, PHY_BME,
     PHY_TX_ACTIVE, PHY_BAD_MODE, PHY_WRONG_CHAIN, PHY_STALE, PHY_REQ_FAIL,
     PHY_GRANT_TIMEOUT, PHY_SYNTH_FAIL, PHY_RELEASE_TIMEOUT, PHY_AGC_TIMEOUT,
-    PHY_NF_TIMEOUT, PHY_NF_BAD, PHY_IQ_TIMEOUT, PHY_IQ_BAD, PHY_LOST, PHY_ISOLATE_FAIL, PHY_AGC_IGNORED, PHY_NF_IGNORED, PHY_NF_MODE_IGNORED, PHY_NF_MODE_STUCK, PHY_IQ_IGNORED, PHY_ACT_IGNORED, PHY_STOP_IGNORED, PHY_SPUR_IGNORED };
+    PHY_NF_TIMEOUT, PHY_NF_BAD, PHY_IQ_TIMEOUT, PHY_IQ_BAD, PHY_LOST, PHY_ISOLATE_FAIL, PHY_AGC_IGNORED, PHY_NF_IGNORED, PHY_NF_MODE_IGNORED, PHY_NF_MODE_STUCK, PHY_IQ_IGNORED, PHY_ACT_IGNORED, PHY_STOP_IGNORED, PHY_SPUR_IGNORED, PHY_FACTORY_IGNORED };
 struct phy_model {
     uint32_t reg[0xb000/4],srev;
-    unsigned fault,master,writes,delays,isolations,agc,nf,nf_load,iq,settled,loss,cold,active_count,stop_count,lose_at,channel;
+    unsigned fault,master,writes,delays,isolations,agc,nf,nf_load,iq,factory_writes,settled,loss,cold,active_count,stop_count,lose_at,channel;
 };
 static unsigned model_channel(const struct phy_model *m){return m->channel?m->channel:6;}
 static uint32_t model_synth(const struct phy_model *m){return 0xf0000000u|(((2412u+5*(model_channel(m)-1))<<16)/15);}
@@ -461,7 +463,11 @@ static int p_write(void *ctx,unsigned reg,uint32_t v){
         }
     }
     if(reg==0x9920&&(v&0x10000)){assert(m->nf&&m->reg[0x99f0/4]==0&&(v&0xf000)==0xa000);m->iq++;if(m->fault==PHY_IQ_IGNORED)v&=~0x10000u;}
-    if(reg==0x9920&&(v&0x800))assert(m->iq&&!(v&0x10000));
+    if((reg==0x9920||reg==0xa920)&&!(v&0x10000)&&!(v&0x800)&&m->nf){
+        if(m->fault==PHY_FACTORY_IGNORED&&reg==0xa920)return 1;
+        m->factory_writes++;
+    }
+    if(reg==0x9920&&(v&0x800))assert((m->iq||m->factory_writes>=2)&&!(v&0x10000));
     m->reg[reg/4]=v;return 1;
 }
 static int p_delay(void *ctx,unsigned us){
@@ -607,10 +613,18 @@ static void acer_nf_fixture(void){
     puts("PASS: Acer channel 1 AGC 000c0d20: real NF mode, ignored trigger refused, no stale CCA");
 }
 static void cold_rx_session(void){
-    const unsigned rxfaults[]={OK,NO_ARENA,MASTER_FAIL,CORRUPT,GUARD_LOSS,STOP_STUCK,ISOLATE_FAIL,OK};
+    const unsigned rxfaults[]={OK,NO_ARENA,MASTER_FAIL,CORRUPT,GUARD_LOSS,STOP_STUCK,ISOLATE_FAIL,OK,OK};
     for(unsigned i=0;i<sizeof(rxfaults)/sizeof(rxfaults[0]);i++){
         struct phy_model p;struct ar9287_rom rom;
-        cold_seed(&p,&rom,i==7?PHY_STOP_IGNORED:PHY_OK);
+        cold_seed(&p,&rom,i==7?PHY_STOP_IGNORED:i==8?PHY_FACTORY_IGNORED:PHY_IQ_TIMEOUT);
+        p.reg[0x9920/4]=0x0490a000; /* before DO_CAL; old trigger -> 0491a000 */
+        if(i==0){
+            struct ar9287_phy_io probe={&p,p_safe,p_prepared,p_read,p_write,p_delay,p_isolate};
+            struct ar9287_phy_result before;struct ar9287_phy_trace trace;p.channel=1;
+            assert(!ar9287_phy_cold_probe(&rom,1,&probe,&before,&trace));
+            assert(trace.phase==AR_PHY_IQ&&trace.reg==0x9920&&trace.observed==0x0491a000&&trace.phy_inactive);
+            cold_seed(&p,&rom,PHY_IQ_TIMEOUT);p.reg[0x9920/4]=0x0490a000;
+        }
         struct ar9287_rx_desc d;struct ar9287_rx_burst b;
         uint8_t data[AR9287_RX_BYTES];const uint8_t *buf[]={data};uint64_t phys[]={0x210000};
         assert(ar9287_rx_prepare(&b,&d,0x200000,phys,1));
@@ -624,6 +638,7 @@ static void cold_rx_session(void){
         struct ar9287_phy_trace pt;struct ar9287_rx_trace rt;
         int ok=ar9287_phy_rx_session(&rom,6,&pi,&ri,&b,&d,buf,3,&cal,&pt,&out,&rt);
         if(!i){
+            assert(ok&&cal.iq_factory&&!cal.iq_done&&!p.iq&&cal.iq[0]==0x79e&&cal.iq[1]==0x43);
             assert(ok&&pt.rx_verified&&pt.phy_inactive&&pt.isolated&&rt.stopped&&rt.isolated&&
                 !pt.quarantine&&!rt.quarantine&&out.count==1&&!p.reg[0x981c/4]&&!p.master);
             struct ar9287_scan_series series;
@@ -632,9 +647,10 @@ static void cold_rx_session(void){
             assert(!ok&&pt.quarantine&&rt.quarantine&&!memcmp(&out,&oldout,sizeof(out))&&
                 !memcmp(&cal,&oldcal,sizeof(cal)));
             if(i==7)assert(rt.stopped&&rt.isolated&&pt.phase==AR_PHY_DEACTIVATE&&!pt.phy_inactive);
+            if(i==8)assert(pt.phase==AR_PHY_IQ&&pt.reg==0xa920&&!p.iq&&!m.master);
         }
     }
-    puts("PASS: one-session cold PHY + RX + shutdown; no publication on DMA or PHY failure");
+    puts("PASS: Acer IQ 0491a000 busy reproduced; factory-only passive IQ, RX + shutdown, no publication on DMA/PHY failure");
 }
 static void series(void){
     struct ar9287_rom rom;seed(&rom,0);byte(&rom,197,172);
@@ -642,7 +658,9 @@ static void series(void){
     struct ar9287_survey survey;assert(ar9287_survey_plan(&rom,&survey)&&survey.count==13);
     struct ar9287_scan_series s;
     struct ar9287_scan_result out={.accepted=123},r={.count=1,.accepted=2,.dropped=1};
-    struct ar9287_phy_result phy={.agc_done=1,.nf_done=1,.iq_done=1};
+    struct ar9287_phy_result phy={.agc_done=1,.nf_done=1,.iq_factory=1};
+    struct ar9287_board board;assert(ar9287_board_decode(&rom,&board));
+    memcpy(phy.iq,board.iq_factory,sizeof(phy.iq));
     struct ar9287_phy_trace pt={.phase=AR_PHY_DONE,.isolated=1,.rf_released=1,.phy_inactive=1,.rx_verified=1};
     struct ar9287_rx_trace rt={.phase=AR_RX_DONE,.isolated=1,.stopped=1};
     r.aps[0]=(struct ar9287_ap){.bssid={2,1,2,3,4,5},.ssid={'A'},.ssid_len=1,.channel=1,.rssi=34,.security=AR9287_PRIVACY|AR9287_RSN};
@@ -662,13 +680,13 @@ static void series(void){
     /* An incomplete, refused, or duplicate run must not leave cached results. */
     assert(!ar9287_series_record(&s,13,&phy,&pt,&r,&rt)&&s.failed&&!s.cache.count);
     assert(!ar9287_series_publish(&s,&out)&&out.count==13);
-    for(unsigned fault=0;fault<9;fault++){
+    for(unsigned fault=0;fault<11;fault++){
         assert(ar9287_series_begin(&rom,1,&s));
         assert(ar9287_channel_plan(&rom,1,&phy.channel));r.aps[0].channel=1;
         struct ar9287_phy_result p=phy;struct ar9287_phy_trace t=pt;
         struct ar9287_rx_trace x=rt;struct ar9287_scan_result v=r;
         unsigned ch=1;
-        if(fault==0)p.iq_done=0;
+        if(fault==0)p.iq_factory=0;
         if(fault==1)t.quarantine=1;
         if(fault==2)x.isolated=0;
         if(fault==3)x.stopped=0;
@@ -677,6 +695,8 @@ static void series(void){
         if(fault==6)v.accepted=33;
         if(fault==7)ch=2;
         if(fault==8)t.rx_verified=0;
+        if(fault==9)p.iq[0]^=1;
+        if(fault==10)p.iq_done=1;
         assert(!ar9287_series_record(&s,ch,&p,&t,&v,&x)&&s.failed&&!s.cache.count);
         assert(!ar9287_series_publish(&s,&out));
     }
@@ -724,7 +744,9 @@ static int campaign_rx(void *v,const struct ar9287_rom *rom,unsigned ch,unsigned
     struct survey_model *m=v;
     assert(mask==ar9287_passive_mask(rom)&&ch==++m->calls);
     assert(ar9287_channel_plan(rom,ch,&cal->channel));
-    cal->agc_done=cal->nf_done=cal->iq_done=1;
+    cal->agc_done=cal->nf_done=cal->iq_factory=1;
+    struct ar9287_board board;assert(ar9287_board_decode(rom,&board));
+    memcpy(cal->iq,board.iq_factory,sizeof(cal->iq));
     *pt=(struct ar9287_phy_trace){.phase=AR_PHY_DONE,.isolated=1,.rf_released=1,
         .phy_inactive=1,.rx_verified=1};
     *rt=(struct ar9287_rx_trace){.phase=AR_RX_DONE,.isolated=1,.stopped=1};

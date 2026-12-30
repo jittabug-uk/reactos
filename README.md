@@ -2435,3 +2435,46 @@ success. Next test is a fresh boot and one desktop passive survey.
 References (register behavior, independent implementation):
 https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/ath/ath9k/calib.c
 https://github.com/openbsd/src/blob/master/sys/dev/ic/ar5008.c
+
+### Build 88: passive scan with verified EEPROM IQ correction
+
+Physical Build 87 on Acer: the previous NF refusal is cleared. Channel
+1 reaches PHY phase 8 (IQ), RX phase 1, register 0x9920 observed
+0x0491a000. The DO_CAL bit (0x10000) remains set, not an ignored
+trigger. Zero of 13 channels completed; Ethernet remains leased.
+The exact reason runtime IQ is still busy is not proven by this value.
+
+Linux ath9k ar9002_calib.c starts runtime IQ measurement and later
+collects it asynchronously (30s calibration timeout), rather than
+waiting for its completion before starting reception. The AR9287
+board setup in Linux eeprom_9287.c and OpenBSD ar9287.c programs
+factory chain-specific I/Q correction fields from the validated EEPROM.
+Use this factory correction for the finite passive-only RX survey;
+keep the standalone measured IQ calibration executor and its refusal
+checks intact. Verify no runtime calibration is pending, reapply
+the exact 11-bit I/Q coefficients on each enabled receive chain, enable
+correction and verify readback before RX. No default or invented
+coefficients. Preserve the previous successful AGC and measured NF
+sequence. Physical RX rechecks exact factory coefficients and the
+idle IQ trigger throughout DMA in addition to every existing ownership,
+RF, queue, regulatory, interrupt, descriptor and DMA isolation gate.
+
+Separate iq_factory from iq_done: factory correction does not attest
+live IQ measurement. The passive campaign binds expected factory
+coefficients and chain mask to its initial accepted board; refuses
+missing/mismatched coefficients or a false live measurement claim.
+No TX, active probes, association, WPA2, or live IQ authorization.
+Runtime calibration scheduling during normal operation remains future
+work. This matches the upstream initialization distinction; it does
+not prove the Acer will receive a beacon.
+
+Sanitizer fixture reproduces the exact 0491a000 busy readback on
+channel 1 and the old bounded failure. New passive path uses signed
+factory examples, never starts runtime IQ, verifies both chains,
+and runs RX + shutdown; ignored chain coefficient programming and
+mismatched proof refuse. Existing consecutive 13-channel, guard
+loss, DMA isolation, no-partial-publication and Ethernet tests pass.
+References (independent code, no upstream source copied):
+https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/ath/ath9k/ar9002_calib.c
+https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/ath/ath9k/eeprom_9287.c
+https://github.com/openbsd/src/blob/master/sys/dev/ic/ar9287.c

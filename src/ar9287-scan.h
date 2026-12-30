@@ -44,7 +44,7 @@ struct ar9287_reg_setting { uint16_t reg,delay_us; uint32_t mask,value; };
 #define AR9287_BOARD_SETTINGS 24u
 struct ar9287_board {
     unsigned valid,flags,rf_silent,rx_mask,tx_mask,open_loop,modal_version;
-    uint16_t reg_domain[2];
+    uint16_t reg_domain[2],iq_factory[2];
     uint8_t pier[3];
     int8_t noise[2];
     struct ar9287_reg_setting settings[AR9287_BOARD_SETTINGS];
@@ -179,7 +179,7 @@ struct ar9287_phy_result {
     struct ar9287_channel channel;
     int16_t noise[2];
     uint16_t iq[2];
-    unsigned agc_done,nf_done,iq_done;
+    unsigned agc_done,nf_done,iq_done,iq_factory; /* measured vs verified EEPROM correction */
 };
 /* Output remains unchanged on failure. Success is a model-tested
  * calibration snapshot, NOT permission to start DMA or enable RF/TX. */
@@ -248,7 +248,8 @@ int ar9287_pci_receive(const struct ar9287_rom *,unsigned,unsigned,struct ar9287
  * fresh arenas, physical isolation and final shutdown. This helper does
  * not perform hardware actions or authorize RF. No partial publication. */
 struct ar9287_scan_series {
-    unsigned requested,completed,failed;
+    unsigned requested,completed,failed,rx_mask;
+    uint16_t iq_factory[2];
     struct ar9287_scan_result cache;
 };
 int ar9287_series_begin(const struct ar9287_rom *,unsigned authorized_mask,

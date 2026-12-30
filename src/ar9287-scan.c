@@ -208,7 +208,8 @@ int ar9287_board_decode(const struct ar9287_rom *r,struct ar9287_board *out){
     for(unsigned i=0;i<2;i++){
         unsigned off=i*0x1000;
         setting(&b,0x9960+off,UINT32_MAX,r32(r,m+4*i),0);
-        setting(&b,0x9920+off,0x7ff,((uint32_t)rb(r,m+28+i)&63u)<<5|(rb(r,m+30+i)&31u),0);
+        b.iq_factory[i]=(uint16_t)(((uint32_t)rb(r,m+28+i)&63u)<<5|(rb(r,m+30+i)&31u));
+        setting(&b,0x9920+off,0x7ff,b.iq_factory[i],0);
         setting(&b,0xa20c+off,0x1f03f,((uint32_t)rb(r,m+39+i)&31u)<<12|(rb(r,m+37+i)&63u),0);
         setting(&b,0x9848+off,0x1fff80,((uint32_t)rb(r,m+17+i)&127u)<<14|((uint32_t)rb(r,m+15+i)&127u)<<7,0);
     }
@@ -913,17 +914,37 @@ static int phy_run(const struct ar9287_rom *rom,unsigned ch,const struct ar9287_
     if(!phy_set(&x,P_AGC,P_NF_ENABLE|P_NF_NO_UPDATE,0))goto fail;
     result.nf_done=1;
     t->phase=AR_PHY_IQ;
-    if(!phy_set(&x,P_IQ,P_IQ_ENABLE|P_IQ_LOG,10u<<12)||
-       !phy_set(&x,P_CALMODE,UINT32_MAX,0)||!phy_trigger(&x,P_IQ,P_IQ_START))goto fail;
-    for(unsigned c=0;c<2;c++)if(mask&(1u<<c)){
-        uint32_t pi,pq,corr;
-        if(!phy_read(&x,0x9c10+0x1000*c,&pi)||!phy_read(&x,0x9c14+0x1000*c,&pq)||
-           !phy_read(&x,0x9c18+0x1000*c,&corr)||!iq_coeff(pi,pq,corr,&result.iq[c])||
-           !phy_set(&x,P_IQ+0x1000*c,0x7ff,result.iq[c]))goto fail;
+    if(receive){
+        /* Passive RX uses the EEPROM factory IQ correction, as board
+         * setup in ath9k and athn does before asynchronous IQ measurement.
+         * Dynamic calibration may remain busy until reception is running;
+         * do not wait with the receiver blocked or claim live IQ done.
+         * Never use this passive-only certificate for TX or association. */
+        struct ar9287_board board;
+        if(!ar9287_board_decode(rom,&board)||board.rx_mask!=mask||
+           !phy_check(&x,P_IQ,P_IQ_START,0)||
+           !phy_set(&x,P_IQ,P_IQ_ENABLE,0))goto fail;
+        for(unsigned c=0;c<2;c++)if(mask&(1u<<c)){
+            result.iq[c]=board.iq_factory[c];
+            if(!phy_set(&x,P_IQ+0x1000*c,0x7ff,result.iq[c]))goto fail;
+        }
+        result.iq_factory=1;
+    }else{
+        if(!phy_set(&x,P_IQ,P_IQ_ENABLE|P_IQ_LOG,10u<<12)||
+           !phy_set(&x,P_CALMODE,UINT32_MAX,0)||!phy_trigger(&x,P_IQ,P_IQ_START))goto fail;
+        for(unsigned c=0;c<2;c++)if(mask&(1u<<c)){
+            uint32_t pi,pq,corr;
+            if(!phy_read(&x,0x9c10+0x1000*c,&pi)||!phy_read(&x,0x9c14+0x1000*c,&pq)||
+               !phy_read(&x,0x9c18+0x1000*c,&corr)||!iq_coeff(pi,pq,corr,&result.iq[c])||
+               !phy_set(&x,P_IQ+0x1000*c,0x7ff,result.iq[c]))goto fail;
+        }
+        result.iq_done=1;
     }
     if(!phy_set(&x,P_IQ,P_IQ_ENABLE,P_IQ_ENABLE)||!phy_idle(&x)||
        !phy_check(&x,P_AGC,P_CAL|P_NF|P_FILTER_CAL|P_NF_ENABLE|P_NF_NO_UPDATE,0)||
        !phy_check(&x,P_IQ,P_IQ_START|P_IQ_ENABLE,P_IQ_ENABLE)||!phy_safe(&x))goto fail;
+    if(receive)for(unsigned c=0;c<2;c++)if((mask&(1u<<c))&&
+       !phy_check(&x,P_IQ+0x1000*c,0x7ff,result.iq[c]))goto fail;
     if(cold){
         if(receive){
             t->phase=AR_PHY_RECEIVE;
@@ -936,7 +957,7 @@ static int phy_run(const struct ar9287_rom *rom,unsigned ch,const struct ar9287_
         activated=0;t->phy_inactive=1;
     }
     if(o->isolate(o->ctx)!=1||!phy_safe(&x))goto fail;
-    result.iq_done=1;t->phase=AR_PHY_DONE;t->isolated=1;
+    t->phase=AR_PHY_DONE;t->isolated=1;
     t->quarantine=0;t->reg=0;t->observed=0;*out=result;return 1;
 fail:
     /* Never write after losing ownership. Release request only when safe;
@@ -990,6 +1011,10 @@ int ar9287_series_begin(const struct ar9287_rom *rom,unsigned mask,struct ar9287
         struct ar9287_channel c;
         if(!ar9287_channel_plan(rom,ch,&c)){ar9287_series_abort(s);return 0;}
     }
+    struct ar9287_board board;
+    if(!ar9287_board_decode(rom,&board)){ar9287_series_abort(s);return 0;}
+    s->rx_mask=board.rx_mask;
+    for(unsigned c=0;c<2;c++)s->iq_factory[c]=board.iq_factory[c];
     s->requested=mask;return 1;
 }
 int ar9287_series_record(struct ar9287_scan_series *s,unsigned ch,
@@ -1000,13 +1025,15 @@ int ar9287_series_record(struct ar9287_scan_series *s,unsigned ch,
     unsigned bit=1u<<(ch-1);
     if(!(s->requested&bit)||(s->completed&bit)||
        phy->channel.channel!=ch||phy->channel.mhz!=2412+5*(ch-1)||
-       !phy->agc_done||!phy->nf_done||!phy->iq_done||
+       !phy->agc_done||!phy->nf_done||phy->iq_done||!phy->iq_factory||
+       phy->channel.rx_mask!=s->rx_mask||
        pt->phase!=AR_PHY_DONE||!pt->isolated||!pt->rf_released||pt->quarantine||!pt->phy_inactive||!pt->rx_verified||
        rt->phase!=AR_RX_DONE||!rt->isolated||!rt->stopped||rt->quarantine||
        r->count>AR9287_AP_MAX||r->count>r->accepted||
        r->accepted>AR9287_RX_MAX||r->dropped>AR9287_RX_MAX||
        r->full>AR9287_RX_MAX||r->saturated>1||r->accepted+r->dropped+r->full>AR9287_RX_MAX)
         goto invalid;
+    for(unsigned c=0;c<2;c++)if((s->rx_mask&(1u<<c))&&phy->iq[c]!=s->iq_factory[c])goto invalid;
     for(unsigned i=0;i<r->count;i++){
         const struct ar9287_ap *a=&r->aps[i];
         unsigned any=0;

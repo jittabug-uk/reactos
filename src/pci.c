@@ -791,6 +791,12 @@ static int wifi_rx_guard(void *arg,unsigned ch,int master){
        (wifi_reg(c,0x99a4)&7u)!=p->ini.board.rx_mask||(wifi_reg(c,0xa39c)&7u)!=p->ini.board.rx_mask||
        (wifi_reg(c,0x9860)&0x38003u)||(wifi_reg(c,0x9920)&0x10800u)!=0x800u||
        (wifi_reg(c,0x997c)&1u)||(wifi_reg(c,0x9c20)&1u))return 0;
+    /* Factory IQ correction is the passive-only calibration certificate.
+     * Exact coefficients must stay intact throughout the DMA session. */
+    for(unsigned chain=0;chain<2;chain++)if(p->ini.board.rx_mask&(1u<<chain)){
+        uint32_t iq=wifi_reg(c,0x9920+0x1000*chain);
+        if(iq==UINT32_MAX||(iq&0x7ffu)!=p->ini.board.iq_factory[chain])return 0;
+    }
     uint32_t cr=wifi_reg(c,0x0008),diag=wifi_reg(c,0x8048);
     if(cr==UINT32_MAX||diag==UINT32_MAX||(!master&&(cr&4u))||
        ((diag&0x027000ffu)!=0x0200003eu&&
