@@ -32,6 +32,150 @@ static void setup(struct wpa2_session *s){
 static void ready(struct wpa2_session *s){
     setup(s);assert(wpa2_m1(s,&crypto,ap,sta,m1,sizeof(m1),m2));assert(s->phase==WPA2_WAIT_M3);
 }
+/* Real AES-128 key wrap/unwrap via OpenSSL's host-only provider. */
+static int wrap128(int enc,const uint8_t k[16],const uint8_t *in,unsigned n,uint8_t *out){
+    EVP_CIPHER_CTX *c=EVP_CIPHER_CTX_new();int a=0,b=0,ok=0;
+    if(c){
+        EVP_CIPHER_CTX_set_flags(c,EVP_CIPHER_CTX_FLAG_WRAP_ALLOW);
+        ok=EVP_CipherInit_ex(c,EVP_aes_128_wrap(),NULL,k,NULL,enc)==1&&
+           EVP_CipherUpdate(c,out,&a,in,(int)n)==1&&EVP_CipherFinal_ex(c,out+a,&b)==1&&
+           a+b==(int)n+(enc?8:-8);
+        EVP_CIPHER_CTX_free(c);
+    }
+    return ok;
+}
+enum key_fault { KEY_OK,KEY_GUARD,KEY_UNWRAP,KEY_STAGE,KEY_STAGE_GUARD,
+    KEY_SEND,KEY_SEND_GUARD,KEY_OPEN,KEY_REVOKE,KEY_M4_MIC };
+struct key_model {
+    unsigned fault,guards,unwraps,stages,sends,opens,revokes,port,installed;
+    uint64_t generation;
+    uint8_t tk[16],gtk[16],expected_tk[16],expected_kck[16],expected_gtk[16],last_tk[16];
+    unsigned reused;
+};
+static int unwrap_key(void *ctx,const uint8_t k[16],const uint8_t *in,unsigned len,uint8_t *out){
+    struct key_model *m=ctx;m->unwraps++;
+    return m->fault!=KEY_UNWRAP&&wrap128(0,k,in,len,out);
+}
+static int key_guard(void *ctx,uint64_t g,const uint8_t *a,const uint8_t *s){
+    struct key_model *m=ctx;m->guards++;
+    assert(!m->port&&g>0&&!memcmp(a,ap,6)&&!memcmp(s,sta,6));
+    return m->fault!=KEY_GUARD&&!(m->fault==KEY_STAGE_GUARD&&m->stages)&&
+           !(m->fault==KEY_SEND_GUARD&&m->sends);
+}
+static int key_stage(void *ctx,uint64_t g,const uint8_t *tk,const uint8_t *gtk,
+                     unsigned idx,const uint8_t *rsc){
+    struct key_model *m=ctx;static const uint8_t initial[]={0x12,0x34,0x56,0,0,0};
+    assert(!m->port&&!m->installed&&g>m->generation&&idx==2&&!memcmp(rsc,initial,6));
+    assert(!memcmp(tk,m->expected_tk,16)&&!memcmp(gtk,m->expected_gtk,16));
+    /* Fixture only: actual backend retains a protected fingerprint, not raw TK. */
+    if(m->stages&&!memcmp(tk,m->last_tk,16)){m->reused++;return 0;}
+    memcpy(m->last_tk,tk,16);m->generation=g;m->stages++;m->installed=1;
+    memcpy(m->tk,tk,16);memcpy(m->gtk,gtk,16);
+    return m->fault!=KEY_STAGE;
+}
+static int key_send(void *ctx,uint64_t g,const uint8_t *p,unsigned n){
+    struct key_model *m=ctx;uint8_t copy[WPA2_M4_BYTES],digest[20];
+    assert(g==m->generation&&m->installed&&!m->port&&n==sizeof(copy));
+    assert(p[0]==2&&p[1]==3&&p[2]==0&&p[3]==95&&p[4]==2&&p[5]==3&&p[6]==10);
+    assert(p[7]==0&&p[8]==0&&p[16]==2&&p[97]==0&&p[98]==0);
+    for(unsigned i=9;i<16;i++)assert(!p[i]);
+    for(unsigned i=17;i<81;i++)assert(!p[i]);
+    memcpy(copy,p,n);memset(copy+81,0,16);
+    assert(hm(NULL,m->expected_kck,16,copy,n,digest)&&!memcmp(digest,p+81,16));
+    m->sends++;
+    return m->fault!=KEY_SEND&&m->fault!=KEY_REVOKE;
+}
+static int key_open(void *ctx,uint64_t g){
+    struct key_model *m=ctx;assert(g==m->generation&&m->installed&&!m->port&&m->sends);
+    m->opens++;m->port=1;return m->fault!=KEY_OPEN;
+}
+static int key_revoke(void *ctx,uint64_t g){
+    struct key_model *m=ctx;m->revokes++;assert(g>=m->generation);
+    m->port=0;
+    if(m->fault==KEY_REVOKE)return 0;
+    memset(m->tk,0,16);memset(m->gtk,0,16);m->installed=0;
+    return 1;
+}
+static void sign_m3(struct wpa2_session *s,uint8_t *p,unsigned n){
+    uint8_t digest[20];memset(p+81,0,16);
+    assert(hm(NULL,s->ptk,16,p,n,digest));memcpy(p+81,digest,16);
+}
+/* 20 byte RSN IE + 24 byte GTK KDE + four padding bytes. */
+#define TEST_WRAPPED_M3 155u
+static void wrapped_m3(struct wpa2_session *s,struct key_model *m,uint8_t p[TEST_WRAPPED_M3],unsigned malformed){
+    uint8_t data[48]={48,18};memcpy(data+2,rsn,18);
+    data[20]=221;data[21]=22;data[22]=0;data[23]=15;data[24]=172;data[25]=1;
+    data[26]=2;data[27]=0;data[44]=221;
+    for(unsigned i=0;i<16;i++)data[28+i]=(uint8_t)(0xa0+i);
+    memcpy(m->expected_gtk,data+28,16);memcpy(m->expected_tk,s->ptk+32,16);
+    memcpy(m->expected_kck,s->ptk,16);
+    if(malformed==1)data[2]^=1; /* changed association RSN */
+    if(malformed==2)data[26]|=4; /* GTK TX bit */
+    if(malformed==3)data[27]=1; /* reserved */
+    if(malformed==4)data[21]=23; /* malformed KDE */
+    if(malformed==5)data[45]=1; /* malformed padding */
+    if(malformed==6)data[25]=2; /* unknown KDE */
+    if(malformed==7)data[20]=48; /* duplicate RSN */
+    memcpy(p,m3,99);p[3]=TEST_WRAPPED_M3-4;p[98]=56;
+    p[65]=0x12;p[66]=0x34;p[67]=0x56;
+    assert(wrap128(1,s->ptk+16,data,48,p+99));
+    if(malformed==8)p[110]^=1; /* valid outer MIC, invalid RFC3394 integrity */
+    if(malformed==9)p[71]=1; /* invalid reserved RSC bytes */
+    if(malformed==10)p[16]=1; /* replay */
+    sign_m3(s,p,TEST_WRAPPED_M3);
+    if(malformed==11)p[81]^=1;
+}
+static void install_tests(void){
+    uint8_t k[16],plain[16],wrapped[24],expected[24],out[16];
+    decode("000102030405060708090a0b0c0d0e0f",k,16);
+    decode("00112233445566778899aabbccddeeff",plain,16);
+    decode("1fa68b0a8112b447aef34bd8fb5a7b829d3e862371d2cfe5",expected,24);
+    assert(wrap128(1,k,plain,16,wrapped)&&!memcmp(expected,wrapped,24));
+    assert(wrap128(0,k,wrapped,24,out)&&!memcmp(plain,out,16));
+    wrapped[0]^=1;assert(!wrap128(0,k,wrapped,24,out));
+    for(unsigned failure=KEY_OK;failure<=KEY_M4_MIC;failure++){
+        struct wpa2_session s={0};struct wpa2_keys keys={0};
+        struct key_model m={.fault=failure};
+        struct wpa2_key_io io={&m,unwrap_key,key_guard,key_stage,key_send,key_open,key_revoke};
+        uint8_t p[TEST_WRAPPED_M3];ready(&s);wrapped_m3(&s,&m,p,0);
+        unsigned count=2;struct wpa2_crypto broken={&count,pb,hm};
+        int ok=wpa2_install_m3(&s,failure==KEY_M4_MIC?&broken:&crypto,&keys,&io,7,ap,sta,p,sizeof(p));
+        if(failure==KEY_OK){
+            assert(ok&&keys.phase==WPA2_KEYS_READY&&m.port&&m.stages==1&&m.sends==1&&m.opens==1);
+            cleared(&s,WPA2_KEYS_MODELED);
+            /* Duplicate and new M3 cannot touch live counters or keys. */
+            assert(!wpa2_install_m3(&s,&crypto,&keys,&io,7,ap,sta,p,sizeof(p)));
+            assert(m.port&&m.stages==1&&m.opens==1&&m.revokes==0);
+            assert(wpa2_keys_disconnect(&keys)&&keys.generation==7&&!m.port&&!m.installed);
+            ready(&s);assert(!wpa2_install_m3(&s,&crypto,&keys,&io,7,ap,sta,p,sizeof(p)));
+            assert(m.stages==1);
+            ready(&s);wrapped_m3(&s,&m,p,0);
+            assert(!wpa2_install_m3(&s,&crypto,&keys,&io,8,ap,sta,p,sizeof(p)));
+            assert(m.reused==1&&m.stages==1&&keys.generation==8&&!m.port);
+            nonce[0]^=0x80;ready(&s);nonce[0]^=0x80;wrapped_m3(&s,&m,p,0);
+            assert(wpa2_install_m3(&s,&crypto,&keys,&io,9,ap,sta,p,sizeof(p)));
+            assert(m.stages==2&&m.port&&wpa2_keys_disconnect(&keys));
+        }else{
+            assert(!ok&&!m.port);cleared(&s,WPA2_FAILED);
+            if(failure==KEY_GUARD){assert(!m.unwraps&&!m.stages&&!m.revokes);}
+            else if(failure==KEY_REVOKE){
+                assert(keys.phase==WPA2_KEYS_QUARANTINED&&m.installed);
+                ready(&s);assert(!wpa2_install_m3(&s,&crypto,&keys,&io,8,ap,sta,p,sizeof(p)));
+                m.fault=KEY_OK;assert(wpa2_keys_disconnect(&keys)&&!m.installed);
+            }else{assert(keys.phase==WPA2_KEYS_CLOSED&&m.revokes==1&&!m.installed);}
+            if(failure==KEY_UNWRAP||failure==KEY_M4_MIC)assert(!m.stages);
+            for(unsigned i=0;i<16;i++)assert(!m.tk[i]&&!m.gtk[i]);
+        }
+    }
+    for(unsigned malformed=1;malformed<=11;malformed++){
+        struct wpa2_session s={0};struct wpa2_keys keys={0};struct key_model m={0};
+        struct wpa2_key_io io={&m,unwrap_key,key_guard,key_stage,key_send,key_open,key_revoke};
+        uint8_t p[TEST_WRAPPED_M3];ready(&s);wrapped_m3(&s,&m,p,malformed);
+        assert(!wpa2_install_m3(&s,&crypto,&keys,&io,1,ap,sta,p,sizeof(p)));
+        assert(!m.stages&&!m.opens&&!m.port);cleared(&s,WPA2_FAILED);
+    }
+    puts("PASS: RFC3394 AES wrap vector, exact GTK/RSC and M4 MIC, one-shot key install, replay refusal, malformed KDE and rollback/quarantine");
+}
 int main(void){
     uint8_t pmk[32],expected[48],ie[26]={0};memcpy(ie,rsn,18);
     assert(wpa2_rsn_profile(ie,18)&&wpa2_rsn_profile(ie,20)&&wpa2_rsn_profile(ie,22));
@@ -83,5 +227,6 @@ int main(void){
         for(unsigned j=0;j<sizeof(m2);j++)assert(!m2[j]);
     }
     ready(&s);wpa2_clear(&s);cleared(&s,WPA2_IDLE);
+    install_tests();
     puts("PASS: strict WPA2-PSK/CCMP profile, PBKDF2 PMK, PTK and M2 vectors, M3 MIC, replay, truncation, peer binding and erasure; no live authentication");
 }

@@ -2359,3 +2359,43 @@ No changes to the existing Ethernet, passive scanning, DMA or WPA2
 safety gates. Real TX power programming, regulatory active permission,
 physical queue/DCU setup, association exchange, WPA2 key installation and
 wireless data transmission remain required before enabling on-air TX.
+
+### Build 86: WPA2 CCMP key installation and M4 lifecycle model
+
+Keep the existing MIC-only M3 API and its terminal erasure behavior.
+Capture the exact accepted AP RSN profile at handshake start. Add a
+separate, guarded one-shot key-installation API. Verify M3 descriptor,
+peer, ANonce, increasing replay counter and HMAC-SHA1-128 before asking a
+trusted provider to unwrap the encrypted key data with the PTK KEK
+(RFC 3394 AES-128 key wrap with integrity). Require the exact association
+RSN IE and one 16-byte CCMP GTK KDE; reject duplicate/unknown KDEs,
+invalid key flags, reserved bytes, malformed padding and invalid RSC
+reserved bytes. Build the 99-byte M4 with the M3 replay counter and
+KCK-authenticated MIC. Give only TK and receive-only GTK to the isolated
+backend, together with the group key index and six-byte receive counter.
+Never send PMK, PTK, KEK, KCK or GTK in M4.
+
+The backend contract requires exclusive validated association ownership,
+fresh entropy, generation/key anti-reuse history, verified CCMP,
+closed controlled port and independently verified revocation. Stage
+both keys with controlled data blocked, confirm M4 transmission and
+recheck ownership before opening the port. Do not reinstall on a
+repeated M3 or reset any PN for previously used keys, even across
+generations. Preserve the highest group receive PN when a GTK is
+retained. Disconnect revokes both keys; partial installation or failed
+M4/open rolls back, and a failed revoke quarantines the session.
+The generation tombstone survives disconnect. No automatic M3
+retransmission, group rekey, PMF, WPA3 or enterprise authentication.
+
+The sanitizer host tests use OpenSSL for genuine AES wrap/unwrap and HMAC:
+RFC 3394 known-answer vector, signed encrypted GTK M3, exact TK/GTK/RSC
+and M4 fields/MIC, malformed signed KDEs, failed unwrap, peer/ownership
+loss, failed stage/send/open, rollback and quarantine, replay and
+same-TK reuse refusal, fresh nonce reconnect, and explicit disconnect.
+This is model-only: no kernel AES provider, CSPRNG, physical radio TX,
+association confirmation, CCMP frame engine, hardware key-cache
+programming or production controlled-port backend is enabled.
+The Linux/hostap implementation was used as a protocol reference;
+no source was copied. See https://www.rfc-editor.org/info/rfc3394/ and
+https://chromium.googlesource.com/chromiumos/third_party/hostap/+/master/src/rsn_supp/wpa.c.
+Existing passive scanning and Ethernet paths are unchanged.

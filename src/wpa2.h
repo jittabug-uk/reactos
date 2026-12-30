@@ -2,7 +2,7 @@
 #define NINJA_WPA2_H
 #include <stdint.h>
 /* Offline, deliberately narrow WPA2-Personal/CCMP protocol model.
- * No radio, entropy source, association, key installation or transmit.
+ * No radio, entropy source, physical association, key cache or transmit.
  * Provider callbacks return 1 on success and must not retain inputs.
  * PBKDF2 callback is fixed to 4096 iterations, HMAC-SHA1, 32-byte output.
  * Caller owns credential erasure and must supply a fresh CSPRNG nonce.
@@ -10,7 +10,7 @@
  * until kernel cryptography, secure entropy and key lifecycle are audited. */
 #define WPA2_EAPOL_MAX 512u
 #define WPA2_M2_BYTES 121u
-enum wpa2_phase { WPA2_IDLE, WPA2_WAIT_M1, WPA2_WAIT_M3, WPA2_M3_MIC_OK, WPA2_FAILED };
+enum wpa2_phase { WPA2_IDLE, WPA2_WAIT_M1, WPA2_WAIT_M3, WPA2_M3_MIC_OK, WPA2_FAILED, WPA2_KEYS_MODELED };
 struct wpa2_crypto {
     void *ctx;
     int (*pbkdf2_sha1)(void *,const uint8_t *,unsigned,const uint8_t *,unsigned,uint8_t[32]);
@@ -18,7 +18,7 @@ struct wpa2_crypto {
 };
 struct wpa2_session {
     enum wpa2_phase phase;
-    uint8_t ap[6],station[6],snonce[32],anonce[32],pmk[32],ptk[48],replay[8];
+    uint8_t ap[6],station[6],snonce[32],anonce[32],pmk[32],ptk[48],replay[8],rsn[26],rsn_len;
 };
 /* RSN IE body (excluding element ID and length). Strict single
  * CCMP/PSK profile, no required PMF, no legacy or enterprise fallback. */
@@ -37,4 +37,51 @@ int wpa2_m1(struct wpa2_session *,const struct wpa2_crypto *,const uint8_t[6],
             const uint8_t[6],const uint8_t *,unsigned,uint8_t[WPA2_M2_BYTES]);
 int wpa2_m3(struct wpa2_session *,const struct wpa2_crypto *,const uint8_t[6],
             const uint8_t[6],const uint8_t *,unsigned);
+/* Guarded model-only key lifecycle. No physical driver is bound.
+ * RFC3394 unwrap verifies the standard integrity value and returns exactly
+ * n-8 bytes on success. All callbacks are synchronous, serialized, and
+ * must not retain pointers to caller buffers. The backend owns the secure
+ * key copies and must never reset counters for a previously used generation
+ * OR reuse a temporal key across generations. It must retain a protected
+ * keyed fingerprint/history to detect prior TK use; for a retained GTK/peer
+ * it must preserve the highest authenticated receive PN (max of prior PN
+ * and supplied RSC). A new generation alone is not proof of fresh keys.
+ * guard certifies association/peer, monotonic generation, closed port,
+ * secure entropy, verified CCMP implementation and exclusive key ownership.
+ * stage atomically stages both keys with data blocked, pairwise TX PN=0
+ * (first allocated PN=1), pairwise RX replay=0, group RX replay >= RSC.
+ * GTK is receive-only. send_m4 confirms transmission of exactly the bytes
+ * provided, without releasing the controlled port. open_port atomically
+ * rechecks authorization and publishes the staged keys. revoke closes the
+ * port and wipes all live keys/counters even after ownership loss, retaining
+ * only anti-reuse history as required above; failures
+ * quarantine the backend. Backend must enforce these checks independently.
+ * No callback may be implemented by merely setting a software ready flag.
+ * This API does not implement CCMP data encryption or rekeying. */
+#define WPA2_M4_BYTES 99u
+enum wpa2_keys_phase { WPA2_KEYS_CLOSED, WPA2_KEYS_STAGING,
+    WPA2_KEYS_READY, WPA2_KEYS_QUARANTINED };
+struct wpa2_key_io {
+    void *ctx;
+    int (*unwrap)(void *,const uint8_t kek[16],const uint8_t *,unsigned,uint8_t *);
+    int (*guard)(void *,uint64_t,const uint8_t ap[6],const uint8_t station[6]);
+    int (*stage)(void *,uint64_t,const uint8_t tk[16],const uint8_t gtk[16],
+                 unsigned gtk_index,const uint8_t group_rsc[6]);
+    int (*send_m4)(void *,uint64_t,const uint8_t *,unsigned);
+    int (*open_port)(void *,uint64_t);
+    int (*revoke)(void *,uint64_t);
+};
+struct wpa2_keys {
+    enum wpa2_keys_phase phase;
+    uint64_t generation; /* retained after failure/disconnect; do not reset */
+    const struct wpa2_key_io *io; /* must outlive state until closed */
+};
+/* State must be zero initialized once. A live or quarantined generation
+ * cannot be replaced. Never reinstall keys on repeated M3. Failure after
+ * reservation revokes the generation; explicit disconnect is required.
+ * The old MIC-only API remains unchanged and cannot reach this state. */
+int wpa2_install_m3(struct wpa2_session *,const struct wpa2_crypto *,
+    struct wpa2_keys *,const struct wpa2_key_io *,uint64_t,
+    const uint8_t ap[6],const uint8_t station[6],const uint8_t *,unsigned);
+int wpa2_keys_disconnect(struct wpa2_keys *);
 #endif

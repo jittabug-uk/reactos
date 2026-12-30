@@ -66,6 +66,7 @@ int wpa2_begin(struct wpa2_session *s,const struct wpa2_crypto *c,
     if(!c||!c->hmac_sha1||!wpa2_rsn_profile(ie,in)||!unicast(ap)||!unicast(sta)||
        eq(ap,sta,6)||!nonce||!nonzero(nonce,32)||!wpa2_pmk(c,pw,pn,ssid,sn,s->pmk))return fail(s);
     cp(s->ap,ap,6);cp(s->station,sta,6);cp(s->snonce,nonce,32);
+    cp(s->rsn,ie,in);s->rsn_len=(uint8_t)in;
     s->phase=WPA2_WAIT_M1;return 1;
 }
 /* EAPOL header 4 bytes, RSN key descriptor fixed 95 bytes.
@@ -115,7 +116,7 @@ int wpa2_m1(struct wpa2_session *s,const struct wpa2_crypto *c,const uint8_t ap[
     if(!ok){wipe(out,WPA2_M2_BYTES);return fail(s);}
     s->phase=WPA2_WAIT_M3;return 1;
 }
-int wpa2_m3(struct wpa2_session *s,const struct wpa2_crypto *c,const uint8_t ap[6],
+static int m3_verified(struct wpa2_session *s,const struct wpa2_crypto *c,const uint8_t ap[6],
             const uint8_t sta[6],const uint8_t *p,unsigned n){
     if(!s||s->phase!=WPA2_WAIT_M3||!c||!c->hmac_sha1||!peer(s,ap,sta)||
        !frame(p,n,0x13ca)||cmp(p+9,s->replay,8)<=0||!eq(p+17,s->anonce,32)||
@@ -124,8 +125,83 @@ int wpa2_m3(struct wpa2_session *s,const struct wpa2_crypto *c,const uint8_t ap[
     cp(b,p,n);wipe(b+81,16);
     int ok=c->hmac_sha1(c->ctx,s->ptk,16,b,n,digest)&&eq(digest,p+81,16);
     wipe(digest,sizeof(digest));wipe(b,sizeof(b));
+    return ok;
+}
+int wpa2_m3(struct wpa2_session *s,const struct wpa2_crypto *c,const uint8_t ap[6],
+            const uint8_t sta[6],const uint8_t *p,unsigned n){
+    int ok=m3_verified(s,c,ap,sta,p,n);
     /* Even success cannot install keys or acknowledge M3. Delete PMK/PTK
      * and nonces, never expose a connected state or permit reinstallation. */
     if(!ok)return fail(s);
     wpa2_clear(s);s->phase=WPA2_M3_MIC_OK;return 1;
+}
+
+/* Strict RSN + single CCMP GTK KDE. Exact RSN bytes from the verified
+ * association prevent profile substitution. No IGTK, PMKID or extensions.
+ * RFC3394 key-data padding is a vendor element marker followed by zeros. */
+static int gtk_parse(const struct wpa2_session *s,const uint8_t *p,unsigned n,
+                     uint8_t gtk[16],unsigned *index)
+{
+    unsigned pos=0,seen_rsn=0,seen_gtk=0;
+    static const uint8_t kde[]={0,15,172,1};
+    while(pos<n){
+        unsigned left=n-pos;
+        if(p[pos]==0xdd&&left<=7&&!nonzero(p+pos+1,left-1))break;
+        if(left<2)return 0;
+        unsigned id=p[pos],len=p[pos+1];pos+=2;
+        if(len>n-pos)return 0;
+        if(id==48){
+            if(seen_rsn||len!=s->rsn_len||!eq(p+pos,s->rsn,len))return 0;
+            seen_rsn=1;
+        }else if(id==221){
+            if(seen_gtk||len!=22||!eq(p+pos,kde,4)||(p[pos+4]&~3u)||p[pos+5])return 0;
+            *index=p[pos+4]&3u;
+            cp(gtk,p+pos+6,16);seen_gtk=1;
+        }else return 0;
+        pos+=len;
+    }
+    return seen_rsn&&seen_gtk;
+}
+int wpa2_keys_disconnect(struct wpa2_keys *k)
+{
+    if(!k)return 0;
+    if(k->phase==WPA2_KEYS_CLOSED)return 1;
+    if(!k->io||!k->io->revoke||!k->io->revoke(k->io->ctx,k->generation)){
+        k->phase=WPA2_KEYS_QUARANTINED;return 0;
+    }
+    k->phase=WPA2_KEYS_CLOSED;k->io=NULL;return 1;
+}
+int wpa2_install_m3(struct wpa2_session *s,const struct wpa2_crypto *c,
+    struct wpa2_keys *k,const struct wpa2_key_io *io,uint64_t generation,
+    const uint8_t ap[6],const uint8_t sta[6],const uint8_t *p,unsigned n)
+{
+    uint8_t data[WPA2_EAPOL_MAX]={0},gtk[16]={0},m4[WPA2_M4_BYTES]={0},digest[20]={0};
+    unsigned idx=0;int ok=0;
+    /* Never touch a previously installed generation, even on a duplicate
+     * authenticated M3. No automatic retransmission or rekey support. */
+    if(!k||k->phase!=WPA2_KEYS_CLOSED||!generation||generation<=k->generation||
+       !io||!io->unwrap||!io->guard||!io->stage||!io->send_m4||!io->open_port||!io->revoke)
+        return fail(s);
+    if(!m3_verified(s,c,ap,sta,p,n)||nonzero(p+71,2)||
+       !io->guard(io->ctx,generation,s->ap,s->station))return fail(s);
+    k->generation=generation;k->io=io;k->phase=WPA2_KEYS_STAGING;
+    if(!io->unwrap(io->ctx,s->ptk+16,p+99,n-99,data)||
+       !gtk_parse(s,data,n-107,gtk,&idx))goto done;
+    m4[0]=p[0];m4[1]=3;put16(m4+2,WPA2_M4_BYTES-4);m4[4]=2;
+    put16(m4+5,0x030a);cp(m4+9,p+9,8); /* key length/data length zero */
+    if(!c->hmac_sha1(c->ctx,s->ptk,16,m4,sizeof(m4),digest))goto done;
+    cp(m4+81,digest,16);
+    if(!io->guard(io->ctx,generation,s->ap,s->station)||
+       !io->stage(io->ctx,generation,s->ptk+32,gtk,idx,p+65)||
+       !io->guard(io->ctx,generation,s->ap,s->station)||
+       !io->send_m4(io->ctx,generation,m4,sizeof(m4))||
+       !io->guard(io->ctx,generation,s->ap,s->station)||
+       !io->open_port(io->ctx,generation))goto done;
+    k->phase=WPA2_KEYS_READY;ok=1;
+done:
+    wipe(data,sizeof(data));wipe(gtk,sizeof(gtk));wipe(m4,sizeof(m4));wipe(digest,sizeof(digest));
+    wpa2_clear(s);
+    if(ok)s->phase=WPA2_KEYS_MODELED;
+    else{(void)wpa2_keys_disconnect(k);s->phase=WPA2_FAILED;}
+    return ok;
 }
