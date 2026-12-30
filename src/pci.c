@@ -591,6 +591,7 @@ static int wifi_ini_delay(void *arg,unsigned us){
 static int wifi_ini_isolate(void *arg){
     struct wifi_ini_context *x=arg;return wifi_prepare_isolate(&x->c);
 }
+static const struct pci_device *wifi_ini_device;
 int ar9287_pci_ini_prepare(const struct ar9287_rom *rom,struct ar9287_ini_trace *t){
     static int attempted;
     if(!t)return 0;
@@ -623,8 +624,126 @@ int ar9287_pci_ini_prepare(const struct ar9287_rom *rom,struct ar9287_ini_trace 
         t->phase=AR_INI_VERIFY;t->reg=0x4048;t->quarantine=1;ok=0;
     }
 finished:
-    if(!ok)t->isolated=wifi_ini_isolate(&x);
+    if(ok)wifi_ini_device=d;
+    else t->isolated=wifi_ini_isolate(&x);
     vm_mmio_unmap();return ok;
+}
+
+/* Cold passive RF probe, not a scanner: only a caller with an
+ * independently verified regulatory mask may enter. The PHY is halted
+ * before returning success. There is no bus-master enable path. */
+struct wifi_phy_context {
+    struct wifi_ini_context ini;
+    unsigned channel,authorized;
+};
+static int wifi_phy_safe(void *arg,unsigned ch){
+    struct wifi_phy_context *x=arg;
+    struct wifi_rom_context *c=&x->ini.c;
+    const struct pci_device *d=c->d;
+    if(ch!=x->channel||ch<1||ch>13||!(x->authorized&(1u<<(ch-1)))||
+       d!=wifi_ini_device||!vm_mmio_ar9287_ini_valid(c->bar&~15u)||!wifi_wake_safe(c)||
+       config(d->bus,d->slot,d->function,0x2c)!=0xe034105bu||
+       (wifi_reg(c,0x7044)&15u)!=2u||(wifi_reg(c,0x4028)&0x3000u)||
+       (wifi_reg(c,0x7014)&0xffffu)!=0x142cu)return 0;
+    /* Fresh PCU, queue and IRQ checks even while PHY is active. */
+    const unsigned zero_regs[]={0x000c,0x8240,0x402c,0x4030,0x4034,0x403c};
+    for(unsigned i=0;i<sizeof(zero_regs)/sizeof(zero_regs[0]);i++)
+        if(wifi_reg(c,zero_regs[i]))return 0;
+    uint32_t cr=wifi_reg(c,0x0008),ier=wifi_reg(c,0x0024),
+        diag=wifi_reg(c,0x8048),txe=wifi_reg(c,0x0840);
+    if(cr==UINT32_MAX||ier==UINT32_MAX||diag==UINT32_MAX||txe==UINT32_MAX||
+       (cr&4u)||(ier&1u)||(txe&0x3ffu)||(diag&0x027000ffu)!=0x0200003eu||
+       (wifi_reg(c,0x832c)&7u)||(wifi_reg(c,0x8004)&0x30000u)||
+       (wifi_reg(c,0x0014)&0x1fu))return 0;
+    for(unsigned q=0;q<10;q++)
+        if(wifi_reg(c,0x800+4*q)||(wifi_reg(c,0xa00+4*q)&3u))return 0;
+    uint32_t oe=wifi_reg(c,0x404c),v=wifi_reg(c,0x4048),after=wifi_reg(c,0x404c);
+    unsigned pin=x->ini.pin;
+    return oe!=UINT32_MAX&&v!=UINT32_MAX&&after!=UINT32_MAX&&
+        !((oe|after)&(3u<<(2*pin)))&&(((v>>(11+pin))&1u)^x->ini.active_low);
+}
+static int wifi_phy_prepared(void *arg,const struct ar9287_channel *ch){
+    struct wifi_phy_context *x=arg;
+    return ch&&ch->rx_mask==x->ini.board.rx_mask&&wifi_phy_safe(x,ch->channel)&&
+        wifi_reg(&x->ini.c,0x981c)==0;
+}
+static int wifi_phy_write_reg(unsigned r){
+    switch(r){
+    case 0x981c:case 0x9814:case 0x99d0:case 0x9874:
+    case 0xa1f4:case 0xa1f8:case 0xa1fc:case 0x9860:
+    case 0x9920:case 0xa920:case 0x99f0:case 0xa22c:
+    case 0x994c:case 0x99a0:case 0x99c0:
+    case 0x9980:case 0x9984:case 0x9998:case 0x999c:
+    case 0xa3b0:case 0xa3b4:case 0x99d4:case 0x99d8:
+    case 0x9900:case 0x9904:case 0x9908:case 0x990c:
+    case 0x9988:case 0x998c:case 0x9990:case 0x9994:
+    case 0xa3a0:case 0xa3a4:case 0xa3a8:case 0xa3ac:
+    case 0xa3b8:case 0xa3bc:case 0xa3c0:case 0xa3c4:return 1;
+    default:return 0;
+    }
+}
+static int wifi_phy_read(void *arg,unsigned r,uint32_t *v){
+    struct wifi_phy_context *x=arg;
+    if(!v||(r&3u)||r>=0xe000)return 0;
+    switch(r){
+    case 0x9864:case 0xa864:case 0x9914:
+    case 0x9c10:case 0x9c14:case 0x9c18:
+    case 0xac10:case 0xac14:case 0xac18:
+    case 0x997c:case 0x9c20:break;
+    default:
+        if(!wifi_phy_write_reg(r))return wifi_ini_read(&x->ini,r,v);
+    }
+    *v=wifi_reg(&x->ini.c,r);return 1;
+}
+static int wifi_phy_write(void *arg,unsigned r,uint32_t v){
+    struct wifi_phy_context *x=arg;
+    if(!wifi_phy_write_reg(r)||(r==0x981c&&v>1))return 0;
+    *(volatile uint32_t *)(x->ini.c.mmio+r)=v;
+    __asm__ volatile("":::"memory");
+    return wifi_reg(&x->ini.c,0x4020)==x->ini.c.srev;
+}
+static int wifi_phy_delay(void *arg,unsigned us){
+    struct wifi_phy_context *x=arg;
+    /* Longer than the requested 10..1738us; total operation still
+     * bounded by wifi_pci_valid's 25 second ownership deadline. */
+    return us&&us<=2000&&wifi_wait(&x->ini.c);
+}
+static int wifi_phy_isolate(void *arg){
+    struct wifi_phy_context *x=arg;return wifi_prepare_isolate(&x->ini.c);
+}
+int ar9287_pci_phy_probe(const struct ar9287_rom *rom,unsigned ch,unsigned authorized,
+                         struct ar9287_phy_result *out,struct ar9287_phy_trace *t){
+    static int attempted;
+    if(!t)return 0;
+    *t=(struct ar9287_phy_trace){.phase=AR_PHY_PREFLIGHT,.quarantine=1};
+    const struct pci_device *d=wifi_ini_device;
+    struct wifi_phy_context x={0};struct ar9287_channel plan;
+    if(attempted||!d||!out||!authorized||(authorized&~0x1fffu)||
+       !ar9287_channel_plan(rom,ch,&plan)||!(authorized&(1u<<(ch-1)))||
+       !ar9287_board_decode(rom,&x.ini.board))return 0;
+    unsigned b=d->bus,s=d->slot,f=d->function;
+    uint32_t cmd=config(b,s,f,4),bar=config(b,s,f,0x10),hi=config(b,s,f,0x14);
+    t->reg=4;t->observed=cmd;
+    if(cmd==UINT32_MAX||(cmd&0x406u)!=0x402u||!passive_d0(b,s,f,cmd)||
+       config(b,s,f,0)!=0x002e168cu||config(b,s,f,0x2c)!=0xe034105bu||
+       bar!=wifi_reset_bar||hi!=wifi_reset_hi||pci_endpoint_pending(d)!=0)return 0;
+    volatile uint8_t *mmio=vm_mmio_map_ar9287_ini(bar&~15u);
+    if(!mmio)return 0;
+    x.ini.c=(struct wifi_rom_context){.d=d,.mmio=mmio,.cmd=cmd,.bar=bar,.hi=hi,
+        .srev=0x001812ff,.start=timer_ticks(),.gate=AR_GATE_OK};
+    struct ar9287_radio_io rio={&x.ini.c,wifi_radio_safe,wifi_radio_read,wifi_wait};
+    struct ar9287_radio_status radio;
+    int ok=0;attempted=1;
+    t->reg=0x4048;t->observed=UINT32_MAX;
+    if(ar9287_radio_sample(rom,&rio,&radio)!=AR_RADIO_ON)goto done;
+    x.ini.pin=radio.pin;x.ini.active_low=radio.active_low;x.channel=ch;x.authorized=authorized;
+    struct ar9287_phy_io io={&x,wifi_phy_safe,wifi_phy_prepared,wifi_phy_read,
+        wifi_phy_write,wifi_phy_delay,wifi_phy_isolate};
+    ok=ar9287_phy_cold_probe(rom,ch,&io,out,t);
+done:
+    if(!ok)t->isolated=wifi_phy_isolate(&x);
+    /* No later call may reuse the INI token after activation attempt. */
+    wifi_ini_device=NULL;vm_mmio_unmap();return ok;
 }
 
 /* Link-only ownership handoff. Do not reset the whole multifunction chip,

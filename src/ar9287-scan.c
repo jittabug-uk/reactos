@@ -645,6 +645,55 @@ int ar9287_channel_plan(const struct ar9287_rom *rom,unsigned ch,struct ar9287_c
         (m<<17)|(e<<13),(sm<<4)|se};
     return 1;
 }
+/* AR9287 modal spur entries start at byte 175 (96 + 79).
+ * The peculiar AR5008 Viterbi negative-bin packing agrees in OpenBSD
+ * ar5008.c and Linux ar5008_phy.c; implement it as indexed fields rather
+ * than assuming a linear register layout. Absent spur explicitly clears
+ * previous masks so a later channel cannot inherit stale mitigation. */
+static unsigned spur_near(int a,int b,unsigned distance){
+    int d=a-b;return d>-(int)distance&&d<(int)distance;
+}
+int ar9287_spur_plan(const struct ar9287_rom *r,unsigned ch,struct ar9287_spur_plan *out){
+    struct ar9287_channel c;
+    if(!out||!ar9287_channel_plan(r,ch,&c))return 0;
+    struct ar9287_spur_plan p={0};
+    for(unsigned i=0;i<5;i++){
+        unsigned raw=r16(r,175+4*i);
+        if(raw==0x8000)break;
+        if(raw>2500)return 0;
+        int offset=2300+(int)(raw/10)-(int)c.mhz;
+        if(offset> -10&&offset<10){p.enabled=1;p.offset_mhz=offset;break;}
+    }
+    if(p.enabled){
+        int off=p.offset_mhz,bin=off*320;
+        p.timing11=0x40000000u|(((uint32_t)(off*2048/44)&0x3ffu)<<20)|
+            ((uint32_t)(off*524288/10)&0xfffffu);
+        int cur=-6000;
+        for(unsigned group=0;group<4;group++){
+            for(unsigned bit=0;bit<30;bit++,cur+=100)
+                if(spur_near(cur,bin,100))p.pilot[group]|=1u<<bit;
+            if(!cur)cur=100;
+        }
+        unsigned minus[62]={0},plus[62]={0};
+        for(unsigned i=0;i<62;i++){
+            plus[i]=spur_near((int)i*100,bin,75);
+            if(i)minus[i]=spur_near(-(int)i*100,bin,75);
+        }
+        const uint8_t neg[4][16]={
+            {46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61},
+            {0,31,32,33,34,35,36,37,48,39,40,41,42,43,44,45},
+            {16,16,18,18,20,20,22,22,24,24,25,26,27,28,29,30},
+            {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15}
+        };
+        for(unsigned g=0;g<4;g++)for(unsigned j=0;j<16;j++)
+            p.viterbi[g]|=minus[neg[g][j]]<<(30-2*j);
+        for(unsigned g=0;g<4;g++){
+            unsigned lo=1+15*g,count=g==3?16:15;
+            for(unsigned j=0;j<count;j++)p.viterbi[4+g]|=plus[lo+j]<<(2*j);
+        }
+    }
+    *out=p;return 1;
+}
 enum {
     P_ACTIVE=0x981c,P_MODE=0xa200,P_TURBO=0x9804,P_2040=0x8318,
     P_RXMASK=0x99a4,P_CALMASK=0xa39c,P_RFREQ=0x997c,P_RFGRANT=0x9c20,
@@ -717,8 +766,35 @@ static int iq_coeff(uint32_t pi,uint32_t pq,uint32_t corr,uint16_t *word){
     if(q< -16)q=-16;
     *word=(uint16_t)((i<<5)|((unsigned)q&31u));return 1;
 }
-int ar9287_phy_run(const struct ar9287_rom *rom,unsigned ch,const struct ar9287_phy_io *o,
-                   struct ar9287_phy_result *out,struct ar9287_phy_trace *t){
+static int phy_spur_apply(struct phy_exec *x,const struct ar9287_spur_plan *p){
+    static const uint16_t pilot[4]={0x9980,0x9984,0xa3b0,0xa3b4};
+    static const uint16_t chan[4]={0x9998,0x999c,0x99d4,0x99d8};
+    static const uint16_t vit[8]={0x9900,0x9904,0x9908,0x990c,0x9988,0x998c,0x9990,0x9994};
+    static const uint16_t mirror[8]={0xa3a0,0xa3a4,0xa3a8,0xa3ac,0xa3b8,0xa3bc,0xa3c0,0xa3c4};
+    if(!phy_set(x,0xa22c,0x40,0)||!phy_set(x,P_IQ,0xf0000000,0)||
+       !phy_set(x,0x994c,0x03ffffff,p->enabled?0x03ffff28u:0)||
+       !phy_set(x,0x99a0,UINT32_MAX,p->timing11)||
+       !phy_set(x,0x99c0,0xf0000000,0))return 0;
+    for(unsigned i=0;i<4;i++)
+        if(!phy_set(x,pilot[i],0x3fffffff,p->pilot[i])||
+           !phy_set(x,chan[i],0x3fffffff,p->pilot[i]))return 0;
+    for(unsigned i=0;i<8;i++)
+        if(!phy_set(x,vit[i],UINT32_MAX,p->viterbi[i])||
+           !phy_set(x,mirror[i],UINT32_MAX,p->viterbi[i]))return 0;
+    return phy_set(x,P_IQ,0xf0000000,p->enabled?0xf0000000u:0);
+}
+static int phy_cold_idle(struct phy_exec *x){
+    if(!phy_idle(x)||!phy_check(x,0x832c,7,0)||
+       !phy_check(x,RX_DP,UINT32_MAX,0)||!phy_check(x,RX_CFG,0x1f,0))return 0;
+    const unsigned irq[]={0x402c,0x4030,0x4034,0x403c};
+    for(unsigned i=0;i<LEN(irq);i++)if(!phy_check(x,irq[i],UINT32_MAX,0))return 0;
+    return 1;
+}
+static int phy_cold_stop(struct phy_exec *x){
+    return phy_write(x,P_ACTIVE,0)&&phy_check(x,P_ACTIVE,1,0);
+}
+static int phy_run(const struct ar9287_rom *rom,unsigned ch,const struct ar9287_phy_io *o,
+                   struct ar9287_phy_result *out,struct ar9287_phy_trace *t,int cold){
     if(!t)return 0;
     *t=(struct ar9287_phy_trace){.phase=AR_PHY_PREFLIGHT,.quarantine=1};
     struct ar9287_phy_result result={0};
@@ -728,16 +804,29 @@ int ar9287_phy_run(const struct ar9287_rom *rom,unsigned ch,const struct ar9287_
     unsigned mask=result.channel.rx_mask;
     /* No radio writes until live authorization and safe prepared PHY. */
     if(!phy_safe(&x)||o->prepared(o->ctx,&result.channel)!=1||
-       !phy_idle(&x)||!phy_check(&x,P_ACTIVE,1,1)||
+       !phy_idle(&x)||!phy_check(&x,P_ACTIVE,1,cold?0:1)||
        !phy_check(&x,P_MODE,0x18f,4)||!phy_check(&x,P_TURBO,0x3ff,0x3c0)||
        !phy_check(&x,P_2040,1,0)||!phy_check(&x,P_RXMASK,7,mask)||
        !phy_check(&x,P_CALMASK,7,mask)||!phy_check(&x,P_RFREQ,1,0)||
        !phy_check(&x,P_RFGRANT,1,0)||!phy_check(&x,P_AGC,P_CAL|P_NF|P_FILTER_CAL,0)||
        !phy_check(&x,P_IQ,P_IQ_START,0))return 0;
-    t->phase=AR_PHY_RF_BUS;
-    int requested=1;
-    if(!phy_write(&x,P_RFREQ,1)||!phy_check(&x,P_RFREQ,1,1)||
-       !phy_poll(&x,P_RFGRANT,1,1))goto fail;
+    int requested=0,activated=0;
+    if(cold){
+        struct ar9287_spur_plan spur;
+        if(!phy_cold_idle(&x)||!ar9287_spur_plan(rom,ch,&spur))return 0;
+        /* Cold athn_init: slope and spur before set_synth, then baseband
+         * activate + 100us and the RX delay. No hot-channel RF bus request. */
+        t->phase=AR_PHY_SLOPE;
+        if(!phy_set(&x,P_TIMING3,0xffffe000,result.channel.timing3)||
+           !phy_set(&x,P_HALFGI,0x0007ffff,result.channel.halfgi))goto fail;
+        t->phase=AR_PHY_SPUR;
+        if(!phy_spur_apply(&x,&spur))goto fail;
+    }else{
+        t->phase=AR_PHY_RF_BUS;
+        requested=1;
+        if(!phy_write(&x,P_RFREQ,1)||!phy_check(&x,P_RFREQ,1,1)||
+           !phy_poll(&x,P_RFGRANT,1,1))goto fail;
+    }
     t->phase=AR_PHY_TUNE;
     /* AR9287 >=1.1 non-Japan CCK FIR constants; channel 14 is excluded. */
     if(!phy_set(&x,0xa1f4,UINT32_MAX,0x00fffeff)||
@@ -745,14 +834,23 @@ int ar9287_phy_run(const struct ar9287_rom *rom,unsigned ch,const struct ar9287_
        !phy_set(&x,0xa1fc,UINT32_MAX,0xb79f6427)||
        !phy_set(&x,P_SYNTH,0x3fffffff,result.channel.synth))goto fail;
     uint32_t delay;
-    if(!phy_read(&x,P_DELAY,&delay)||!phy_delay(&x,100+(delay&0x3fff)/10))goto fail;
-    t->phase=AR_PHY_RELEASE;
-    if(!phy_write(&x,P_RFREQ,0)||!phy_check(&x,P_RFREQ,1,0)||
-       !phy_poll(&x,P_RFGRANT,1,0))goto fail;
-    requested=0;t->rf_released=1;
-    t->phase=AR_PHY_SLOPE;
-    if(!phy_set(&x,P_TIMING3,0xffffe000,result.channel.timing3)||
-       !phy_set(&x,P_HALFGI,0x0007ffff,result.channel.halfgi)||!phy_idle(&x))goto fail;
+    if(!phy_read(&x,P_DELAY,&delay))goto fail;
+    if(cold){
+        if(!phy_cold_idle(&x)||!phy_check(&x,P_ACTIVE,1,0))goto fail;
+        t->phase=AR_PHY_ACTIVATE;activated=1;
+        if(!phy_write(&x,P_ACTIVE,1)||!phy_check(&x,P_ACTIVE,1,1)||
+           !phy_delay(&x,100+(delay&0x3fff)/10))goto fail;
+        t->rf_released=1;
+    }else{
+        if(!phy_delay(&x,100+(delay&0x3fff)/10))goto fail;
+        t->phase=AR_PHY_RELEASE;
+        if(!phy_write(&x,P_RFREQ,0)||!phy_check(&x,P_RFREQ,1,0)||
+           !phy_poll(&x,P_RFGRANT,1,0))goto fail;
+        requested=0;t->rf_released=1;
+        t->phase=AR_PHY_SLOPE;
+        if(!phy_set(&x,P_TIMING3,0xffffe000,result.channel.timing3)||
+           !phy_set(&x,P_HALFGI,0x0007ffff,result.channel.halfgi)||!phy_idle(&x))goto fail;
+    }
     t->phase=AR_PHY_AGC;
     /* AR9287 1.2 does NOT use legacy ADC_CTL OFF_PWDADC toggles. */
     if(!phy_set(&x,P_AGC,P_FILTER_CAL,P_FILTER_CAL)||
@@ -783,8 +881,13 @@ int ar9287_phy_run(const struct ar9287_rom *rom,unsigned ch,const struct ar9287_
     }
     if(!phy_set(&x,P_IQ,P_IQ_ENABLE,P_IQ_ENABLE)||!phy_idle(&x)||
        !phy_check(&x,P_AGC,P_CAL|P_NF|P_FILTER_CAL,0)||
-       !phy_check(&x,P_IQ,P_IQ_START|P_IQ_ENABLE,P_IQ_ENABLE)||
-       !phy_safe(&x)||o->isolate(o->ctx)!=1||!phy_safe(&x))goto fail;
+       !phy_check(&x,P_IQ,P_IQ_START|P_IQ_ENABLE,P_IQ_ENABLE)||!phy_safe(&x))goto fail;
+    if(cold){
+        t->phase=AR_PHY_DEACTIVATE;
+        if(!phy_cold_idle(&x)||!phy_cold_stop(&x))goto fail;
+        activated=0;t->phy_inactive=1;
+    }
+    if(o->isolate(o->ctx)!=1||!phy_safe(&x))goto fail;
     result.iq_done=1;t->phase=AR_PHY_DONE;t->isolated=1;
     t->quarantine=0;t->reg=0;t->observed=0;*out=result;return 1;
 fail:
@@ -795,7 +898,19 @@ fail:
         if(phy_write(&y,P_RFREQ,0)&&phy_check(&y,P_RFREQ,1,0)&&
            phy_poll(&y,P_RFGRANT,1,0))t->rf_released=1;
     }
+    if(cold&&activated&&phy_safe(&x)){
+        struct ar9287_phy_trace cleanup={0};struct phy_exec y={o,&cleanup,ch};
+        if(phy_cold_stop(&y))t->phy_inactive=1;
+    }
     t->isolated=o->isolate(o->ctx)==1;return 0;
+}
+int ar9287_phy_run(const struct ar9287_rom *rom,unsigned ch,const struct ar9287_phy_io *o,
+                   struct ar9287_phy_result *out,struct ar9287_phy_trace *t){
+    return phy_run(rom,ch,o,out,t,0);
+}
+int ar9287_phy_cold_probe(const struct ar9287_rom *rom,unsigned ch,const struct ar9287_phy_io *o,
+                          struct ar9287_phy_result *out,struct ar9287_phy_trace *t){
+    return phy_run(rom,ch,o,out,t,1);
 }
 
 /* No RF authorization inferred from EEPROM. A failed campaign is terminal;
@@ -822,7 +937,7 @@ int ar9287_series_record(struct ar9287_scan_series *s,unsigned ch,
     if(!(s->requested&bit)||(s->completed&bit)||
        phy->channel.channel!=ch||phy->channel.mhz!=2412+5*(ch-1)||
        !phy->agc_done||!phy->nf_done||!phy->iq_done||
-       pt->phase!=AR_PHY_DONE||!pt->isolated||!pt->rf_released||pt->quarantine||
+       pt->phase!=AR_PHY_DONE||!pt->isolated||!pt->rf_released||pt->quarantine||pt->phy_inactive||
        rt->phase!=AR_RX_DONE||!rt->isolated||!rt->stopped||rt->quarantine||
        r->count>AR9287_AP_MAX||r->count>r->accepted||
        r->accepted>AR9287_RX_MAX||r->dropped>AR9287_RX_MAX||

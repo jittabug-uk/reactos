@@ -2007,3 +2007,47 @@ The remaining live-scan work is validated spur/power handling, PHY
 activation/calibration, regulatory permission, a physically isolated
 RX arena/backend and verified survey publication. Hold physical tests
 until the consolidated ISO.
+
+### Build 77: AR9287 cold radio activation and calibration probe
+
+Build 76 passed all 16 CI jobs. Added cold receiver preparation, distinct
+from the existing hot-channel RF-bus executor. The cold path requires
+inactive PHY and a fresh authorized channel, calculates delta slope and
+EEPROM modal spur mitigation, programs the 2G20 synthesizer and CCK FIR
+before baseband activation, waits the reference 100us + RX delay, runs
+AGC/filter, initial NF and IQ corrections, then verifies PHY deactivation
+and PCI isolation before publishing a diagnostic snapshot. Cold snapshot
+cannot be reused as proof of a live RX session. No hot-channel request
+during cold synth setup. Clear stale pilot/channel/Viterbi masks when no
+spur applies. Preserve the unusual negative-bin register packing shared
+by OpenBSD and Linux. HT20 needs neither the HT40 ADC gain/DC corrections
+nor AR9285/AR9271 PA calibration, as checked in Linux ar9002_calib.c.
+No TX power programming or TX authorization; periodic noise-floor loading
+and calibration history remain outstanding for operational receive.
+
+Physical one-shot cold probe backend is implemented using the successful
+INI same-boot token, exact PCI identity and mapping, fresh endpoint and
+radio switch checks, PCU blocking, empty RX/TX descriptor pointers,
+no autonomous TX and all IRQ/PCI DMA disabled. Register allowlist excludes
+TX and DMA controls. It requires a separately verified board/regional
+passive-channel mask, NOT the candidate-channel list. No desktop/shell
+caller supplies such a policy yet, so this build will NOT activate RF
+on the physical Acer by default. No claim of physical calibration,
+beacons, Wi-Fi association or HTTPS. On guard loss quarantine, do not
+perform unsafe MMIO cleanup, verify PCI isolation independently.
+
+Tests include positive/negative/out-of-range and sentinel spur words,
+byte-swapped EEPROM, stale-mask clearing, inactive tune/activation order,
+AGC/NF/IQ success, activation/deactivation refusal, timeouts, blocked
+TX/RX/IRQ prereqs, every write-position ownership loss, rejection of
+deactivated snapshots for survey publication and existing hot-path
+fixtures. Existing Ethernet/HTTP paths unchanged.
+
+Audited source blob references (OpenBSD ISC material retains notice):
+- OpenBSD athn.c ea15ca9618cb1108d916da8f7f4ae848152b9d79,
+  ar9280.c 60f8eb9ad02a235af218632d6234a0990f22a287,
+  ar9287reg.h bd683eaf2b26620d646346a8b1b30af2e51a9ba2.
+- Linux v6.12 ar9002_calib.c c8b3f3aaa45bc6bbb9faf4d0445e3a6b60de15eb,
+  ar9002_phy.c 23ac6b7c2cbd025360abb49cbafd9f6c0d055b91,
+  ar5008_phy.c 7a45f5f628269825dc0575911f03d19efe233589;
+  independent implementation, register semantics cross-checked.

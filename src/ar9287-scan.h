@@ -131,16 +131,27 @@ struct ar9287_reset_io {
 };
 int ar9287_reset_prepare(const struct ar9287_reset_io *,struct ar9287_reset_trace *);
 int ar9287_pci_reset_prepare(const struct ar9287_rom *,struct ar9287_reset_trace *);
-/* One-shot receiver PHY tuning/calibration stage. This is not a cold
- * initialization, TX power/PA calibration, NF loading/history or live scan.
- * prepared() certifies reset, PLL, INI, validated board/chain settings and
- * channel-specific spur configuration with PCU blocked, PHY awake.
+/* AR9287 2G20 spur plan from the five unsigned EEPROM
+ * frequency words (tenths of MHz above 2300; 0x8000 terminator). */
+struct ar9287_spur_plan {
+    int offset_mhz;
+    unsigned enabled;
+    uint32_t timing11,pilot[4],viterbi[8];
+};
+int ar9287_spur_plan(const struct ar9287_rom *,unsigned,struct ar9287_spur_plan *);
+/* Receiver PHY tuning/calibration. Hot path requires active PHY and
+ * preconfigured spur; cold probe requires inactive PHY and stages spur
+ * and synthesis BEFORE activation, then stops it before publishing.
+ * prepared() certifies reset, PLL, INI and validated board/chain settings
+ * with PCU blocked and TX/rate-generation disabled. Neither operation
+ * implements TX power, NF history/loading or live scan.
  * safe() must freshly certify exact SREV 0x001812ff, exclusive ownership,
  * D0, interrupts isolated, BME off, no outstanding DMA, platform RF-on,
  * regulatory permission for the channel and no autonomous TX.
  * delay_us must be bounded, measured microsecond delay, not a CPU loop.
  * isolate() is independent PCI BME-off verification, usable on guard loss;
- * it must never touch MMIO. No physical backend is registered. */
+ * it must never touch MMIO. Physical cold probe may only be called by
+ * a separately verified regulatory policy; no default authorization. */
 struct ar9287_phy_io {
     void *ctx;
     int (*safe)(void *,unsigned);
@@ -152,10 +163,11 @@ struct ar9287_phy_io {
 };
 enum ar9287_phy_phase {
     AR_PHY_PREFLIGHT=1,AR_PHY_RF_BUS,AR_PHY_TUNE,AR_PHY_RELEASE,
-    AR_PHY_SLOPE,AR_PHY_AGC,AR_PHY_NF,AR_PHY_IQ,AR_PHY_DONE
+    AR_PHY_SLOPE,AR_PHY_AGC,AR_PHY_NF,AR_PHY_IQ,AR_PHY_DONE,
+    AR_PHY_SPUR,AR_PHY_ACTIVATE,AR_PHY_DEACTIVATE
 };
 struct ar9287_phy_trace {
-    unsigned phase,reg,rf_released,isolated,quarantine;
+    unsigned phase,reg,rf_released,isolated,quarantine,phy_inactive;
     uint32_t observed;
 };
 struct ar9287_phy_result {
@@ -168,6 +180,14 @@ struct ar9287_phy_result {
  * calibration snapshot, NOT permission to start DMA or enable RF/TX. */
 int ar9287_phy_run(const struct ar9287_rom *,unsigned,const struct ar9287_phy_io *,
                    struct ar9287_phy_result *,struct ar9287_phy_trace *);
+/* No result published until PHY deactivation and PCI isolation verified.
+ * A snapshot from this probe does not authorize a later DMA session. */
+int ar9287_phy_cold_probe(const struct ar9287_rom *,unsigned,const struct ar9287_phy_io *,
+                          struct ar9287_phy_result *,struct ar9287_phy_trace *);
+/* Caller must supply a separately verified passive regional/board
+ * channel mask, not merely EEPROM candidate channels. No UI caller yet. */
+int ar9287_pci_phy_probe(const struct ar9287_rom *,unsigned,unsigned,
+                         struct ar9287_phy_result *,struct ar9287_phy_trace *);
 /* RX-only execution contract. No physical backend is registered yet.
  * guard must freshly certify exclusive AR9287 ownership, D0, interrupt
  * isolation, expected PCI BME, calibrated 20 MHz channel, platform RF-on
