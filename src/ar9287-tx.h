@@ -71,7 +71,7 @@ enum ar9287_tx_result ar9287_tx_run(const struct ar9287_tx_plan *,
  * length-specific airtime and kernel-owned approved plaintext. Must
  * remain true even during stop. Not a substitute for io->guard.
  * DMA buffer must be pinned and at least AR9287_TX_WIRE_MAX bytes.
- * No physical active backend exists yet; no live call authorized. */
+ * First-frame physical backend does not authorize protected frames. */
 typedef int (*ar9287_tx_authorize)(void *,const struct ar9287_tx_plan *,const uint8_t *,unsigned);
 enum ar9287_tx_result ar9287_tx_run_protected(const struct ar9287_tx_plan *,
     struct ar9287_tx_desc *,uint8_t *,const struct ar9287_tx_io *,struct ar9287_tx_trace *,
@@ -92,17 +92,14 @@ int ar9287_tx_pcu_ready(uint32_t diag,uint32_t rx_control,uint32_t rxdp,
                        uint32_t rx_filter);
 struct ar9287_rom;
 struct ar9287_fresh_beacon;
-/* Kernel-internal, one-shot physical authentication transport.
- * The active-session owner must independently certify current local
- * regulatory permission, calibrated TX/temperature, active PHY and
- * fresh generation on EVERY call. Passive survey is NOT that owner.
- * After entering the mapped transport, the private fresh-beacon token
- * is consumed even on error.
- * No shell/UI command or active session producer is provided here. */
-typedef int (*ar9287_live_tx_permit)(void *,const struct ar9287_tx_plan *,
-                                    const struct ar9287_fresh_beacon *);
+/* Complete first physical auth-frame transaction, no recurring TX.
+ * Explicit GB operator confirmation, exact fresh physical beacon,
+ * factory OLPC + bounded power table, cold activation and isolated DMA.
+ * ACK confirms only the frame, never association or internet access. */
+struct ar9287_ini_trace;
+struct ar9287_phy_trace;
 enum ar9287_tx_result ar9287_pci_tx_auth(const struct ar9287_rom *,
-    const struct ar9287_fresh_beacon *,unsigned chain,unsigned power,
-    unsigned sequence,unsigned airtime,ar9287_live_tx_permit,void *,
+    const struct ar9287_fresh_beacon *,unsigned confirmed_gb,
+    unsigned sequence,struct ar9287_ini_trace *,struct ar9287_phy_trace *,
     struct ar9287_tx_trace *);
 #endif

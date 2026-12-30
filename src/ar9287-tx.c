@@ -304,7 +304,9 @@ int ar9287_tx_reg_writable(const struct ar9287_tx_plan *p,unsigned master,
 int ar9287_tx_pcu_ready(uint32_t diag,uint32_t cr,uint32_t rxdp,uint32_t filter){
     /* AR_DIAG_RX_DIS/ABORT prevent incoming ACK frames; do not
      * confuse automatic ACK generation (bit 1) with ACK reception.
-     * No host receive buffer or filter is enabled in this transaction. */
+     * No host receive buffer or filter is enabled in this transaction.
+     * AR_CR_RXD (bit 5) is a stop command, not RXE: ath9k polls
+     * bit 2 only after issuing RXD. Accept a stopped 0x20 readback. */
     return diag!=UINT32_MAX&&cr!=UINT32_MAX&&
-        (diag&0x327000ffu)==0x1eu&&!(cr&0x24u)&&!rxdp&&!filter;
+        (diag&0x327000ffu)==0x1eu&&!(cr&4u)&&!rxdp&&!filter;
 }

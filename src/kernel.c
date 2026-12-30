@@ -22,6 +22,7 @@
 #include "bcm57785-control.h"
 #include "ar9287-eeprom.h"
 #include "ar9287-scan.h"
+#include "ar9287-tx.h"
 #include "ninja-tls.h"
 #include "entropy.h"
 #define MULTIBOOT2_MAGIC 0x36d76289U
@@ -538,6 +539,14 @@ static void shell_wifiscan(void){
         field("PASSIVE BEACONS ACCEPTED: ",wifi_results.accepted);
         field("DROPPED: ",wifi_results.dropped);field("NETWORKS: ",wifi_results.count);
         field("LIMITED RX CHANNELS: ",wifi_results.saturated);
+        for(unsigned i=0;i<wifi_results.count;i++){
+            const struct ar9287_ap *ap=&wifi_results.aps[i];
+            logstr("AP ");logdec(i+1);logstr(" CH ");logdec(ap->channel);logstr(" ");
+            for(unsigned j=0;j<ap->ssid_len;j++){
+                unsigned c=ap->ssid[j];emit(c>=32&&c<=126?(char)c:'?');
+            }
+            emit('\n');
+        }
     }else logstr("NO COMPLETED LIVE SURVEY; USE DESKTOP WI-FI SCAN\n");
 }
 
@@ -751,6 +760,44 @@ static int number(const char *s,unsigned *n){
     unsigned v=0;
     while(*s){if(*s<'0'||*s>'9'||v>1000)return 0;v=v*10+(unsigned)(*s++-'0');}
     *n=v;return 1;
+}
+/* Explicit, one-shot first-frame operation, not a connection attempt.
+ * No automatic country inference, no password, no arbitrary frame. */
+static void shell_wifitx(char *args){
+    char *country=next_word(&args);unsigned index;
+    if(!country||!equal(country,"gb")||!number(next_word(&args),&index)||!index||next_word(&args)){
+        logstr("USAGE: WIFITX GB AP-NUMBER (UK, OWN NETWORK ONLY)\n");return;
+    }
+    if(wifi_software_disabled||wifi_campaign.state!=AR_CAMPAIGN_DONE||index>wifi_results.count){
+        logstr("WIFITX REFUSED: NO COMPLETED ENABLED PHYSICAL SURVEY\n");return;
+    }
+    const struct ar9287_ap *ap=&wifi_results.aps[index-1];
+    struct ar9287_first_tx_power power;
+    if(!ap->ssid_len||!ap->wpa2_psk_ccmp||!ar9287_first_tx_power(&wifi_cached_rom,ap->channel,1,&power)){
+        logstr("WIFITX REFUSED: SELECTED AP OR FACTORY/REGULATORY POWER PLAN\n");return;
+    }
+    struct wpa2_join_peer peer={.ssid_len=ap->ssid_len,.channel=ap->channel};
+    for(unsigned i=0;i<6;i++){peer.ap[i]=ap->bssid[i];peer.station[i]=wifi_cached_rom.mac[i];}
+    for(unsigned i=0;i<ap->ssid_len;i++)peer.ssid[i]=ap->ssid[i];
+    struct ar9287_fresh_beacon fresh;struct ar9287_phy_trace phy;
+    struct ar9287_rx_trace rx;struct ar9287_join_stage_trace join;
+    if(!ar9287_pci_fresh_beacon(&wifi_cached_rom,&peer,1,&fresh,&phy,&rx,&join)){
+        logstr("WIFITX REFUSED: SELECTED PEER FRESH BEACON OR MAC STAGING\n");
+        field("PHY PHASE: ",phy.phase);field("RX PHASE: ",rx.phase);
+        field("JOIN PHASE: ",join.phase);field("REG: ",join.detail.reg);
+        field("OBSERVED: ",join.detail.observed);return;
+    }
+    struct ar9287_ini_trace pt;struct ar9287_tx_trace tx;
+    enum ar9287_tx_result result=ar9287_pci_tx_auth(&wifi_cached_rom,&fresh,1,0,&pt,&phy,&tx);
+    field("POWER STAGE: ",pt.phase);field("POWER REG: ",pt.reg);field("POWER OBSERVED: ",pt.observed);
+    field("PHY PHASE: ",phy.phase);field("PHY REG: ",phy.reg);field("PHY OBSERVED: ",phy.observed);
+    field("TX PHASE: ",tx.phase);field("TX REG: ",tx.reg);field("TX OBSERVED: ",tx.observed);
+    field("TX STATUS1: ",tx.status1);field("TX STATUS9: ",tx.status9);
+    field("TX ISOLATED: ",tx.isolated);field("RF QUIET: ",tx.rf_quiet);
+    if(result==AR_TX_ACKED)logstr("PHYSICAL AUTH FRAME ACKED; NOT ASSOCIATED\n");
+    else if(result==AR_TX_NO_ACK)logstr("PHYSICAL AUTH FRAME COMPLETED WITHOUT ACK\n");
+    else logstr("WIFITX REFUSED; NO CONNECTION VERIFIED\n");
+    logstr("ONE FRAME ONLY; NO PASSWORD, WPA2 OR DHCP ATTEMPT\n");
 }
 static int hex_token(const char *s,uint32_t *out){
     if(!s)return 0;
@@ -1620,6 +1667,14 @@ static int desktop_wifi_step(void){
             field("NETWORKS: ",wifi_results.count);field("BEACONS ACCEPTED: ",wifi_results.accepted);
             field("DROPPED: ",wifi_results.dropped);field("LIST OVERFLOW: ",wifi_results.full);
             field("LIMITED RX CHANNELS: ",wifi_results.saturated);
+        for(unsigned i=0;i<wifi_results.count;i++){
+            const struct ar9287_ap *ap=&wifi_results.aps[i];
+            logstr("AP ");logdec(i+1);logstr(" CH ");logdec(ap->channel);logstr(" ");
+            for(unsigned j=0;j<ap->ssid_len;j++){
+                unsigned c=ap->ssid[j];emit(c>=32&&c<=126?(char)c:'?');
+            }
+            emit('\n');
+        }
         }
     }
     if(wifi_campaign.state==AR_CAMPAIGN_FAILED){
@@ -1890,6 +1945,7 @@ static void command_execute(char *line){
         if(!host||!path||next_word(&args)){logstr("USAGE: HTTPGET HOST /PATH\n");return;}
         shell_http(host,path,equal(cmd,"httpsget"));return;
     }
+    if(equal(cmd,"wifitx")){shell_wifitx(args);return;}
     if(equal(cmd,"tlsutc")){
         unsigned v[6];
         for(unsigned i=0;i<6;i++){
@@ -1933,7 +1989,7 @@ static void command_execute(char *line){
         return;
     }
     if(next_word(&args)){logstr("UNEXPECTED COMMAND ARGUMENT\n");return;}
-    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO BCMLINK BCMDMA BCMNET IPCONFIG PING NETSTAT DNS TCPCONNECT HTTPGET HTTPREAD HTTPSGET TLSUTC UDPSEND NETDOWN WIFIINFO WIFIROM WIFISCAN KEYMAP RNGINFO RNGSEED CANCEL ABOUT CLEAR HALT\n");
+    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO BCMLINK BCMDMA BCMNET IPCONFIG PING NETSTAT DNS TCPCONNECT HTTPGET HTTPREAD HTTPSGET TLSUTC UDPSEND NETDOWN WIFIINFO WIFIROM WIFISCAN WIFITX KEYMAP RNGINFO RNGSEED CANCEL ABOUT CLEAR HALT\n");
     else if(equal(cmd,"rnginfo"))shell_rnginfo();
     else if(equal(cmd,"rngseed"))shell_rngseed();
     else if(equal(cmd,"mem"))shell_memory();

@@ -379,7 +379,7 @@ static void ht20_power(void){
     struct ar9287_ini_io o={&m,ini_mock_safe,ini_mock_read,ini_mock_write,
         ini_mock_flush,ini_mock_delay,ini_mock_isolate};
     for(unsigned swapped=0;swapped<2;swapped++){
-        seed(&r,swapped);byte(&r,32,251);byte(&r,122,3);byte(&r,197,172);
+        seed(&r,swapped);byte(&r,32,251);byte(&r,33,9);byte(&r,122,3);byte(&r,197,172);
         for(unsigned c=0;c<2;c++)for(unsigned i=0;i<3;i++){
             byte(&r,198+120*c+40*i,30);byte(&r,208+120*c+40*i,100);
         }
@@ -399,6 +399,24 @@ static void ht20_power(void){
             byte(&r,at+3,edge[i]);byte(&r,at+4,255);byte(&r,at+6,255);
             for(unsigned j=8;j<16;j++)byte(&r,at+j,255);
         }
+        struct ar9287_first_tx_power first;
+        assert(!ar9287_first_tx_power(&r,1,0,&first));
+        assert(!ar9287_first_tx_power(&r,12,1,&first));
+        assert(ar9287_first_tx_power(&r,1,1,&first)&&first.count==12&&first.chain==1&&first.power==30);
+        assert(first.settings[2].reg==0xa398&&first.settings[2].mask==0x00fffc00&&
+            first.settings[2].value==30u<<16);
+        assert(first.settings[11].reg==0x993c&&first.settings[11].value==0x5e);
+        assert(!ar9287_first_tx_write_allowed(&first,0x832c,0,1));
+        assert(!ar9287_first_tx_write_allowed(&first,0x993c,0,0x7f));
+        ini_mock_seed(&m);m.regs[0x8048/4]=0x0200003e;m.regs[0xa398/4]=0x8000fc00;
+        assert(ar9287_first_tx_stage(&first,&o,&t)&&t.writes==12&&t.isolated);
+        assert(m.regs[0xa398/4]==0x801e0000&&m.regs[0x993c/4]==0x5e);
+        for(unsigned fail=1;fail<=12;fail++){
+            ini_mock_seed(&m);m.regs[0x8048/4]=0x0200003e;m.lose_at=fail;
+            assert(!ar9287_first_tx_stage(&first,&o,&t)&&t.quarantine&&t.isolated);
+        }
+        ini_mock_seed(&m);m.regs[0x8048/4]=0x0200003e;m.ignore_reg=0x993c;
+        assert(!ar9287_first_tx_stage(&first,&o,&t)&&t.reg==0x993c&&t.quarantine);
         struct ar9287_ht20_power_table p;
         assert(ar9287_ht20_power_table(&r,1,1,0x30,40,&p));
         assert(p.mhz==2412&&p.chain==1&&p.ctl_group==0x30&&!memcmp(p.words,expected,sizeof(expected)));
@@ -955,6 +973,32 @@ static void cold_seed(struct phy_model *m,struct ar9287_rom *r,unsigned fault){
     m->reg[0x9c10/4]=m->reg[0x9c14/4]=65536;m->reg[0x9c18/4]=5120;
     m->reg[0xac10/4]=65536;m->reg[0xac14/4]=32768;m->reg[0xac18/4]=0u-1920;
 }
+struct first_action_fixture {struct phy_model *m;unsigned calls,refuse;};
+static int first_action(void *arg,const struct ar9287_phy_result *c){
+    struct first_action_fixture *f=arg;f->calls++;
+    assert(c->agc_done&&c->nf_done&&c->iq_factory&&!c->iq_done);
+    assert(f->m->reg[0x981c/4]==1&&!f->m->master&&!f->m->reg[0x832c/4]);
+    if(f->refuse)return f->refuse==2;
+    /* Model the physical executor's mandatory PHY deactivation. */
+    return p_write(f->m,0x981c,0);
+}
+static void first_phy(void){
+    struct phy_model m;struct ar9287_rom r;struct ar9287_phy_result cal;
+    struct ar9287_phy_trace t;struct ar9287_phy_io io={&m,p_safe,p_prepared,p_read,p_write,p_delay,p_isolate};
+    struct first_action_fixture a={.m=&m};
+    cold_seed(&m,&r,PHY_OK);
+    assert(ar9287_phy_first_tx(&r,6,&io,first_action,&a,&cal,&t)&&a.calls==1&&
+        t.phy_inactive&&t.isolated&&!t.quarantine&&!m.reg[0x981c/4]&&m.stop_count==1);
+    cold_seed(&m,&r,PHY_OK);a.calls=0;a.refuse=1;
+    assert(!ar9287_phy_first_tx(&r,6,&io,first_action,&a,&cal,&t)&&a.calls==1&&
+        t.phase==AR_PHY_TRANSMIT&&t.quarantine&&t.isolated&&!m.reg[0x981c/4]);
+    cold_seed(&m,&r,PHY_OK);a.calls=0;a.refuse=2;
+    assert(!ar9287_phy_first_tx(&r,6,&io,first_action,&a,&cal,&t)&&a.calls==1&&
+        t.quarantine&&t.isolated&&!m.reg[0x981c/4]);
+    cold_seed(&m,&r,PHY_NF_TIMEOUT);a.calls=0;a.refuse=0;
+    assert(!ar9287_phy_first_tx(&r,6,&io,first_action,&a,&cal,&t)&&!a.calls&&t.quarantine);
+    puts("PASS: first-frame active PHY handoff, calibration refusal and RF teardown");
+}
 static void cold_phy_executor(void){
     struct phy_model m;struct ar9287_rom r;struct ar9287_spur_plan s;
     cold_seed(&m,&r,PHY_OK);
@@ -1279,4 +1323,4 @@ static void reset_prepare(void){
     }
     puts("PASS: AR9287 inactive reset/PLL sequence, exact SREV and 13 refusal fixtures");
 }
-int main(void){beacons();handshake_rx();fresh_beacon();rings();board();ofdm_power();ofdm_table();olpc_reference();olpc_stage();ht20_power();mac_timing();station_stage();join_stage();ini_executor();radio();survey();executor();tail_pressure();channels();phy_executor();cold_phy_executor();acer_nf_fixture();cold_rx_session();series();campaign();consecutive_sessions();reset_prepare();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}
+int main(void){beacons();handshake_rx();fresh_beacon();rings();board();ofdm_power();ofdm_table();olpc_reference();olpc_stage();ht20_power();mac_timing();station_stage();join_stage();ini_executor();radio();survey();executor();tail_pressure();channels();phy_executor();cold_phy_executor();first_phy();acer_nf_fixture();cold_rx_session();series();campaign();consecutive_sessions();reset_prepare();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}

@@ -837,6 +837,74 @@ int ar9287_join_stage(const struct ar9287_rom *r,const struct wpa2_join_peer *p,
     if(!ar9287_station_stage(r,p->ap,0,o,&t->detail))return 0;
     t->phase=AR_JOIN_STAGED;return 1;
 }
+/* Independent first-frame policy, using factory OLPC exactly as the
+ * ath9k AR9287 EEPROM power setup does before periodic temperature
+ * compensation. Sources: Linux v6.12 eeprom_9287.c, ar9002_calib.c,
+ * ar9002_phy.h; regd.c world 1..11 and UK IR2030/7/1.
+ * No power estimate from noise/IQ, no fabricated detector sample. */
+int ar9287_first_tx_power(const struct ar9287_rom *r,unsigned ch,unsigned gb,
+    struct ar9287_first_tx_power *out){
+    struct ar9287_board b;struct ar9287_ht20_power_table table;
+    struct ar9287_olpc_reference ref[2];
+    if(!out||gb!=1||ch<1||ch>11||
+       !(ar9287_passive_mask(r)&(1u<<(ch-1)))||
+       !ar9287_board_decode(r,&b)||b.tx_mask!=3||
+       !ar9287_ht20_power_table(r,ch,1,0x30,20,&table)||
+       !ar9287_olpc_reference(r,ch,1,&ref[0])||!ar9287_olpc_reference(r,ch,2,&ref[1])||
+       !ref[0].temp_slope||ref[0].xpd_mask!=ref[1].xpd_mask)return 0;
+    struct ar9287_first_tx_power p={.channel=ch,.chain=1,.power=table.words[0]&63u};
+    unsigned n=0,gains=0;
+    for(int i=3;i>=0;i--)if(ref[0].xpd_mask&(1u<<i)){
+        if(n<3)gains|=(unsigned)i<<(16+2*n);
+        n++;
+    }
+    if(!n||p.power<=10||p.power>30)return 0;
+    p.settings[p.count++]=(struct ar9287_reg_setting){0xa258,0,0x003fc000,gains|((n-1u)<<14)};
+    for(unsigned i=0;i<2;i++){
+        p.settings[p.count++]=(struct ar9287_reg_setting){0xa270+0x1000*i,0,0x03000000,0x03000000};
+        /* Zero initial temperature delta, not a fake measured correction. */
+        p.settings[p.count++]=(struct ar9287_reg_setting){0xa398+0x1000*i,0,0x00fffc00,
+            (unsigned)ref[i].reference_half_dbm<<16};
+    }
+    static const unsigned regs[6]={0x9934,0x9938,0xa234,0xa238,0xa38c,0xa390};
+    for(unsigned i=0;i<6;i++)
+        p.settings[p.count++]=(struct ar9287_reg_setting){regs[i],0,0x3f3f3f3f,table.words[i]};
+    /* TPC enabled; per-rate + descriptor limits also remain in force. */
+    p.settings[p.count++]=(struct ar9287_reg_setting){0x993c,0,0x7f,0x40u|p.power};
+    *out=p;return 1;
+}
+int ar9287_first_tx_write_allowed(const struct ar9287_first_tx_power *p,
+    unsigned reg,uint32_t before,uint32_t after){
+    if(!p||p->count!=AR9287_FIRST_TX_SETTINGS||before==UINT32_MAX)return 0;
+    for(unsigned i=0;i<p->count;i++){
+        const struct ar9287_reg_setting *s=&p->settings[i];
+        if(reg==s->reg)return after==((before&~s->mask)|s->value);
+    }
+    return 0;
+}
+int ar9287_first_tx_stage(const struct ar9287_first_tx_power *p,
+    const struct ar9287_ini_io *o,struct ar9287_ini_trace *t){
+    if(!t)return 0;
+    *t=(struct ar9287_ini_trace){.phase=AR_INI_PREFLIGHT,.quarantine=1};
+    if(!p||p->count!=AR9287_FIRST_TX_SETTINGS||!o||!o->safe||!o->read||
+       !o->write||!o->flush||!o->isolate)return 0;
+    struct ini_exec x={o,t};
+    if(!ini_idle(&x,1)||!ini_check(&x,0x9860,0x10003,0))goto fail;
+    t->phase=AR_INI_BOARD;
+    for(unsigned i=0;i<p->count;i++){
+        const struct ar9287_reg_setting *s=&p->settings[i];t->index=i;
+        if(!ini_set(&x,s->reg,s->mask,s->value,0))goto fail;
+    }
+    t->phase=AR_INI_VERIFY;
+    for(unsigned i=0;i<p->count;i++){
+        const struct ar9287_reg_setting *s=&p->settings[i];t->index=i;
+        if(!ini_check(&x,s->reg,s->mask,s->value))goto fail;
+    }
+    if(!ini_idle(&x,1)||!o->isolate(o->ctx)||!ini_safe(&x))goto fail;
+    t->phase=AR_INI_DONE;t->isolated=1;t->quarantine=0;return 1;
+fail:
+    t->isolated=o->isolate(o->ctx)==1;return 0;
+}
 int ar9287_olpc_temp(const struct ar9287_olpc_reference *r,uint32_t detector,
                      unsigned fresh,uint32_t *field){
     if(!r||!field||fresh!=1||detector==UINT32_MAX||!(detector&1)||
@@ -1314,7 +1382,7 @@ struct phy_receive {
     struct ar9287_scan_result result;
 };
 static int phy_run(const struct ar9287_rom *rom,unsigned ch,const struct ar9287_phy_io *o,
-                   struct ar9287_phy_result *out,struct ar9287_phy_trace *t,int cold,struct phy_receive *receive){
+                   struct ar9287_phy_result *out,struct ar9287_phy_trace *t,int cold,struct phy_receive *receive,ar9287_first_tx_action transmit,void *txctx){
     if(!t)return 0;
     *t=(struct ar9287_phy_trace){.phase=AR_PHY_PREFLIGHT,.quarantine=1};
     struct ar9287_phy_result result={0};
@@ -1399,12 +1467,13 @@ static int phy_run(const struct ar9287_rom *rom,unsigned ch,const struct ar9287_
     if(!phy_set(&x,P_AGC,P_NF_ENABLE|P_NF_NO_UPDATE,0))goto fail;
     result.nf_done=1;
     t->phase=AR_PHY_IQ;
-    if(receive){
+    if(receive||transmit){
         /* Passive RX uses the EEPROM factory IQ correction, as board
          * setup in ath9k and athn does before asynchronous IQ measurement.
          * Dynamic calibration may remain busy until reception is running;
          * do not wait with the receiver blocked or claim live IQ done.
-         * Never use this passive-only certificate for TX or association. */
+         * Factory IQ is only for receive. The separate first-frame owner
+         * independently stages TX power; it must not call this TX calibration. */
         struct ar9287_board board;
         if(!ar9287_board_decode(rom,&board)||board.rx_mask!=mask||
            !phy_check(&x,P_IQ,P_IQ_START,0)||
@@ -1428,7 +1497,7 @@ static int phy_run(const struct ar9287_rom *rom,unsigned ch,const struct ar9287_
     if(!phy_set(&x,P_IQ,P_IQ_ENABLE,P_IQ_ENABLE)||!phy_idle(&x)||
        !phy_check(&x,P_AGC,P_CAL|P_NF|P_FILTER_CAL|P_NF_ENABLE|P_NF_NO_UPDATE,0)||
        !phy_check(&x,P_IQ,P_IQ_START|P_IQ_ENABLE,P_IQ_ENABLE)||!phy_safe(&x))goto fail;
-    if(receive)for(unsigned c=0;c<2;c++)if((mask&(1u<<c))&&
+    if(receive||transmit)for(unsigned c=0;c<2;c++)if((mask&(1u<<c))&&
        !phy_check(&x,P_IQ+0x1000*c,0x7ff,result.iq[c]))goto fail;
     if(cold){
         if(receive){
@@ -1437,8 +1506,13 @@ static int phy_run(const struct ar9287_rom *rom,unsigned ch,const struct ar9287_
                 ch,receive->dwell,&receive->result,receive->trace))goto fail;
             t->rx_verified=1;
         }
+        if(transmit){
+            t->phase=AR_PHY_TRANSMIT;
+            if(!transmit(txctx,&result)||!phy_check(&x,P_ACTIVE,1,0))goto fail;
+            activated=0;t->phy_inactive=1;
+        }
         t->phase=AR_PHY_DEACTIVATE;
-        if(!phy_cold_idle(&x)||!phy_cold_stop(&x))goto fail;
+        if(!phy_cold_idle(&x)||(activated&&!phy_cold_stop(&x)))goto fail;
         activated=0;t->phy_inactive=1;
     }
     if(o->isolate(o->ctx)!=1||!phy_safe(&x))goto fail;
@@ -1460,13 +1534,18 @@ fail:
 }
 int ar9287_phy_run(const struct ar9287_rom *rom,unsigned ch,const struct ar9287_phy_io *o,
                    struct ar9287_phy_result *out,struct ar9287_phy_trace *t){
-    return phy_run(rom,ch,o,out,t,0,0);
+    return phy_run(rom,ch,o,out,t,0,0,0,0);
 }
 int ar9287_phy_cold_probe(const struct ar9287_rom *rom,unsigned ch,const struct ar9287_phy_io *o,
                           struct ar9287_phy_result *out,struct ar9287_phy_trace *t){
-    return phy_run(rom,ch,o,out,t,1,0);
+    return phy_run(rom,ch,o,out,t,1,0,0,0);
 }
 
+int ar9287_phy_first_tx(const struct ar9287_rom *rom,unsigned ch,const struct ar9287_phy_io *o,
+    ar9287_first_tx_action action,void *ctx,struct ar9287_phy_result *out,struct ar9287_phy_trace *t){
+    if(!action)return 0;
+    return phy_run(rom,ch,o,out,t,1,0,action,ctx);
+}
 int ar9287_phy_rx_session(const struct ar9287_rom *rom,unsigned ch,const struct ar9287_phy_io *phy,
     const struct ar9287_rx_io *rx,const struct ar9287_rx_burst *b,const struct ar9287_rx_desc *d,
     const uint8_t *const *buf,unsigned dwell,struct ar9287_phy_result *cal,struct ar9287_phy_trace *pt,
@@ -1477,7 +1556,7 @@ int ar9287_phy_rx_session(const struct ar9287_rom *rom,unsigned ch,const struct 
     if(!out||!cal||!rx||!rx->guard||!rx->read||!rx->write||!rx->set_master||
        !rx->drained||!rx->arena||!rx->wait||!plan_valid(b)||!d||!buf||!dwell||dwell>500)return 0;
     struct phy_receive r={.io=rx,.burst=b,.desc=d,.buffers=buf,.dwell=dwell,.trace=rt};
-    if(!phy_run(rom,ch,phy,cal,pt,1,&r)){
+    if(!phy_run(rom,ch,phy,cal,pt,1,&r,0,0)){
         rt->quarantine=1;return 0;
     }
     *out=r.result;return 1;

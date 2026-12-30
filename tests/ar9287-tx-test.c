@@ -132,7 +132,8 @@ static void handshake_tx(void){
 static void aperture(void){
     struct ar9287_tx_plan p=plan();
     assert(ar9287_tx_pcu_ready(0x1e,0,0,0));
-    assert(ar9287_tx_pcu_ready(0x1e,0x20u<<1,0,0));
+    assert(ar9287_tx_pcu_ready(0x1e,0x20,0,0)); /* RXD stopped */
+    assert(!ar9287_tx_pcu_ready(0x1e,0x24,0,0)); /* RXE still set */
     assert(!ar9287_tx_pcu_ready(0x0200003e,0,0,0)); /* passive */
     assert(!ar9287_tx_pcu_ready(0x1c,0,0,0)); /* auto ACK */
     assert(!ar9287_tx_pcu_ready(0x1a,0,0,0)); /* auto CTS */

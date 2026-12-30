@@ -156,6 +156,23 @@ int ar9287_join_stage(const struct ar9287_rom *,const struct wpa2_join_peer *,
 /* Exact register/value allowlist for physical pre-association staging. */
 int ar9287_join_write_allowed(const struct wpa2_join_peer *,unsigned,uint32_t,uint32_t);
 
+/* One factory-reference bootstrap frame only. Explicit operator GB
+ * selection, exact Acer world EEPROM profile, channels 1..11, chain 0,
+ * ETSI per-mode CTLs and a conservative 10 dBm EIRP ceiling. No
+ * automatic country detection, no periodic traffic or reconnect grant.
+ * Temperature compensation starts at zero for the FIRST frame (the
+ * detector measures transmitted RF); subsequent frames need live samples. */
+#define AR9287_FIRST_TX_SETTINGS 12u
+struct ar9287_first_tx_power {
+    unsigned channel,chain,power,count;
+    struct ar9287_reg_setting settings[AR9287_FIRST_TX_SETTINGS];
+};
+int ar9287_first_tx_power(const struct ar9287_rom *,unsigned channel,
+    unsigned confirmed_gb,struct ar9287_first_tx_power *);
+int ar9287_first_tx_stage(const struct ar9287_first_tx_power *,
+    const struct ar9287_ini_io *,struct ar9287_ini_trace *);
+int ar9287_first_tx_write_allowed(const struct ar9287_first_tx_power *,
+    unsigned,uint32_t,uint32_t);
 /* Fresh, valid detector sample only; return masked signed 6-bit compensation.
  * The caller must establish sample freshness. Does not write hardware. */
 int ar9287_olpc_temp(const struct ar9287_olpc_reference *,uint32_t detector,
@@ -252,7 +269,7 @@ struct ar9287_phy_io {
 enum ar9287_phy_phase {
     AR_PHY_PREFLIGHT=1,AR_PHY_RF_BUS,AR_PHY_TUNE,AR_PHY_RELEASE,
     AR_PHY_SLOPE,AR_PHY_AGC,AR_PHY_NF,AR_PHY_IQ,AR_PHY_DONE,
-    AR_PHY_SPUR,AR_PHY_ACTIVATE,AR_PHY_DEACTIVATE,AR_PHY_RECEIVE
+    AR_PHY_SPUR,AR_PHY_ACTIVATE,AR_PHY_DEACTIVATE,AR_PHY_RECEIVE,AR_PHY_TRANSMIT
 };
 struct ar9287_phy_trace {
     unsigned phase,reg,rf_released,isolated,quarantine,phy_inactive,rx_verified;
@@ -272,6 +289,15 @@ int ar9287_phy_run(const struct ar9287_rom *,unsigned,const struct ar9287_phy_io
  * A snapshot from this probe does not authorize a later DMA session. */
 int ar9287_phy_cold_probe(const struct ar9287_rom *,unsigned,const struct ar9287_phy_io *,
                           struct ar9287_phy_result *,struct ar9287_phy_trace *);
+/* Cold activation with factory receive IQ and measured AGC/NF.
+ * Callback is invoked only while PHY is active and TX chain/DMA blocked.
+ * It must independently verify staged TX power and return with PHY
+ * inactive, auto TX blocked and BME off; failure preserves quarantine.
+ * Factory receive IQ is NOT a transmit-power calibration. */
+typedef int (*ar9287_first_tx_action)(void *,const struct ar9287_phy_result *);
+int ar9287_phy_first_tx(const struct ar9287_rom *,unsigned,
+    const struct ar9287_phy_io *,ar9287_first_tx_action,void *,
+    struct ar9287_phy_result *,struct ar9287_phy_trace *);
 /* Caller must supply a separately verified passive regional/board
  * channel mask, not merely EEPROM candidate channels. No UI caller yet. */
 int ar9287_pci_phy_probe(const struct ar9287_rom *,unsigned,unsigned,
@@ -343,8 +369,8 @@ struct ar9287_fresh_beacon {
 /* One new passive selected-peer capture after a completed isolated
  * survey, using a separate pinned arena, followed by isolated station
  * and timing staging. No transmit permission.
- * Caller owns software radio enable and current generation; no UI
- * invocation yet. A future active backend must independently check
+ * Caller owns software radio enable and current generation. The
+ * active backend must independently check
  * age, peer, generation, ownership and active regulatory permission. */
 int ar9287_pci_fresh_beacon(const struct ar9287_rom *,const struct wpa2_join_peer *,
     uint64_t,struct ar9287_fresh_beacon *,struct ar9287_phy_trace *,struct ar9287_rx_trace *,
