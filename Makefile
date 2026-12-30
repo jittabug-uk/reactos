@@ -8,12 +8,12 @@ LWIP_INCLUDES := -Inetport -I$(LWIP_DIR)/include
 LWIP_SRC := $(wildcard $(LWIP_DIR)/core/*.c $(LWIP_DIR)/core/ipv4/*.c) $(LWIP_DIR)/netif/ethernet.c
 LWIP_HEADERS := $(shell find $(LWIP_DIR)/include -type f -name '*.h')
 LWIP_OBJS := $(patsubst $(LWIP_DIR)/%.c,$(BUILD)/lwip/%.o,$(LWIP_SRC))
-OBJS := $(BUILD)/boot.o $(BUILD)/interrupts.o $(BUILD)/kernel.o $(BUILD)/report.o $(BUILD)/console.o $(BUILD)/logo.o $(BUILD)/memory.o $(BUILD)/vm.o $(BUILD)/devices.o $(BUILD)/pci.o $(BUILD)/ata.o $(BUILD)/ahci.o $(BUILD)/partition.o $(BUILD)/volume.o $(BUILD)/fat32.o $(BUILD)/ntfs_recipe.o $(BUILD)/ntfs.o $(BUILD)/logstore.o $(BUILD)/install.o $(BUILD)/desktop.o $(BUILD)/browser.o $(BUILD)/apps.o $(BUILD)/rtc.o $(BUILD)/usb.o $(BUILD)/usb-hub.o $(BUILD)/fatread.o $(BUILD)/storage.o $(BUILD)/network.o $(BUILD)/rtl8139.o $(BUILD)/rtl8139-pci.o $(BUILD)/bcm57785-rings.o $(BUILD)/bcm57785-control.o $(BUILD)/bcm57785-hw.o $(BUILD)/bcm57785-reset.o $(BUILD)/ar9287-eeprom.o $(BUILD)/ar9287-scan.o $(BUILD)/wpa2.o $(BUILD)/wifi-net.o $(BUILD)/https.o $(BUILD)/net-runtime.o $(LWIP_OBJS)
+OBJS := $(BUILD)/boot.o $(BUILD)/interrupts.o $(BUILD)/kernel.o $(BUILD)/report.o $(BUILD)/console.o $(BUILD)/logo.o $(BUILD)/memory.o $(BUILD)/vm.o $(BUILD)/devices.o $(BUILD)/pci.o $(BUILD)/ata.o $(BUILD)/ahci.o $(BUILD)/partition.o $(BUILD)/volume.o $(BUILD)/fat32.o $(BUILD)/ntfs_recipe.o $(BUILD)/ntfs.o $(BUILD)/logstore.o $(BUILD)/install.o $(BUILD)/desktop.o $(BUILD)/browser.o $(BUILD)/apps.o $(BUILD)/rtc.o $(BUILD)/usb.o $(BUILD)/usb-hub.o $(BUILD)/fatread.o $(BUILD)/storage.o $(BUILD)/network.o $(BUILD)/rtl8139.o $(BUILD)/rtl8139-pci.o $(BUILD)/bcm57785-rings.o $(BUILD)/bcm57785-control.o $(BUILD)/bcm57785-hw.o $(BUILD)/bcm57785-reset.o $(BUILD)/ar9287-eeprom.o $(BUILD)/ar9287-scan.o $(BUILD)/ar9287-tx.o $(BUILD)/wpa2.o $(BUILD)/wifi-net.o $(BUILD)/https.o $(BUILD)/net-runtime.o $(LWIP_OBJS)
 .PHONY: all test iso panic-iso clean
 all: $(BUILD)/kernel.elf
 $(BUILD):
 	mkdir -p $@
-$(BUILD)/%.o: src/%.c src/report.h src/console.h src/memory.h src/devices.h src/pci.h src/ata.h src/ahci.h src/partition.h src/volume.h src/fat32.h src/ntfs_recipe.h src/ntfs.h src/logstore.h src/install.h src/desktop.h src/browser.h src/apps.h src/rtc.h src/usb.h src/usb-hub.h src/fatread.h src/storage.h src/network.h src/rtl8139.h src/bcm57785-rings.h src/bcm57785-control.h src/bcm57785-hw.h src/bcm57785-reset.h src/ar9287-eeprom.h src/ar9287-scan.h src/ar9287-ini-data.h src/wpa2.h src/wifi-net.h src/https.h | $(BUILD)
+$(BUILD)/%.o: src/%.c src/report.h src/console.h src/memory.h src/devices.h src/pci.h src/ata.h src/ahci.h src/partition.h src/volume.h src/fat32.h src/ntfs_recipe.h src/ntfs.h src/logstore.h src/install.h src/desktop.h src/browser.h src/apps.h src/rtc.h src/usb.h src/usb-hub.h src/fatread.h src/storage.h src/network.h src/rtl8139.h src/bcm57785-rings.h src/bcm57785-control.h src/bcm57785-hw.h src/bcm57785-reset.h src/ar9287-eeprom.h src/ar9287-scan.h src/ar9287-tx.h src/ar9287-ini-data.h src/wpa2.h src/wifi-net.h src/https.h | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 $(BUILD)/lwip/%.o: $(LWIP_DIR)/%.c netport/lwipopts.h netport/arch/cc.h netport/freestanding/stdlib.h $(LWIP_HEADERS) | $(BUILD)
 	mkdir -p $(dir $@)
@@ -77,13 +77,15 @@ $(BUILD)/bcm57785-reset-test: tests/bcm57785-reset-test.c src/bcm57785-reset.c s
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/bcm57785-reset-test.c src/bcm57785-reset.c -o $@
 $(BUILD)/ar9287-eeprom-test: tests/ar9287-eeprom-test.c src/ar9287-eeprom.c src/ar9287-eeprom.h | $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/ar9287-eeprom-test.c src/ar9287-eeprom.c -o $@
+$(BUILD)/ar9287-tx-test: tests/ar9287-tx-test.c src/ar9287-tx.c src/ar9287-tx.h | $(BUILD)
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/ar9287-tx-test.c src/ar9287-tx.c -o $@
 $(BUILD)/ar9287-scan-test: tests/ar9287-scan-test.c src/ar9287-scan.c src/ar9287-scan.h src/ar9287-ini-data.h src/ar9287-eeprom.h src/wpa2.c src/wpa2.h | $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/ar9287-scan-test.c src/ar9287-scan.c src/wpa2.c -o $@
 $(BUILD)/browser-test: tests/browser-test.c src/browser.c src/browser.h | $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/browser-test.c src/browser.c -o $@
 $(BUILD)/wpa2-test: tests/wpa2-test.c src/wpa2.c src/wpa2.h | $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/wpa2-test.c src/wpa2.c -lcrypto -o $@
-test: $(BUILD)/wpa2-test $(BUILD)/browser-test $(BUILD)/ar9287-scan-test $(BUILD)/bcm57785-reset-test $(BUILD)/ar9287-eeprom-test $(BUILD)/bcm57785-hw-test $(BUILD)/bcm57785-control-test $(BUILD)/bcm57785-rings-test $(BUILD)/usb-hub-test $(BUILD)/rtl8139-test $(BUILD)/network-test $(BUILD)/appstore-test $(BUILD)/NINJAAPP.BIN $(BUILD)/fatread-test $(BUILD)/desktop-test $(BUILD)/install-test $(BUILD)/console-test $(BUILD)/logstore-test $(BUILD)/NINJALOG.BIN $(BUILD)/ntfs-test $(BUILD)/kernel.elf $(BUILD)/report-test $(BUILD)/memory-test $(BUILD)/partition-test $(BUILD)/fat32-test $(BUILD)/recipe-test
+test: $(BUILD)/ar9287-tx-test $(BUILD)/wpa2-test $(BUILD)/browser-test $(BUILD)/ar9287-scan-test $(BUILD)/bcm57785-reset-test $(BUILD)/ar9287-eeprom-test $(BUILD)/bcm57785-hw-test $(BUILD)/bcm57785-control-test $(BUILD)/bcm57785-rings-test $(BUILD)/usb-hub-test $(BUILD)/rtl8139-test $(BUILD)/network-test $(BUILD)/appstore-test $(BUILD)/NINJAAPP.BIN $(BUILD)/fatread-test $(BUILD)/desktop-test $(BUILD)/install-test $(BUILD)/console-test $(BUILD)/logstore-test $(BUILD)/NINJALOG.BIN $(BUILD)/ntfs-test $(BUILD)/kernel.elf $(BUILD)/report-test $(BUILD)/memory-test $(BUILD)/partition-test $(BUILD)/fat32-test $(BUILD)/recipe-test
 	cd third_party/lwip && sha256sum -c SOURCE-SHA256.txt
 	$(BUILD)/usb-hub-test
 	$(BUILD)/bcm57785-rings-test
@@ -92,6 +94,7 @@ test: $(BUILD)/wpa2-test $(BUILD)/browser-test $(BUILD)/ar9287-scan-test $(BUILD
 	$(BUILD)/bcm57785-reset-test
 	$(BUILD)/ar9287-eeprom-test
 	$(BUILD)/ar9287-scan-test
+	$(BUILD)/ar9287-tx-test
 	$(BUILD)/wpa2-test
 	$(BUILD)/network-test
 	$(BUILD)/rtl8139-test

@@ -2321,3 +2321,41 @@ than silently weaken verification or downgrade to HTTP. The next phase
 must integrate a freestanding, maintained crypto library and establish
 trusted entropy/time and roots before enabling the provider. No on-air
 or external HTTPS test, and no change to Ethernet/WLAN DMA authorization.
+
+### Build 85: guarded AR9287 transmit descriptor and queue model
+
+Add a freestanding single-frame TX foundation for the AR9287/AR9002
+descriptor layout: 96 hardware bytes in a 128-byte stride, distinct
+page-aligned 32-bit DMA addresses, one 6 Mbps OFDM rate/attempt, hardware
+FCS generation and no aggregation or cryptographic key programming.
+The only supported frame is a unicast open-system authentication request
+(transaction 1), built from an explicitly bound station and BSSID.
+This is the initial 802.11 management exchange used before WPA2, not a
+password transmission or proof of network authentication.
+
+An isolated callback executor checks ownership, queue/pointer idleness,
+coherent pinned DMA arena, active-channel regulatory authorization, exact
+calibrated per-rate power/chain/airtime, and RX/autonomous-TX isolation.
+It stages TXDP with BME off, enables a single queue, waits at most 50
+one-millisecond polls, verifies queue stop, clears BME and drains before
+reading completion, clears the pointer, and requires independent radio
+silence and PCI isolation. Descriptor/frame mutation, unexpected status,
+other queues starting, no completion and ownership loss quarantine the
+arena and invoke independent isolation; no further MMIO after detected
+guard loss. ACK and retry exhaustion are distinguished only after safe
+completion. The callback contract is not a production hardware backend.
+
+Reference register facts (independent implementation, no Linux source
+copied): Linux ath9k mac.h, reg.h, ar9002_mac.c and mac.c:
+https://codebrowser.dev/linux/linux/drivers/net/wireless/ath/ath9k/mac.h.html
+https://codebrowser.dev/linux/linux/drivers/net/wireless/ath/ath9k/reg.h.html
+
+Host sanitizer fixture covers exact descriptor/frame bytes, bad geometry,
+bad MAC/channel/chain/power/sequence, ACK, retry exhaustion, timeout,
+foreign queue, stale pointer, guard loss, failed bus master, bad
+completion, immutable data corruption and isolation refusal.
+The kernel links this module but no caller can arm it on physical hardware.
+No changes to the existing Ethernet, passive scanning, DMA or WPA2
+safety gates. Real TX power programming, regulatory active permission,
+physical queue/DCU setup, association exchange, WPA2 key installation and
+wireless data transmission remain required before enabling on-air TX.

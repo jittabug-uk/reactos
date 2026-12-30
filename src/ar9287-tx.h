@@ -1,0 +1,54 @@
+#ifndef NINJA_AR9287_TX_H
+#define NINJA_AR9287_TX_H
+#include <stdint.h>
+#define AR9287_AUTH_BYTES 30u
+#define AR9287_TX_QUEUE 0u
+#define AR9287_TX_POLLS 50u
+/* AR9002 96-byte hardware descriptor, padded to 128 bytes. */
+struct ar9287_tx_desc {
+    uint32_t link,data,ctl[12],status[10],pad[8];
+};
+struct ar9287_tx_plan {
+    uint32_t desc_phys,buf_phys;
+    uint8_t station[6],bssid[6],channel,chain,power;
+    uint16_t sequence,airtime;
+};
+/* Single open-system authentication request. No data, keys or arbitrary
+ * frames. Rate 6 Mbps OFDM; airtime/power/chain must be verified by backend. */
+int ar9287_tx_prepare(const struct ar9287_tx_plan *,struct ar9287_tx_desc *,
+                      uint8_t *frame);
+enum ar9287_tx_phase {
+    AR_TX_PREFLIGHT=1,AR_TX_STAGE,AR_TX_MASTER,AR_TX_START,AR_TX_WAIT,
+    AR_TX_STOP,AR_TX_ISOLATE,AR_TX_COMPLETE
+};
+enum ar9287_tx_result { AR_TX_REFUSED=0, AR_TX_ACKED=1, AR_TX_NO_ACK=2 };
+struct ar9287_tx_trace {
+    unsigned phase,reg,polls,quarantine,isolated,rf_quiet;
+    uint32_t observed,status1,status9;
+};
+/* MODEL ONLY: no physical backend is wired to this executor.
+ * guard independently certifies precise silicon, ownership, awake PHY,
+ * active-channel regulatory permission, RF switch, calibrated per-rate
+ * power, approved AP/rate/chain/airtime, configured queue/DCU, blocked
+ * RX/auto TX/interrupts and expected BME state on every call.
+ * arena certifies pinned separate below-4G DMA pages and coherent mappings.
+ * sync(to_device) orders and synchronizes DMA memory; sync(0) is called
+ * only after PCI isolation and drain. isolate must independently verify
+ * RF quiet and BME off without accessing unowned MMIO, even on failure.
+ * wait_ms is bounded, guarantees elapsed time. No reuse on quarantine. */
+struct ar9287_tx_io {
+    void *ctx;
+    int (*guard)(void *,const struct ar9287_tx_plan *,unsigned master);
+    int (*arena)(void *,const struct ar9287_tx_plan *,const struct ar9287_tx_desc *,const uint8_t *);
+    int (*read)(void *,unsigned,uint32_t *);
+    int (*write)(void *,unsigned,uint32_t);
+    int (*set_master)(void *,unsigned);
+    int (*drained)(void *);
+    int (*sync)(void *,unsigned);
+    int (*wait_ms)(void *);
+    int (*isolate)(void *);
+};
+enum ar9287_tx_result ar9287_tx_run(const struct ar9287_tx_plan *,
+    struct ar9287_tx_desc *,uint8_t *frame,
+    const struct ar9287_tx_io *,struct ar9287_tx_trace *);
+#endif
