@@ -87,6 +87,29 @@ static void password_tests(struct desktop *d){
     desktop_wifi_password_clear(d);password_bytes_clear(d);
     assert(p->state==WIFI_PASSWORD_CLOSED);
 }
+static uint64_t glyph_signature(char c){
+    uint64_t sig=0;
+    for(unsigned r=0;r<7;r++){
+        unsigned row=console_glyph_row(c,r);assert(row<32);
+        sig=(sig<<5)|row;
+    }
+    assert(!console_glyph_row(c,7));
+    return sig;
+}
+static void punctuation_tests(void){
+    /* All 32 printable ASCII punctuation characters. Each must have
+     * a nonempty, distinct glyph, especially versus literal '?'. */
+    const char symbols[]="!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
+    assert(strlen(symbols)==32);
+    for(unsigned i=0;i<32;i++){
+        uint64_t sig=glyph_signature(symbols[i]);
+        assert(sig);
+        for(unsigned j=0;j<i;j++)assert(sig!=glyph_signature(symbols[j]));
+        if(symbols[i]!='?')assert(sig!=glyph_signature('?'));
+    }
+    assert(!glyph_signature(' '));
+    puts("PASS: all 32 printable ASCII punctuation glyphs distinct, no question-mark substitutions");
+}
 static unsigned wifi_slash_pixels(struct desktop *d){
     const uint32_t *pixels=desktop_render(d);
     unsigned n=0;
@@ -129,6 +152,7 @@ static void wifi_indicator_tests(struct desktop *d){
     puts("PASS: Wi-Fi slash follows software policy or confirmed radio off, not connection or scan failure");
 }
 int main(void){
+    punctuation_tests();
     struct rtc_time t;
     assert(rtc_decode(2,0x23,0x59,0x58,&t)&&t.hour==23&&t.minute==59&&t.second==58);
     assert(rtc_decode(0,0x12,0,0,&t)&&t.hour==0);

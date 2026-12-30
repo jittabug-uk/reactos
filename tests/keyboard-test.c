@@ -11,6 +11,20 @@ static void shifted(enum keyboard_layout layout,unsigned key,int expected){
     assert(!d.shifts);
 }
 int main(void){
+    /* Every numeric-row shifted symbol and the punctuation keys shared
+     * by both layouts, including the exact quote/at-sign difference. */
+    const char us[]="!@#$%^&*()";
+    const int uk[]={ '!', '"', -1, '$', '%', '^', '&', '*', '(', ')' };
+    for(unsigned i=0;i<10;i++){
+        shifted(KEYBOARD_UK,0x02+i,uk[i]);
+        shifted(KEYBOARD_US,0x02+i,us[i]);
+    }
+    const unsigned common_codes[]={0x0c,0x0d,0x1a,0x1b,0x27,0x33,0x34,0x35};
+    const char common_symbols[]="_+{}:<>?";
+    for(unsigned i=0;i<sizeof(common_codes)/sizeof(common_codes[0]);i++){
+        shifted(KEYBOARD_UK,common_codes[i],common_symbols[i]);
+        shifted(KEYBOARD_US,common_codes[i],common_symbols[i]);
+    }
     shifted(KEYBOARD_UK,0x28,'@');
     shifted(KEYBOARD_UK,0x03,'"');
     shifted(KEYBOARD_UK,0x2b,'~');

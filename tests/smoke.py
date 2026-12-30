@@ -161,7 +161,23 @@ with (out/"qemu.log").open("wb") as qlog:
                     if "QMP" not in hello:raise RuntimeError("invalid QMP greeting")
                     qmp_call(io,"qmp_capabilities")
                     send_command(io,"help")
-                    wait_markers(q,["NINJA> help","COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO BCMLINK BCMDMA BCMNET IPCONFIG PING NETSTAT DNS TCPCONNECT HTTPGET HTTPREAD HTTPSGET UDPSEND NETDOWN WIFIINFO WIFIROM WIFISCAN CANCEL ABOUT CLEAR HALT"],10)
+                    wait_markers(q,["NINJA> help","COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO BCMLINK BCMDMA BCMNET IPCONFIG PING NETSTAT DNS TCPCONNECT HTTPGET HTTPREAD HTTPSGET UDPSEND NETDOWN WIFIINFO WIFIROM WIFISCAN KEYMAP CANCEL ABOUT CLEAR HALT"],10)
+                    # Exercise the guest's real PS/2 layout rather than only
+                    # the host decoder. Harmless unknown command: no writes.
+                    for layout,at_key,quote_key in (("uk","apostrophe","2"),("us","2","apostrophe")):
+                        start=len(content())
+                        send_command(io,"keymap "+layout)
+                        expected="KEYBOARD: UK (SHIFT + APOSTROPHE FOR @)" if layout=="uk" else "KEYBOARD: US (SHIFT + 2 FOR @)"
+                        wait_markers(q,[expected+"\nNINJA> "],10,start)
+                        start=len(content())
+                        for k in (at_key,quote_key,"1","4","5","6","7","8","9","0","semicolon","slash"):
+                            qmp_call(io,"send-key",{"keys":[{"type":"qcode","data":"shift"},{"type":"qcode","data":k}],"hold-time":70})
+                            time.sleep(.16)
+                        qmp_call(io,"send-key",{"keys":[{"type":"qcode","data":"ret"}],"hold-time":50})
+                        wait_markers(q,['@"!$%^&*():?\nUNKNOWN COMMAND. TYPE HELP.\nNINJA> '],10,start)
+                    start=len(content())
+                    send_command(io,"keymap uk")
+                    wait_markers(q,["KEYBOARD: UK (SHIFT + APOSTROPHE FOR @)"],10,start)
                     # The QEMU machine has no matching Acer Broadcom controller.
                     # Explicit probe must refuse rather than touch another NIC.
                     start=len(content())

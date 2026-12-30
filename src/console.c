@@ -31,7 +31,24 @@ static uint8_t glyph(char c, unsigned r) {
       case '>': return (uint8_t)(16u >> (r<=3?r:6-r));
       case '<': return (uint8_t)(2u << (r<=3?r:6-r));
       case ',': return r==5?4:r==6?8:0;
+      /* Shared printable ASCII punctuation, including all shifted
+       * US/UK ASCII keys. Never use the fallback for a supported key. */
+      case '&': { static const uint8_t rows[7]={12,18,20,8,21,18,13}; return rows[r]; }
       case '@': { static const uint8_t rows[7]={14,17,23,21,23,16,14}; return rows[r]; }
+      case '#': { static const uint8_t rows[7]={10,10,31,10,31,10,10}; return rows[r]; }
+      case '$': { static const uint8_t rows[7]={4,15,20,14,5,30,4}; return rows[r]; }
+      case '*': { static const uint8_t rows[7]={0,21,14,31,14,21,0}; return rows[r]; }
+      case ';': { static const uint8_t rows[7]={0,4,0,0,4,4,8}; return rows[r]; }
+      case '\'': { static const uint8_t rows[7]={4,4,8,0,0,0,0}; return rows[r]; }
+      case '"': { static const uint8_t rows[7]={10,10,0,0,0,0,0}; return rows[r]; }
+      case '\\': { static const uint8_t rows[7]={16,16,8,4,2,1,1}; return rows[r]; }
+      case '|': { static const uint8_t rows[7]={4,4,4,4,4,4,4}; return rows[r]; }
+      case '~': { static const uint8_t rows[7]={0,0,9,22,0,0,0}; return rows[r]; }
+      case '^': { static const uint8_t rows[7]={4,10,17,0,0,0,0}; return rows[r]; }
+      case '`': { static const uint8_t rows[7]={8,4,0,0,0,0,0}; return rows[r]; }
+      case '{': { static const uint8_t rows[7]={3,4,4,8,4,4,3}; return rows[r]; }
+      case '}': { static const uint8_t rows[7]={24,4,4,2,4,4,24}; return rows[r]; }
+      case '?': { static const uint8_t rows[7]={14,17,2,4,4,0,4}; return rows[r]; }
       case '%': { static const uint8_t rows[7]={25,26,2,4,8,11,19}; return rows[r]; }
       default: return r==0?14:r==1?17:r==2?2:r==3||r==4||r==6?4:0;
     }

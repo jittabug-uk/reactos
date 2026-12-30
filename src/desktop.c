@@ -548,9 +548,9 @@ static void draw_storage(const struct desktop *d,int x,int y,int w,int h){
     }
     label(d,x+18,y+h-20,v->message,1,MUTED);
 }
-/* Browser URLs and documents are case-sensitive; the original diagnostic
- * font uppercases letters. Keep that font intact and draw browser text
- * with independent lowercase and URL punctuation glyphs. */
+/* Browser URLs and documents retain lowercase letters. All punctuation
+ * is shared with the console and desktop so a typed symbol looks the
+ * same everywhere. */
 static uint8_t web_glyph(unsigned c,unsigned r){
     static const uint8_t lower[26][7]={
         {0,0,14,1,15,17,15},{16,16,22,25,17,17,30},{0,0,14,17,16,17,14},
@@ -564,17 +564,6 @@ static uint8_t web_glyph(unsigned c,unsigned r){
         {0,0,17,17,15,1,14},{0,0,31,2,4,8,31}
     };
     if(c>='a'&&c<='z')return lower[c-'a'][r];
-    static const struct {char c;uint8_t row[7];} punctuation[]={
-        {'&',{12,18,20,8,21,18,13}},{'@',{14,17,23,21,23,16,14}},
-        {'#',{10,10,31,10,31,10,10}},{'$',{4,15,20,14,5,30,4}},
-        {'*',{0,21,14,31,14,21,0}},{';',{0,4,0,0,4,4,8}},
-        {'\'',{4,4,8,0,0,0,0}},{'"',{10,10,0,0,0,0,0}},
-        {'\\',{16,16,8,4,2,1,1}},{'|',{4,4,4,4,4,4,4}},
-        {'~',{0,0,9,22,0,0,0}},{'^',{4,10,17,0,0,0,0}},
-        {'`',{8,4,0,0,0,0,0}},{'{',{3,4,4,8,4,4,3}},{'}',{24,4,4,2,4,4,24}}
-    };
-    for(unsigned i=0;i<sizeof(punctuation)/sizeof(punctuation[0]);i++)
-        if(c==(unsigned char)punctuation[i].c)return punctuation[i].row[r];
     return console_glyph_row((char)c,r);
 }
 static void web_label(const struct desktop *d,int x,int y,const char *s,uint32_t color){

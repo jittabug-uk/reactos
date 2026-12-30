@@ -2543,3 +2543,24 @@ Host regressions exercise raw Set-1 UK and US scan codes, Shift/Caps
 Lock, extended keys, @, the extra ISO key, unsupported non-ASCII,
 and red-slash/scan/password gating independently of RF GPIO. The
 physical keyboard and software toggle still require testing on Acer.
+
+### Build 91: complete printable ASCII punctuation rendering
+
+The physical user reported shifted keys appearing as question marks.
+The shared console/desktop font was missing 14 punctuation glyphs
+which the browser previously had privately. The decoder could already
+return valid ASCII while the console substituted its fallback glyph.
+Move all these glyphs to the shared font so shell, Notes and browser
+agree, and explicitly define the literal question mark. There is no
+change to the keyboard layout, password bytes, Ethernet or live Wi-Fi
+driver. UK non-ASCII pound/not signs are still outside the ASCII input
+ABI; do not inject substitute characters into passwords.
+
+Regression checks verify all 32 printable ASCII punctuation glyphs
+are nonempty and pairwise distinct, and that every supported shifted
+numeric/punctuation key in both UK and US layouts decodes correctly.
+Build 90 CI: build, desktop, install/deployment and persistence passed
+(12 of 16 jobs); four normal-boot jobs all refused at the stale exact
+HELP marker because KEYMAP was added. Update that marker and exercise
+actual PS/2 UK and US shifted input plus layout switching in the full
+QEMU smoke test before the existing hardware/storage/network checks.
