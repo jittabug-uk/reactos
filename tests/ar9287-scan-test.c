@@ -112,6 +112,7 @@ static int ini_mock_read(void *v,unsigned r,uint32_t *out){
 static int ini_mock_write(void *v,unsigned r,uint32_t w){
     struct ini_mock *m=v;
     assert(ini_mock_safe(m)&&r<0xe000&&!(r&3)&&!m->pending_analog);
+    assert(r!=0x4060&&r!=0x4064);
     /* No intermediate writes are permitted to activate RF, DMA or IRQ. */
     if(r==0x981c||r==0x000c||r==0x8240||r==0x832c||
        r==0x402c||r==0x4030||r==0x4034||r==0x403c)assert(!w);
@@ -145,7 +146,7 @@ static void ini_executor(void){
     for(unsigned swapped=0;swapped<2;swapped++){
         seed(&r,swapped);ini_mock_seed(&m);
         assert(ar9287_ini_prepare(&r,&o,&t)&&t.phase==AR_INI_DONE&&
-            t.isolated&&!t.quarantine&&t.writes==746&&t.overrides==6);
+            t.isolated&&!t.quarantine&&t.writes==744&&t.overrides==6&&t.skipped==2);
         assert(m.writes==t.writes&&m.analog_delays>40&&m.isolates==1);
         assert(m.regs[0x9964/4]==0x99aabbcc&&m.regs[0x99a4/4]==3&&
             m.regs[0xa39c/4]==3&&m.regs[0x9804/4]==0x3c0&&
@@ -162,13 +163,26 @@ static void ini_executor(void){
     ini_mock_seed(&m);m.fail_delay=1;
     assert(!ar9287_ini_prepare(&r,&o,&t)&&t.phase==AR_INI_TABLE&&t.index==0&&t.isolated);
     /* Losing the guard on ANY write must prohibit all further MMIO. */
-    for(unsigned i=1;i<=746;i++){
+    for(unsigned i=1;i<=744;i++){
         ini_mock_seed(&m);m.lose_at=i;
         assert(!ar9287_ini_prepare(&r,&o,&t)&&m.writes==i&&t.quarantine&&t.isolated&&m.isolates>=1);
     }
+    struct ar9287_board b;
+    assert(ar9287_board_decode(&r,&b));
+    for(unsigned i=0;i<ar9287_ini_count();i++){
+        struct ar9287_reg_setting s;
+        assert(ar9287_ini_setting(i,&s));
+        if(s.reg==0x4060||s.reg==0x4064)continue;
+        assert(ar9287_ini_write_allowed(&b,s.reg)&&s.reg<0xe000&&
+               ((0x3f93u>>(s.reg>>12))&1u));
+    }
+    assert(ar9287_ini_write_allowed(&b,0xd384)&&ar9287_ini_write_allowed(&b,0xb20c));
+    assert(!ar9287_ini_write_allowed(&b,0x4060)&&!ar9287_ini_write_allowed(&b,0x4064)&&
+        !ar9287_ini_write_allowed(&b,0x404c)&&!ar9287_ini_write_allowed(&b,0x2000)&&
+        !ar9287_ini_write_allowed(&b,0x0840)&&!ar9287_ini_write_allowed(&b,0xe000));
     ini_mock_seed(&m);r.valid=0;
     assert(!ar9287_ini_prepare(&r,&o,&t)&&!m.writes);
-    puts("PASS: AR9287 inactive INI/board staging, 711 table words, 746 guard-loss fixtures; no physical backend");
+    puts("PASS: AR9287 inactive INI/board staging, 711 table words, 744 guard-loss fixtures; no live RF");
 }
 static void board(void){
     struct ar9287_rom r;struct ar9287_board a,b;

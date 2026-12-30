@@ -39,7 +39,7 @@ enum desktop_wifi_state {
     DESKTOP_WIFI_ABSENT,DESKTOP_WIFI_NO_ROM,DESKTOP_WIFI_RADIO_OFF,
     DESKTOP_WIFI_RADIO_UNKNOWN,DESKTOP_WIFI_BACKEND_PENDING,
     DESKTOP_WIFI_SCANNING,DESKTOP_WIFI_RESULTS,DESKTOP_WIFI_RESET_READY,
-    DESKTOP_WIFI_RESET_REFUSED,DESKTOP_WIFI_FAILED
+    DESKTOP_WIFI_RESET_REFUSED,DESKTOP_WIFI_INI_READY,DESKTOP_WIFI_INI_REFUSED,DESKTOP_WIFI_FAILED
 };
 /* A snapshot of verified driver state; no widget manipulates hardware.
  * Only a completed, isolated survey may be published as RESULTS. */
@@ -48,6 +48,7 @@ struct desktop_wifi {
     unsigned candidates,offset;
     struct ar9287_scan_result results;
     struct ar9287_reset_trace reset;
+    struct ar9287_ini_trace ini;
     int open;
 };
 struct desktop {

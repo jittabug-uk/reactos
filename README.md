@@ -1979,3 +1979,31 @@ The physical backend is deliberately NOT registered: the extended
 MMIO mapping, full board/power/spur setup and live RF/DMA authorization
 remain prerequisites. No actual Wi-Fi RX, SSID detection, association
 or HTTPS success is claimed. Existing Ethernet and HTTP paths unchanged.
+
+### Build 76: physical inactive AR9287 INI bridge
+
+Build 75 passed all 16 CI jobs. After a verified same-boot reset, a
+desktop Scan request may now stage the AR9287 1.2/Acer INI and EEPROM
+board settings on the exact physical device. No new PCI enumeration,
+EEPROM read or separate physical test is required. The physical bridge
+uses the exact successful reset token, rechecks BAR and subsystem,
+PCI command, D0, interrupt isolation, pending traffic, RTC/PLL,
+inactive PHY/TX/RX and RF-silent input direction/level on every access.
+The extended temporary UC mapping covers 0xe000 bytes with writable
+pages 0,1,4,7,8,9,A,B,C,D; every page and split entry is verified,
+and the actual register writes are restricted to upstream table or
+explicit board/initialization registers. No EEPROM aperture writes.
+Preserve firmware-selected GPIO muxes 0x4060/0x4064 rather than replay
+those two common-table values, preventing changes to platform radio
+routing. The adjusted host model tests 744 writes and all write-position
+ownership failures, exact register/page allowlist, ignored writes and
+native/swapped board fixtures. QEMU tests the temporary page mapping
+without accessing nonexistent PCI hardware; absent-device desktop
+smoke must not attempt INI. Real hardware success remains unverified.
+The desktop shows INI staging or first refusal phase/index/register.
+No PHY activation, RF calibration, wireless DMA, SSID results or
+association is authorized yet. The working Ethernet path is unchanged.
+The remaining live-scan work is validated spur/power handling, PHY
+activation/calibration, regulatory permission, a physically isolated
+RX arena/backend and verified survey publication. Hold physical tests
+until the consolidated ISO.

@@ -101,8 +101,8 @@ int vm_mmio_bcm_run_valid(uint64_t base){
 }
 static volatile uint8_t *map_mmio(uint64_t base,uint32_t length,int writable,int ar9287,int bcm){
     struct mmio_slot *slot=bcm==2?&bcm_run_mmio:&temporary_mmio;
-    if(!length||length>(writable?8192u:0xa000u)||
-       ((ar9287||bcm)&&((base&0xffffu)||length!=0xa000u||writable))||base<UINT64_C(0x80000000)||base>=PMM_LOW_LIMIT||
+    if(!length||length>(writable?8192u:ar9287==2?0xe000u:0xa000u)||
+       ((ar9287||bcm)&&((base&0xffffu)||length!=(ar9287==2?0xe000u:0xa000u)||writable))||base<UINT64_C(0x80000000)||base>=PMM_LOW_LIMIT||
        length>PMM_LOW_LIMIT-base||slot->count||!pat_uc_confirmed())return NULL;
     uint64_t start=base&~UINT64_C(4095),end=(base+length+4095)&~UINT64_C(4095);
     for(uint64_t a=start;a<end;a+=4096)if(pmm_was_usable(a))return NULL;
@@ -117,7 +117,8 @@ static volatile uint8_t *map_mmio(uint64_t base,uint32_t length,int writable,int
         uint64_t *t=(uint64_t *)(uintptr_t)frame;
         for(unsigned n=0;n<512;n++){
             uint64_t a=block+(uint64_t)n*4096;
-            int page_write=writable||(ar9287&&(a==base+0x4000||a==base+0x7000))||(bcm==1&&a==base)||(bcm==2&&a>=base&&a<base+0x8000u);
+            unsigned wifi_page=(a>=base&&a<base+0xe000)?(unsigned)((a-base)>>12):16;
+            int page_write=writable||(ar9287==2&&((0x3f93u>>wifi_page)&1u))||(ar9287==1&&(a==base+0x4000||a==base+0x7000))||(bcm==1&&a==base)||(bcm==2&&a>=base&&a<base+0x8000u);
             t[n]=a|((a>=start&&a<end)?(UINT64_C(0x19)|(page_write?2u:0u)):UINT64_C(3));
         }
         slot->split[slot->count].entry=entry;
@@ -136,6 +137,21 @@ volatile uint8_t *vm_mmio_map(uint64_t base,uint32_t length){return map_mmio(bas
 volatile uint8_t *vm_mmio_map_rw(uint64_t base,uint32_t length){return map_mmio(base,length,1,0,0);}
 
 volatile uint8_t *vm_mmio_map_ar9287(uint64_t base){return map_mmio(base,0xa000,0,1,0);}
+/* INI table extends through page D. No writable EEPROM or unrelated
+ * pages. The caller must also enforce the exact register allowlist. */
+volatile uint8_t *vm_mmio_map_ar9287_ini(uint64_t base){return map_mmio(base,0xe000,0,2,0);}
+int vm_mmio_ar9287_ini_valid(uint64_t base){
+    const struct mmio_slot *s=&temporary_mmio;
+    if(s->count!=1||s->base!=base)return 0;
+    if((*s->split[0].entry&~UINT64_C(0x20))!=(s->split[0].frame|3u))return 0;
+    const uint64_t *pt=(const uint64_t *)(uintptr_t)s->split[0].frame;
+    for(unsigned i=0;i<14;i++){
+        uint64_t a=base+(uint64_t)i*4096;
+        uint64_t expected=a|0x19u|(((0x3f93u>>i)&1u)?2u:0u);
+        if((pt[(a>>12)&511]&~UINT64_C(0x60))!=expected)return 0;
+    }
+    return 1;
+}
 
 /* Only the MAC/MDIO page can be written; DMA and SRAM stay read-only. */
 volatile uint8_t *vm_mmio_map_bcm(uint64_t base){return map_mmio(base,0xa000,0,0,1);}
@@ -156,5 +172,10 @@ int vm_mmio_slots_test(void){
     vm_mmio_unmap();
     ok=ok&&vm_mmio_bcm_run_valid(first);
     vm_mmio_bcm_run_unmap();
-    return ok&&!vm_mmio_bcm_run_valid(first)&&pmm_free_count()==before;
+    ok=ok&&!vm_mmio_bcm_run_valid(first)&&pmm_free_count()==before;
+    if(!vm_mmio_map_ar9287_ini(first))return 0;
+    ok=ok&&vm_mmio_ar9287_ini_valid(first)&&!vm_mmio_ar9287_ini_valid(second)&&
+        !vm_mmio_map(second,4096);
+    vm_mmio_unmap();
+    return ok&&!vm_mmio_ar9287_ini_valid(first)&&pmm_free_count()==before;
 }

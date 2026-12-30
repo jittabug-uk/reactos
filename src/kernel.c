@@ -441,6 +441,9 @@ static struct ar9287_rom wifi_cached_rom;
 static unsigned wifi_rom_claimed,wifi_reset_claimed;
 static int wifi_reset_ready;
 static struct ar9287_reset_trace wifi_reset_trace;
+static unsigned wifi_ini_claimed;
+static int wifi_ini_ready;
+static struct ar9287_ini_trace wifi_ini_trace;
 static void shell_wifirom(void){
     if(wifi_cached_rom.valid){logstr("[OK] AR9287 EEPROM ALREADY CACHED THIS BOOT\n");return;}
     wifi_rom_claimed=1;
@@ -1519,8 +1522,11 @@ static void desktop_wifi_refresh(void){
     }
     if(found&&wifi_reset_claimed)
         state=wifi_reset_ready?DESKTOP_WIFI_RESET_READY:DESKTOP_WIFI_RESET_REFUSED;
+    if(found&&wifi_ini_claimed)
+        state=wifi_ini_ready?DESKTOP_WIFI_INI_READY:DESKTOP_WIFI_INI_REFUSED;
     desktop_set_wifi(&workspace,state,count,0);
     if(wifi_reset_claimed)workspace.wifi.reset=wifi_reset_trace;
+    if(wifi_ini_claimed)workspace.wifi.ini=wifi_ini_trace;
 }
 static void desktop_log(enum desktop_event ev){
     desktop_browser_event(ev);
@@ -1540,6 +1546,19 @@ static void desktop_log(enum desktop_event ev){
             field("PREP PHASE: ",wifi_reset_trace.phase);
             field("REGISTER: ",wifi_reset_trace.reg);field("OBSERVED: ",wifi_reset_trace.observed);
             logstr(wifi_reset_trace.isolated?"PCI BUS MASTERING OFF VERIFIED\n":"NO NEW DMA AUTHORIZED\n");
+        }
+        network_pump();
+    }
+    if(ev==DESKTOP_WIFI_SCAN&&wifi_reset_ready&&
+       network_autostart_claim(&wifi_ini_claimed,0,auto_endpoint(0x168c,0x002e,0x80))){
+        logstr("DESKTOP WIFI INACTIVE INI AND BOARD PREPARATION\n");
+        wifi_ini_ready=ar9287_pci_ini_prepare(&wifi_cached_rom,&wifi_ini_trace);
+        if(wifi_ini_ready)logstr("[OK] AR9287 INI AND BOARD STAGED; PHY INACTIVE; NO RF OR DMA\n");
+        else{
+            logstr("AR9287 INI PREPARATION REFUSED\n");
+            field("INI PHASE: ",wifi_ini_trace.phase);field("INDEX: ",wifi_ini_trace.index);
+            field("REGISTER: ",wifi_ini_trace.reg);field("OBSERVED: ",wifi_ini_trace.observed);
+            logstr(wifi_ini_trace.isolated?"PCI BUS MASTERING OFF VERIFIED\n":"NO NEW DMA AUTHORIZED\n");
         }
         network_pump();
     }

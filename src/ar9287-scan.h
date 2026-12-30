@@ -54,14 +54,14 @@ unsigned ar9287_ini_count(void);
 int ar9287_ini_setting(unsigned,struct ar9287_reg_setting *);
 /* Inactive 2G20 INI staging. The backend must certify verified reset/PLL,
  * exact AR9287 1.2 ownership, D0, BME off, interrupt isolation, halted PHY,
- * no RX/TX or pending DMA on EVERY safe() call. No physical backend yet.
+ * no RX/TX or pending DMA on EVERY safe() call.
  * flush() orders posted writes; delay_us() guarantees elapsed time.
  * isolate() verifies PCI-only isolation even after guard loss.
  * Success does not authorize activation, TX power, calibration or scanning. */
 enum ar9287_ini_phase { AR_INI_PREFLIGHT=1,AR_INI_BLOCK,AR_INI_TABLE,
     AR_INI_HT20,AR_INI_BOARD,AR_INI_VERIFY,AR_INI_DONE };
 struct ar9287_ini_trace {
-    unsigned phase,index,reg,writes,overrides,isolated,quarantine;
+    unsigned phase,index,reg,writes,overrides,skipped,isolated,quarantine;
     uint32_t observed;
 };
 struct ar9287_ini_io {
@@ -75,6 +75,9 @@ struct ar9287_ini_io {
 };
 int ar9287_ini_prepare(const struct ar9287_rom *,const struct ar9287_ini_io *,
                        struct ar9287_ini_trace *);
+/* Physical backend access allowlist for inactive staging only. */
+int ar9287_ini_write_allowed(const struct ar9287_board *,unsigned);
+int ar9287_pci_ini_prepare(const struct ar9287_rom *,struct ar9287_ini_trace *);
 /* Read the board's RF-silent pin without changing GPIO configuration.
  * UNKNOWN and UNWIRED must never be interpreted as confirmation that
  * the Acer platform/firmware radio switch is enabled.

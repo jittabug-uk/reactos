@@ -480,6 +480,9 @@ static int wifi_prepare_mask(struct wifi_rom_context *c){
     c->cmd=(c->cmd&0xffff0000u)|next;
     return wifi_prepare_idle(c);
 }
+/* Same-boot token: only successful physical reset may authorize INI. */
+static const struct pci_device *wifi_reset_device;
+static uint32_t wifi_reset_bar,wifi_reset_hi;
 int ar9287_pci_reset_prepare(const struct ar9287_rom *rom,struct ar9287_reset_trace *t){
     static int attempted;
     if(!t)return 0;
@@ -529,8 +532,99 @@ int ar9287_pci_reset_prepare(const struct ar9287_rom *rom,struct ar9287_reset_tr
         t->phase=AR_PREP_RADIO;t->quarantine=1;ok=0;
     }
 done:
+    if(ok){wifi_reset_device=d;wifi_reset_bar=bar;wifi_reset_hi=hi;}
     vm_mmio_unmap();
     return ok;
+}
+
+/* Physical inactive INI only: never activate PHY or set PCI BME. */
+struct wifi_ini_context {
+    struct wifi_rom_context c;
+    struct ar9287_board board;
+    unsigned pin,active_low;
+};
+static int wifi_ini_safe(void *arg){
+    struct wifi_ini_context *x=arg;
+    struct wifi_rom_context *c=&x->c;
+    const struct pci_device *d=c->d;
+    uint64_t base=c->bar&~15u;
+    if(!vm_mmio_ar9287_ini_valid(base)||!wifi_wake_safe(c)||
+       !wifi_prepare_idle(c)||config(d->bus,d->slot,d->function,0x2c)!=0xe034105bu||
+       (wifi_reg(c,0x4028)&0x3000u)||(wifi_reg(c,0x7014)&0xffffu)!=0x142cu)return 0;
+    uint32_t oe=wifi_reg(c,0x404c),v=wifi_reg(c,0x4048),after=wifi_reg(c,0x404c);
+    return oe!=UINT32_MAX&&v!=UINT32_MAX&&after!=UINT32_MAX&&
+        !((oe|after)&(3u<<(2*x->pin)))&&(((v>>(11+x->pin))&1u)^x->active_low);
+}
+static int wifi_ini_read(void *arg,unsigned r,uint32_t *v){
+    struct wifi_ini_context *x=arg;
+    if(!v||(r&3)||r>=0xe000)return 0;
+    switch(r){
+    case 0x4020:case 0x7044:case 0x7014:case 0x0008:case 0x0014:
+    case 0x0024:case 0x0840:case 0x9c20:break;
+    default:
+        if(!(r>=0xa00&&r<=0xa24)&&!ar9287_ini_write_allowed(&x->board,r))return 0;
+    }
+    *v=wifi_reg(&x->c,r);return 1;
+}
+static int wifi_ini_write(void *arg,unsigned r,uint32_t v){
+    struct wifi_ini_context *x=arg;
+    if(!ar9287_ini_write_allowed(&x->board,r))return 0;
+    /* Defense in depth for the safety-critical table overrides. */
+    if((r==0x981c||r==0x000c||r==0x8240||r==0x832c||
+        r==0x402c||r==0x4030||r==0x4034||r==0x403c||
+        (r>=0x800&&r<=0x824))&&v)return 0;
+    if(r==0x8048&&(v&0x027000ffu)!=0x0200003eu)return 0;
+    if(r==0x9860&&(v&0x10003u))return 0;
+    *(volatile uint32_t *)(x->c.mmio+r)=v;
+    __asm__ volatile("":::"memory");
+    return wifi_reg(&x->c,0x4020)==x->c.srev;
+}
+static int wifi_ini_flush(void *arg){
+    struct wifi_ini_context *x=arg;
+    __asm__ volatile("":::"memory");
+    return wifi_reg(&x->c,0x4020)==x->c.srev;
+}
+static int wifi_ini_delay(void *arg,unsigned us){
+    struct wifi_ini_context *x=arg;
+    return (us==1||us==100)&&wifi_wait(&x->c);
+}
+static int wifi_ini_isolate(void *arg){
+    struct wifi_ini_context *x=arg;return wifi_prepare_isolate(&x->c);
+}
+int ar9287_pci_ini_prepare(const struct ar9287_rom *rom,struct ar9287_ini_trace *t){
+    static int attempted;
+    if(!t)return 0;
+    *t=(struct ar9287_ini_trace){.phase=AR_INI_PREFLIGHT,.quarantine=1};
+    struct wifi_ini_context x={0};
+    const struct pci_device *d=wifi_reset_device;
+    if(attempted||!d||!rom||rom->revision!=2||!ar9287_board_decode(rom,&x.board))return 0;
+    unsigned b=d->bus,s=d->slot,f=d->function;
+    uint32_t cmd=config(b,s,f,4),bar=config(b,s,f,0x10),hi=config(b,s,f,0x14);
+    t->reg=4;t->observed=cmd;
+    if(cmd==UINT32_MAX||(cmd&0x406u)!=0x402u||!passive_d0(b,s,f,cmd)||
+       config(b,s,f,0)!=0x002e168cu||config(b,s,f,0x2c)!=0xe034105bu||
+       bar!=wifi_reset_bar||hi!=wifi_reset_hi||pci_endpoint_pending(d)!=0)return 0;
+    uint64_t base=bar&~15u;
+    volatile uint8_t *mmio=vm_mmio_map_ar9287_ini(base);
+    if(!mmio)return 0;
+    x.c=(struct wifi_rom_context){.d=d,.mmio=mmio,.cmd=cmd,.bar=bar,.hi=hi,
+        .srev=0x001812ff,.start=timer_ticks(),.gate=AR_GATE_OK};
+    struct ar9287_radio_io rio={&x.c,wifi_radio_safe,wifi_radio_read,wifi_wait};
+    struct ar9287_radio_status radio;
+    int ok=0;
+    attempted=1;
+    t->reg=0x4048;t->observed=UINT32_MAX;
+    if(ar9287_radio_sample(rom,&rio,&radio)!=AR_RADIO_ON)goto finished;
+    x.pin=radio.pin;x.active_low=radio.active_low;
+    struct ar9287_ini_io io={&x,wifi_ini_safe,wifi_ini_read,wifi_ini_write,
+        wifi_ini_flush,wifi_ini_delay,wifi_ini_isolate};
+    ok=ar9287_ini_prepare(rom,&io,t);
+    if(ok&&ar9287_radio_sample(rom,&rio,&radio)!=AR_RADIO_ON){
+        t->phase=AR_INI_VERIFY;t->reg=0x4048;t->quarantine=1;ok=0;
+    }
+finished:
+    if(!ok)t->isolated=wifi_ini_isolate(&x);
+    vm_mmio_unmap();return ok;
 }
 
 /* Link-only ownership handoff. Do not reset the whole multifunction chip,

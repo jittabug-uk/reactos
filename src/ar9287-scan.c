@@ -246,8 +246,7 @@ int ar9287_ini_setting(unsigned i,struct ar9287_reg_setting *out){
  * Keep PCU blocked throughout (including the common DIAG word), suppress
  * autonomous TX, interrupt sources and calibration triggers. The upstream
  * tables include reserved/volatile registers; do not demand blanket equality.
- * Physical register semantics and the restricted MMIO backend still need
- * verification before enabling this executor on the Acer. */
+ * Physical success remains unverified. Preserve platform GPIO routing. */
 struct ini_exec {const struct ar9287_ini_io *o;struct ar9287_ini_trace *t;};
 static int ini_safe(struct ini_exec *x){return x->o->safe(x->o->ctx)==1;}
 static int ini_read(struct ini_exec *x,unsigned r,uint32_t *v){
@@ -306,6 +305,25 @@ static uint32_t ini_override(unsigned r,uint32_t v){
     default:return v;
     }
 }
+/* These are platform GPIO output muxes, not board RF-calibration
+ * values. Preserve firmware-selected routing and never drive RF kill. */
+static int ini_skip(unsigned r){return r==0x4060||r==0x4064;}
+int ar9287_ini_write_allowed(const struct ar9287_board *b,unsigned r){
+    if(!b||!b->valid||b->count>AR9287_BOARD_SETTINGS||(r&3)||r>=0xe000||ini_skip(r))return 0;
+    switch(r){
+    case 0x8048:case 0x8240:case 0x832c:
+    case 0x402c:case 0x4030:case 0x4034:case 0x403c:
+    case 0x9800:case 0x9830:case 0x8344:case 0xa200:
+    case 0x9804:case 0x8318:case 0x99a4:case 0xa39c:return 1;
+    default:break;
+    }
+    for(unsigned i=0;i<ar9287_ini_count();i++){
+        struct ar9287_reg_setting s;
+        if(ar9287_ini_setting(i,&s)&&s.reg==r)return 1;
+    }
+    for(unsigned i=0;i<b->count;i++)if(b->settings[i].reg==r)return 1;
+    return 0;
+}
 int ar9287_ini_prepare(const struct ar9287_rom *rom,const struct ar9287_ini_io *o,
                        struct ar9287_ini_trace *t){
     if(!t)return 0;
@@ -327,6 +345,7 @@ int ar9287_ini_prepare(const struct ar9287_rom *rom,const struct ar9287_ini_io *
         t->index=i;
         struct ar9287_reg_setting s;
         if(!ar9287_ini_setting(i,&s))goto fail;
+        if(ini_skip(s.reg)){t->skipped++;continue;}
         uint32_t v=ini_override(s.reg,s.value);
         if(v!=s.value)t->overrides++;
         if(!ini_write(&x,s.reg,v))goto fail;

@@ -195,6 +195,7 @@ int desktop_set_wifi(struct desktop *d,enum desktop_wifi_state state,unsigned ca
     }
     d->wifi.state=state;d->wifi.candidates=candidates;d->wifi.offset=0;
     d->wifi.reset=(struct ar9287_reset_trace){0};
+    d->wifi.ini=(struct ar9287_ini_trace){0};
     if(state==DESKTOP_WIFI_RESULTS)d->wifi.results=*result;
     else d->wifi.results=(struct ar9287_scan_result){0};
     return 1;
@@ -546,6 +547,8 @@ static void draw_wifi(const struct desktop *d){
         case DESKTOP_WIFI_SCANNING:status="PASSIVE SURVEY RUNNING";detail="WAITING FOR ISOLATED RESULTS";break;
         case DESKTOP_WIFI_RESULTS:status="PASSIVE SURVEY COMPLETE";detail="RAW RSSI / NO CONNECT SUPPORT";break;
         case DESKTOP_WIFI_RESET_READY:status="MAC RESET / PLL VERIFIED";detail="PHY INACTIVE; NO LIVE SCAN";break;
+        case DESKTOP_WIFI_INI_READY:status="INI / BOARD SETTINGS STAGED";detail="PHY INACTIVE; NO LIVE SCAN";break;
+        case DESKTOP_WIFI_INI_REFUSED:status="INI PREPARATION REFUSED";detail="NO LIVE SCAN; REBOOT TO RETRY";break;
         case DESKTOP_WIFI_RESET_REFUSED:status="MAC RESET PREPARATION REFUSED";detail="NO LIVE SCAN; REBOOT TO RETRY";break;
         case DESKTOP_WIFI_FAILED:status="WI-FI PREPARATION OR SCAN REFUSED";detail="NO VERIFIED RESULTS AVAILABLE";break;
         default:status="NO SUPPORTED WI-FI ADAPTER";detail="LIVE SCAN NOT ENABLED";break;
@@ -562,6 +565,12 @@ static void draw_wifi(const struct desktop *d){
     if(v->state!=DESKTOP_WIFI_RESULTS||!v->results.count){
         label(d,x+23,y+151,v->state==DESKTOP_WIFI_RESULTS?"NO BEACONS RECEIVED":"NO SCAN RESULTS",1,MUTED);
         if(v->state!=DESKTOP_WIFI_RESULTS)label(d,x+23,y+166,"NOT A CONFIRMED EMPTY NETWORK LIST",1,MUTED);
+        if(v->state==DESKTOP_WIFI_INI_REFUSED){
+            label(d,x+23,y+187,"INI PHASE:",1,INK);number(d,x+95,y+187,v->ini.phase,1,INK);
+            label(d,x+165,y+187,"INDEX:",1,INK);number(d,x+210,y+187,v->ini.index,1,INK);
+            label(d,x+23,y+200,"REG:",1,INK);hex(d,x+55,y+200,v->ini.reg,4,INK);
+            label(d,x+23,y+213,"OBS:",1,INK);hex(d,x+55,y+213,v->ini.observed,8,INK);
+        }
         if(v->state==DESKTOP_WIFI_RESET_REFUSED){
             label(d,x+23,y+187,"PREP PHASE:",1,INK);number(d,x+95,y+187,v->reset.phase,1,INK);
             label(d,x+23,y+200,"REG:",1,INK);hex(d,x+55,y+200,v->reset.reg,4,INK);
