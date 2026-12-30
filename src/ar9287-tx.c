@@ -60,6 +60,61 @@ int ar9287_tx_prepare_protected(const struct ar9287_tx_plan *p,struct ar9287_tx_
     if(!dest)return 0;
     descriptor(p,d,n);return 1;
 }
+static unsigned be16(const uint8_t *p){return (unsigned)p[0]<<8|p[1];}
+static int nz(const uint8_t *p,unsigned n){while(n--)if(*p++)return 1;return 0;}
+static const uint8_t station_rsn[]={1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,2,0,0};
+static int header(const struct ar9287_tx_plan *p,const uint8_t *f){
+    return same(f+4,p->bssid,6)&&same(f+10,p->station,6)&&same(f+16,p->bssid,6)&&
+        f[22]==(uint8_t)(p->sequence<<4)&&f[23]==(uint8_t)(p->sequence>>4)&&!f[2]&&!f[3];
+}
+int ar9287_tx_prepare_assoc(const struct ar9287_tx_plan *p,struct ar9287_tx_desc *d,
+                            const uint8_t *f,unsigned n){
+    if(!d||!f||!plan_valid(p)||n<56||n>128||f[0]||f[1]||!header(p,f)||
+       f[24]!=0x11||f[25]||f[26]!=1||f[27])return 0;
+    unsigned pos=28;
+    /* The narrow station's request contains SSID, rates, optional extended
+     * rates, and exactly one WPA2-PSK/CCMP RSN IE in that order. */
+    if(f[pos++]||!f[pos]||f[pos]>32||f[pos]>n-pos-1)return 0;
+    pos+=1+f[pos];
+    unsigned total=0,found6=0,seen=0;
+    for(unsigned k=0;k<2;k++){
+        if(k&&pos<n&&f[pos]!=50)break;
+        if(n-pos<2||f[pos++]!=(k?50:1))return 0;
+        unsigned count=f[pos++];
+        if(!count||count>8||count>n-pos||total+count>12)return 0;
+        for(unsigned i=0;i<count;i++){
+            static const uint8_t rates[]={2,4,11,22,12,18,24,36,48,72,96,108};
+            unsigned rate=f[pos++]&127u,j=0;
+            while(j<sizeof(rates)&&rate!=rates[j])j++;
+            if(j==sizeof(rates)||(seen&(1u<<j)))return 0;
+            seen|=1u<<j;found6|=rate==12;
+        }
+        total+=count;
+    }
+    if(!found6||n-pos!=22||f[pos]!=48||f[pos+1]!=20||
+       !same(f+pos+2,station_rsn,sizeof(station_rsn)))return 0;
+    descriptor(p,d,n);return 1;
+}
+unsigned ar9287_tx_eapol(const struct ar9287_tx_plan *p,const uint8_t *e,unsigned n,
+                          uint8_t f[AR9287_EAPOL_WIRE_MAX]){
+    /* M2/M4 only: caller owns exact current-key MIC and replay validation.
+     * Do not allow general plaintext data or arbitrary EAPOL messages. */
+    if(!f||!e||f==e||!plan_valid(p)||(n!=121&&n!=99)||
+       (e[0]!=1&&e[0]!=2)||e[1]!=3||be16(e+2)!=n-4||e[4]!=2||
+       be16(e+5)!=(n==121?0x010a:0x030a)||be16(e+7)||
+       be16(e+97)!=n-99||!nz(e+81,16)||nz(e+49,32))return 0;
+    if(n==121){
+        if(!nz(e+17,32)||e[99]!=48||e[100]!=20||
+           !same(e+101,station_rsn,sizeof(station_rsn)))return 0;
+    }else if(nz(e+17,32))return 0;
+    for(unsigned i=0;i<32;i++)f[i]=0;
+    f[0]=8;f[1]=1;
+    for(unsigned i=0;i<6;i++){f[4+i]=p->bssid[i];f[10+i]=p->station[i];f[16+i]=p->bssid[i];}
+    f[22]=(uint8_t)(p->sequence<<4);f[23]=(uint8_t)(p->sequence>>4);
+    f[24]=0xaa;f[25]=0xaa;f[26]=3;f[30]=0x88;f[31]=0x8e;
+    for(unsigned i=0;i<n;i++)f[32+i]=e[i];
+    return 32+n;
+}
 struct tx_exec {
     const struct ar9287_tx_io *io;
     const struct ar9287_tx_plan *p;
@@ -193,5 +248,23 @@ enum ar9287_tx_result ar9287_tx_run_protected(const struct ar9287_tx_plan *p,
     if(!authorize||wire==f||!ar9287_tx_prepare_protected(p,&expected,wire,n))return AR_TX_REFUSED;
     /* Snapshot into non-DMA memory; compare after verified stop and drain. */
     for(unsigned i=0;i<n;i++)frame[i]=wire[i];
+    return run(p,d,f,io,t,&expected,frame,n,authorize);
+}
+
+enum ar9287_tx_result ar9287_tx_run_handshake(const struct ar9287_tx_plan *p,
+    struct ar9287_tx_desc *d,uint8_t *f,const struct ar9287_tx_io *io,struct ar9287_tx_trace *t,
+    const uint8_t *wire,unsigned n,unsigned eapol,ar9287_tx_authorize authorize){
+    struct ar9287_tx_desc expected;
+    uint8_t frame[AR9287_EAPOL_WIRE_MAX];
+    if(t)*t=(struct ar9287_tx_trace){.phase=AR_TX_PREFLIGHT};
+    if(!wire||!authorize||wire==f||eapol>1)return AR_TX_REFUSED;
+    if(eapol){
+        n=ar9287_tx_eapol(p,wire,n,frame);
+        if(!n)return AR_TX_REFUSED;
+        descriptor(p,&expected,n);
+    }else{
+        if(!ar9287_tx_prepare_assoc(p,&expected,wire,n))return AR_TX_REFUSED;
+        for(unsigned i=0;i<n;i++)frame[i]=wire[i];
+    }
     return run(p,d,f,io,t,&expected,frame,n,authorize);
 }

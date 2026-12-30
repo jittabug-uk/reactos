@@ -360,6 +360,31 @@ static void ht20_power(void){
     }
     puts("PASS: complete inactive 20MHz CCK/OFDM/HT20 rate table, CTL modes, guard loss and readback");
 }
+static void mac_timing(void){
+    struct ar9287_rom r;struct ini_mock m;struct ar9287_ini_trace t;
+    struct ar9287_ini_io o={&m,ini_mock_safe,ini_mock_read,ini_mock_write,
+        ini_mock_flush,ini_mock_delay,ini_mock_isolate};
+    for(unsigned swap=0;swap<2;swap++){
+        seed(&r,swap);ini_mock_seed(&m);
+        assert(ar9287_ini_prepare(&r,&o,&t));
+        assert(m.regs[0x801c/4]==0x12e0002b&&m.regs[0x10b0/4]==0x3e38);
+        m.regs[0x8014/4]|=0x80008000;
+        assert(ar9287_mac_timing_stage(&r,&o,&t)&&t.writes==3&&t.isolated);
+        assert(m.regs[0x1030/4]==352&&m.regs[0x1070/4]==880&&m.regs[0x8014/4]==0x88408b00);
+        for(unsigned i=1;i<=3;i++){
+            m.lose_at=m.writes+i;
+            assert(!ar9287_mac_timing_stage(&r,&o,&t)&&t.writes==i&&t.quarantine);
+            m.lose_at=0;
+        }
+        m.regs[0x801c/4]^=1;
+        assert(!ar9287_mac_timing_stage(&r,&o,&t)&&!t.writes&&t.reg==0x801c);
+        m.regs[0x801c/4]^=1;m.regs[0xa200/4]|=0x80;
+        assert(!ar9287_mac_timing_stage(&r,&o,&t)&&!t.writes&&t.reg==0xa200);
+        m.regs[0xa200/4]&=~0x80u;m.regs[0x1070/4]=396;m.ignore_reg=0x1070;
+        assert(!ar9287_mac_timing_stage(&r,&o,&t)&&t.reg==0x1070&&t.quarantine);
+    }
+    puts("PASS: guarded 44MHz long-slot MAC timing, exact latency/EIFS, async-FIFO refusal");
+}
 static void ini_executor(void){
     struct ar9287_rom r;struct ini_mock m;struct ar9287_ini_trace t;
     struct ar9287_ini_io o={&m,ini_mock_safe,ini_mock_read,ini_mock_write,
@@ -1119,4 +1144,4 @@ static void reset_prepare(void){
     }
     puts("PASS: AR9287 inactive reset/PLL sequence, exact SREV and 13 refusal fixtures");
 }
-int main(void){beacons();rings();board();ofdm_power();ofdm_table();olpc_reference();olpc_stage();ht20_power();ini_executor();radio();survey();executor();tail_pressure();channels();phy_executor();cold_phy_executor();acer_nf_fixture();cold_rx_session();series();campaign();consecutive_sessions();reset_prepare();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}
+int main(void){beacons();rings();board();ofdm_power();ofdm_table();olpc_reference();olpc_stage();ht20_power();mac_timing();ini_executor();radio();survey();executor();tail_pressure();channels();phy_executor();cold_phy_executor();acer_nf_fixture();cold_rx_session();series();campaign();consecutive_sessions();reset_prepare();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}

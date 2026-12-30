@@ -676,6 +676,36 @@ int ar9287_ht20_power_stage(const struct ar9287_rom *r,unsigned ch,unsigned chai
 fail:
     t->isolated=o->isolate(o->ctx)==1;return 0;
 }
+/* ath9k v6.12 hw.c/hw.h: AR9287 pre-1.3 mixed 2GHz clock is
+ * 44MHz, SIFS=(10-2)*44, conservative long slot=20*44, early timeout
+ * workaround ACK=64us and CTS=48us. Preserve exact baseline EEPROM/INI
+ * independent latency and EIFS. No short-slot negotiation or 117MHz
+ * async FIFO mode is allowed in this revision-specific path. */
+int ar9287_mac_timing_stage(const struct ar9287_rom *r,const struct ar9287_ini_io *o,
+                            struct ar9287_ini_trace *t){
+    if(!t)return 0;
+    *t=(struct ar9287_ini_trace){.phase=AR_INI_PREFLIGHT,.quarantine=1};
+    struct ar9287_board b;
+    if(!o||!o->safe||!o->read||!o->write||!o->flush||!o->isolate||
+       !r||r->revision!=2||!ar9287_board_decode(r,&b))return 0;
+    struct ini_exec x={o,t};
+    if(!ini_idle(&x,1)||!ini_check(&x,0x9860,0x10003,0)||
+       !ini_check(&x,0xa200,0x18f,4)||!ini_check(&x,0x10f0,0x10000008,0)||
+       !ini_check(&x,0x801c,0x1fffc07f,0x12e0002b)||
+       !ini_check(&x,0x10b0,0xffff,0x3e38))goto fail;
+    t->phase=AR_INI_BOARD;
+    if(!ini_set(&x,0x1030,0xffff,352,0)||!ini_set(&x,0x1070,0xffff,880,0)||
+       !ini_set(&x,0x8014,0x3fff3fff,(2112u<<16)|2816u,0))goto fail;
+    t->phase=AR_INI_VERIFY;
+    if(!ini_idle(&x,1)||!ini_check(&x,0x1030,0xffff,352)||
+       !ini_check(&x,0x1070,0xffff,880)||!ini_check(&x,0x8014,0x3fff3fff,0x08400b00)||
+       !ini_check(&x,0x801c,0x1fffc07f,0x12e0002b)||
+       !ini_check(&x,0x10b0,0xffff,0x3e38)||
+       o->isolate(o->ctx)!=1||!ini_safe(&x))goto fail;
+    t->phase=AR_INI_DONE;t->reg=0;t->observed=0;t->isolated=1;t->quarantine=0;return 1;
+fail:
+    t->isolated=o->isolate(o->ctx)==1;return 0;
+}
 int ar9287_olpc_temp(const struct ar9287_olpc_reference *r,uint32_t detector,
                      unsigned fresh,uint32_t *field){
     if(!r||!field||fresh!=1||detector==UINT32_MAX||!(detector&1)||

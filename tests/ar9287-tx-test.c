@@ -88,6 +88,47 @@ static void protected_tx(void){
     }
     puts("PASS: protected MPDU descriptor length, peer/key-ID/PN checks and guarded TX");
 }
+static int handshake_authorize(void *c,const struct ar9287_tx_plan *p,const uint8_t *f,unsigned n){
+    struct model *m=c;(void)p;
+    return (n==56||n==153||n==131)&&
+        (f[0]==0||(f[0]==8&&f[30]==0x88&&f[31]==0x8e))&&
+        m->fail!=PROTECTED_REFUSAL&&!(m->fail==PROTECTED_LOSS&&m->waits);
+}
+static void handshake_tx(void){
+    const uint8_t rsn[20]={1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,2,0,0};
+    struct ar9287_tx_plan p=plan();struct ar9287_tx_desc d;
+    uint8_t assoc[56]={0},eapol[121]={0},wire[AR9287_EAPOL_WIRE_MAX];
+    memcpy(assoc+4,p.bssid,6);memcpy(assoc+10,p.station,6);memcpy(assoc+16,p.bssid,6);
+    assoc[22]=0xc0;assoc[23]=0xab;assoc[24]=0x11;assoc[26]=1;
+    assoc[29]=1;assoc[30]='A';assoc[31]=1;assoc[32]=1;assoc[33]=12;
+    assoc[34]=48;assoc[35]=20;memcpy(assoc+36,rsn,20);
+    assert(ar9287_tx_prepare_assoc(&p,&d,assoc,sizeof(assoc))&&d.ctl[1]==56);
+    assoc[55]=1;assert(!ar9287_tx_prepare_assoc(&p,&d,assoc,sizeof(assoc)));assoc[55]=0;
+    assoc[33]=2;assert(!ar9287_tx_prepare_assoc(&p,&d,assoc,sizeof(assoc)));assoc[33]=12;
+    assoc[29]=33;assert(!ar9287_tx_prepare_assoc(&p,&d,assoc,sizeof(assoc)));assoc[29]=1;
+    eapol[0]=2;eapol[1]=3;eapol[3]=117;eapol[4]=2;eapol[5]=1;eapol[6]=10;
+    eapol[17]=7;eapol[81]=1;eapol[98]=22;eapol[99]=48;eapol[100]=20;memcpy(eapol+101,rsn,20);
+    assert(ar9287_tx_eapol(&p,eapol,121,wire)==153&&wire[0]==8&&wire[1]==1&&
+        wire[24]==0xaa&&wire[30]==0x88&&wire[31]==0x8e&&!memcmp(wire+32,eapol,121));
+    eapol[120]=1;assert(!ar9287_tx_eapol(&p,eapol,121,wire));eapol[120]=0;
+    eapol[7]=1;assert(!ar9287_tx_eapol(&p,eapol,121,wire));eapol[7]=0;
+    eapol[81]=0;assert(!ar9287_tx_eapol(&p,eapol,121,wire));eapol[81]=1;
+    for(unsigned k=0;k<3;k++){
+        if(k==2){eapol[3]=95;eapol[5]=3;eapol[17]=0;eapol[98]=0;}
+        for(unsigned j=0;j<3;j++){
+            struct model m={.fail=j==1?PROTECTED_REFUSAL:j==2?PROTECTED_LOSS:NONE};
+            struct ar9287_tx_io io={&m,guard,arena,readreg,writereg,master,drained,syncmem,waitms,isolate};
+            struct ar9287_tx_trace t;
+            enum ar9287_tx_result r=ar9287_tx_run_handshake(&p,&m.d,m.frame,&io,&t,
+                k?eapol:assoc,k==2?99:k==1?121:56,k!=0,handshake_authorize);
+            assert(r==(j?AR_TX_REFUSED:AR_TX_ACKED)&&!m.master&&!m.postloss_mmio);
+            if(!j)assert(t.isolated&&!t.quarantine&&m.d.ctl[1]==(k==2?131:k==1?153:56));
+            else if(j==1)assert(!m.starts&&!m.syncs);
+            else assert(t.quarantine&&m.isolates);
+        }
+    }
+    puts("PASS: guarded association and M2/M4 EAPOL framing, MIC/profile refusal and isolation");
+}
 int main(void)
 {
     struct ar9287_tx_plan p=plan(),bad;
@@ -130,7 +171,7 @@ int main(void)
         if(fail==QUEUE_IGNORED||fail==QUEUE_GUARD_LOSS)assert(t.phase==AR_TX_QUEUE&&!m.starts);
         if(fail==MASTER_REFUSAL||fail==STALE||fail==PREFLIGHT||fail==ARENA||fail==WR_FAIL||fail==READ_FAIL)assert(!m.starts);
     }
-    protected_tx();
+    protected_tx();handshake_tx();
     puts("AR9287 one-frame TX: descriptor, ACK/no-ACK, timeout, ownership and isolation fixtures passed");
     return 0;
 }

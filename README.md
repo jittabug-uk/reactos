@@ -2821,3 +2821,22 @@ reserved bits, all six guard-loss points and refused readback are
 covered by new host fixtures. Freestanding AMD64 compile and existing
 scan, TX and WPA2 tests pass. No physical caller, no HT40, automatic
 ACK/CTS power or active RF authorization; no new hardware-test request.
+
+### Build 102: guarded pre-key TX framing and MAC timing
+
+Build 101 passed CI. Add the missing narrow association-request TX
+descriptor and M2/M4 EAPOL-to-802.11 encapsulation, using the existing
+one-frame isolated TX executor, exact station/AP/sequence, WPA2 profile,
+bounded length and independent generation/closed-port authorization.
+Other unencrypted data remains refused; a nonzero MIC field is only a
+shape check, not cryptographic proof, and the backend must bind the
+exact current protocol output. No physical backend is wired.
+
+Stage revision 1.2 44MHz MAC SIFS, long-slot and ACK/CTS timeout fields
+against Linux v6.12 ath9k hw.c/hw.h and reg.h and the existing OpenBSD INI
+latency/EIFS values. Refuse async FIFO mode, unexpected clock/latency,
+loss of guard and ignored readback. Preserve reserved bits and verify
+isolation. No automatic response power, active channel permission or
+live radio association granted. Both new suites pass host tests and
+freestanding compilation; earlier physical Ethernet/passive survey
+paths are unchanged.

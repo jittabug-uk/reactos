@@ -133,6 +133,10 @@ int ar9287_ofdm_stage(const struct ar9287_rom *,unsigned channel,unsigned chain,
 int ar9287_ht20_power_stage(const struct ar9287_rom *,unsigned channel,unsigned chain,
     unsigned ctl_group,unsigned eirp_half_dbm,const struct ar9287_ini_io *,
     struct ar9287_ini_trace *);
+/* Inactive 44MHz 2.4GHz mixed-mode long-slot MAC timing for AR9287 1.2.
+ * Requires exact baseline INI clock, latency and EIFS; no auto-ACK grant. */
+int ar9287_mac_timing_stage(const struct ar9287_rom *,const struct ar9287_ini_io *,
+                            struct ar9287_ini_trace *);
 /* Fresh, valid detector sample only; return masked signed 6-bit compensation.
  * The caller must establish sample freshness. Does not write hardware. */
 int ar9287_olpc_temp(const struct ar9287_olpc_reference *,uint32_t detector,

@@ -23,6 +23,14 @@ int ar9287_tx_prepare(const struct ar9287_tx_plan *,struct ar9287_tx_desc *,
  * geometry, NOT MIC or policy. A protected bit alone proves nothing. */
 int ar9287_tx_prepare_protected(const struct ar9287_tx_plan *,struct ar9287_tx_desc *,
                                const uint8_t *,unsigned);
+/* Pre-key association and EAPOL only. Shape checks do not establish
+ * authorization or MIC validity. Association frame is the exact narrow
+ * WPA2 join request, EAPOL wrapper accepts only station M2/M4. */
+#define AR9287_EAPOL_WIRE_MAX 153u
+int ar9287_tx_prepare_assoc(const struct ar9287_tx_plan *,struct ar9287_tx_desc *,
+                            const uint8_t *,unsigned);
+unsigned ar9287_tx_eapol(const struct ar9287_tx_plan *,const uint8_t *,unsigned,
+                          uint8_t [AR9287_EAPOL_WIRE_MAX]);
 enum ar9287_tx_phase {
     AR_TX_PREFLIGHT=1,AR_TX_STAGE,AR_TX_MASTER,AR_TX_START,AR_TX_WAIT,
     AR_TX_STOP,AR_TX_ISOLATE,AR_TX_COMPLETE,AR_TX_QUEUE
@@ -68,4 +76,9 @@ typedef int (*ar9287_tx_authorize)(void *,const struct ar9287_tx_plan *,const ui
 enum ar9287_tx_result ar9287_tx_run_protected(const struct ar9287_tx_plan *,
     struct ar9287_tx_desc *,uint8_t *,const struct ar9287_tx_io *,struct ar9287_tx_trace *,
     const uint8_t *,unsigned,ar9287_tx_authorize);
+/* Same guarded executor; backend must bind generation, closed controlled
+ * port, exact management phase or M2/M4 MIC/session and immutable bytes. */
+enum ar9287_tx_result ar9287_tx_run_handshake(const struct ar9287_tx_plan *,
+    struct ar9287_tx_desc *,uint8_t *,const struct ar9287_tx_io *,struct ar9287_tx_trace *,
+    const uint8_t *,unsigned,unsigned eapol,ar9287_tx_authorize);
 #endif
