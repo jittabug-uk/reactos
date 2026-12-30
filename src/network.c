@@ -475,6 +475,9 @@ const uint8_t *network_http_headers(size_t *len){
     return http.state==NETWORK_HTTP_OK?http.response:NULL;
 }
 void network_http_cancel(void){http_abort();}
+int network_link_owned_by(const void *context){
+    return context&&link_session.attached&&link_session.driver.context==context;
+}
 void network_link_stop(void){
     http_abort();network_app_close();network_probe_cancel();
     if(link_session.attached){

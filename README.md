@@ -2241,3 +2241,45 @@ GTK and CCMP key lifecycle, M4, and controlled-port gating. Password UI
 remains format-only: use disposable test values, not actual router
 credentials. No alteration to passive radio/DMA authorization or the
 working Ethernet transport.
+
+### Build 83: wireless DHCP and application transport foundation
+
+Add a restricted infrastructure station data adapter between the existing
+lwIP Ethernet callback boundary and a future authenticated Wi-Fi backend.
+Independent three-address non-QoS, unfragmented data framing maps station,
+BSSID and destination/source addresses and uses RFC 1042 LLC/SNAP for IPv4
+and ARP. Reject unsupported EtherTypes, QoS, fragmentation, four-address,
+unprotected, wrong-peer and oversized frames. Reference:
+https://codebrowser.dev/linux/linux/net/wireless/util.c.html
+and https://codebrowser.dev/linux/linux/include/linux/ieee80211.h.html.
+
+A transport MUST verify controlled-port authorization, installed CCMP keys
+and association/key generation before and after I/O; the backend must
+atomically enforce these on every call. TX staging bytes are NOT encrypted
+frames and must never be submitted directly to hardware. RX callbacks may
+only return normalized plaintext after verified CCMP integrity and replay
+checks, not raw receiver DMA buffers. A protected frame-control bit alone
+is never evidence of authentication. The Build 82 M3 MIC-only result does
+not authorize this adapter. No physical Wi-Fi backend is provided.
+
+Reuse the single lwIP session with exact context ownership; refuse a new
+Wi-Fi session while Ethernet owns it. On failure, authorization loss,
+generation change, explicit disconnect or DHCP timeout, clear lease and
+transport state, abort pending applications, and stop only the owned
+session. No automatic reconnect or fallback. Existing Ethernet code is
+unchanged apart from the read-only context ownership query. DNS cache
+and outstanding-query isolation across real network changes still need
+review (the fixture uses a unique DNS name). IPv6, QoS, multicast key
+handling, roaming and rekey are outside this restricted model.
+
+Host test exercises the actual lwIP DHCP discover/offer/request/ack and
+ARP through the adapter and a RAM-only AP fixture, plus real lwIP DNS,
+ICMP, TCP port 443 probe, UDP payload, TCP data and HTTP response. Test
+all Ethernet frame sizes 14–1514, malformed frame rejection, bounded
+drop draining, unauthorized start, generation and authorization loss,
+DHCP timeout, explicit stop and stale ownership against Ethernet.
+The fixture's authorization is synthetic and its responses are local,
+not internet servers. No on-air transmission, live DHCP, IP lease,
+wireless browsing, HTTPS or hardware claim. Before enabling the adapter,
+complete regulatory-gated TX, association, secure entropy and crypto,
+WPA2 key installation/M4, CCMP data protection and hardware validation.

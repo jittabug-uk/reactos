@@ -1,4 +1,5 @@
 #include "network.h"
+#include "wifi-net.h"
 #include "bcm57785-rings.h"
 #include <assert.h>
 #include <stdio.h>
@@ -367,6 +368,136 @@ static void test_bcm_link(void){
     network_link_stop();bcm_rings_detach(&bcm_rings_fixture);
     puts("PASS: BCM57785 RAM descriptor transport carries real lwIP DHCP exchange");
 }
+/* RAM-only AP model: transport callbacks assert a synthetic controlled
+ * port, not a real WPA2 session. No crypto or RF in this fixture. */
+struct wifi_peer {
+    struct peer peer;
+    uint64_t generation;
+    unsigned authorized,tx_calls,rx_calls,drop,revoked_on_rx,revoked_on_tx;
+};
+static const uint8_t bssid[]={2,0x11,0x22,0x33,0x44,0x55};
+static int wifi_authorized(void *ctx,const struct wifi_net_identity *id){
+    struct wifi_peer *p=ctx;
+    return p->authorized&&p->generation==id->generation&&
+        !memcmp(id->station,client_mac,6)&&!memcmp(id->bssid,bssid,6);
+}
+static int wifi_peer_tx(void *ctx,const struct wifi_net_identity *id,const uint8_t *mpdu,size_t n){
+    struct wifi_peer *p=ctx;
+    assert(wifi_authorized(ctx,id));p->tx_calls++;
+    assert(n>=32&&n<=WIFI_NET_MPDU_MAX&&mpdu[0]==8&&mpdu[1]==0x41);
+    assert(!memcmp(mpdu+4,bssid,6)&&!memcmp(mpdu+10,client_mac,6));
+    assert(!memcmp(mpdu+24,"\xaa\xaa\x03\x00\x00\x00",6));
+    uint8_t eth[WIFI_NET_ETH_MAX];memcpy(eth,mpdu+16,6);memcpy(eth+6,mpdu+10,6);
+    memcpy(eth+12,mpdu+30,n-30);
+    int result=peer_send(&p->peer,eth,n-18);
+    if(p->revoked_on_tx)p->authorized=0;
+    return result;
+}
+static int wifi_peer_rx(void *ctx,const struct wifi_net_identity *id,uint8_t *mpdu,size_t cap){
+    struct wifi_peer *p=ctx;assert(wifi_authorized(ctx,id));p->rx_calls++;
+    if(p->drop){p->drop--;memset(mpdu,0,32);return 32;}
+    if(p->revoked_on_rx){p->authorized=0;return 0;}
+    uint8_t eth[WIFI_NET_ETH_MAX];int n=peer_recv(&p->peer,eth,sizeof(eth));
+    if(n<=0)return n;
+    if(n<14||(size_t)n>sizeof(eth)||(size_t)n+18>cap)return -1;
+    memset(mpdu,0,24);mpdu[0]=8;mpdu[1]=0x42;
+    memcpy(mpdu+4,eth,6);memcpy(mpdu+10,bssid,6);memcpy(mpdu+16,eth+6,6);
+    memcpy(mpdu+24,"\xaa\xaa\x03\x00\x00\x00",6);memcpy(mpdu+30,eth+12,(size_t)n-12);
+    return n+18;
+}
+static struct wifi_net_transport wifi_fixture(struct wifi_peer *p){
+    struct wifi_net_transport t={.context=p,.authorized=wifi_authorized,
+        .send_protected=wifi_peer_tx,.recv_verified=wifi_peer_rx};
+    memcpy(t.identity.station,client_mac,6);memcpy(t.identity.bssid,bssid,6);
+    t.identity.generation=p->generation;return t;
+}
+static void wifi_framing(void){
+    struct wifi_peer p={.generation=1,.authorized=1};struct wifi_net_transport t=wifi_fixture(&p);
+    uint8_t eth[WIFI_NET_ETH_MAX]={0},mpdu[WIFI_NET_MPDU_MAX],out[WIFI_NET_ETH_MAX];
+    memset(eth,255,6);memcpy(eth+6,client_mac,6);eth[12]=8;eth[13]=6;
+    const struct wifi_net_identity *id=&t.identity;
+    for(unsigned n=14;n<=sizeof(eth);n++){
+        assert(wifi_net_pack(id,eth,n,mpdu,sizeof(mpdu))==n+18);
+        assert(!wifi_net_pack(id,eth,n,mpdu,n+17));
+        mpdu[1]=0x42;memcpy(mpdu+4,eth,6);memcpy(mpdu+10,bssid,6);memcpy(mpdu+16,server_mac,6);
+        assert(wifi_net_unpack(id,mpdu,n+18,out,sizeof(out))==n);
+        assert(!memcmp(out,eth,6)&&!memcmp(out+6,server_mac,6)&&!memcmp(out+12,eth+12,n-12));
+        assert(!wifi_net_unpack(id,mpdu,n+18,out,n-1));
+    }
+    assert(!wifi_net_pack(id,eth,13,mpdu,sizeof(mpdu)));
+    assert(!wifi_net_pack(id,eth,sizeof(eth)+1,mpdu,sizeof(mpdu)));
+    assert(!wifi_net_unpack(id,mpdu,sizeof(mpdu)+1,out,sizeof(out)));
+    assert(wifi_net_pack(id,eth,42,mpdu,sizeof(mpdu))==60);
+    mpdu[1]=0x42;memcpy(mpdu+4,client_mac,6);memcpy(mpdu+10,bssid,6);memcpy(mpdu+16,server_mac,6);
+    assert(wifi_net_unpack(id,mpdu,60,out,sizeof(out))==42);
+    for(unsigned n=0;n<32;n++)assert(!wifi_net_unpack(id,mpdu,n,out,sizeof(out)));
+    const unsigned offsets[]={0,1,4,10,16,22,24,25,26,27,28,29,30,31};
+    for(unsigned i=0;i<sizeof(offsets)/sizeof(*offsets);i++){
+        unsigned at=offsets[i];mpdu[at]^=1;
+        /* Receiver address toggled to multicast is valid; force unrelated unicast. */
+        if(at==4)mpdu[at]=4;
+        assert(!wifi_net_unpack(id,mpdu,60,out,sizeof(out)));
+        if(at==4)mpdu[at]=client_mac[0];else mpdu[at]^=1;
+    }
+    /* No open/unencrypted, QoS, EAPOL, VLAN, fragments or four-address data. */
+    mpdu[1]=2;assert(!wifi_net_unpack(id,mpdu,60,out,sizeof(out)));mpdu[1]=0x42;
+    mpdu[0]=0x88;assert(!wifi_net_unpack(id,mpdu,60,out,sizeof(out)));mpdu[0]=8;
+    eth[12]=0x88;eth[13]=0x8e;assert(!wifi_net_pack(id,eth,42,mpdu,sizeof(mpdu)));
+    eth[12]=0x81;eth[13]=0;assert(!wifi_net_pack(id,eth,42,mpdu,sizeof(mpdu)));
+    puts("PASS: restricted three-address WLAN data, LLC/SNAP, MTU and frame rejection");
+}
+static void wifi_transport(void){
+    struct wifi_net w={0};struct network_lease lease;
+    struct wifi_peer p={.generation=1};struct wifi_net_transport t=wifi_fixture(&p);
+    assert(!wifi_net_start(&w,&t,15000)&&!p.tx_calls&&!p.rx_calls);
+    p.authorized=1;
+    /* A live Ethernet session must not be replaced or stopped by Wi-Fi. */
+    struct peer eth={.silent=1};struct network_link link=make_link(&eth);
+    assert(network_link_start(&link,15000)&&network_link_owned_by(&eth));
+    assert(!wifi_net_start(&w,&t,15000)&&!p.tx_calls);
+    wifi_net_stop(&w);assert(network_link_owned_by(&eth));
+    network_link_stop();
+    /* DHCP packets cross actual lwIP -> Ethernet -> 802.11 framing -> AP
+     * fixture -> verified-frame callback -> Ethernet -> actual lwIP. */
+    p.drop=9;assert(wifi_net_start(&w,&t,15000));
+    assert(!wifi_net_start(&w,&t,15000)&&network_link_owned_by(&w));
+    for(unsigned i=0;i<140;i++){
+        now+=100;if(wifi_net_poll(&w,&lease)==NETWORK_LINK_LEASED)break;
+    }
+    assert(wifi_net_poll(&w,&lease)==NETWORK_LINK_LEASED);
+    assert(!memcmp(lease.address,address,4)&&!memcmp(lease.mask,mask,4)&&!memcmp(lease.gateway,gateway,4));
+    assert(!memcmp(lease.dns,"\x0a\x00\x02\x03",4));
+    assert(p.peer.discover&&p.peer.request&&p.peer.arp&&w.dropped==9&&w.tx&&w.rx);
+    /* Unique name forces DNS traffic instead of accepting prior cache. */
+    check_probe(NETWORK_PROBE_DNS,"wireless-fixture.test",0,1);
+    check_probe(NETWORK_PROBE_PING,"10.0.2.2",0,1);
+    check_probe(NETWORK_PROBE_TCP,"10.0.2.2",443,1);
+    assert(p.peer.dns&&p.peer.ping&&p.peer.tcp);
+    app_services(&p.peer);assert(p.peer.http_get&&p.peer.udp_data);
+    unsigned sent=p.tx_calls,received=p.rx_calls;
+    p.generation++; /* key/association replacement invalidates session */
+    assert(wifi_net_poll(&w,&lease)==NETWORK_LINK_FAILED&&!w.active);
+    assert(!memcmp(&lease,&(struct network_lease){0},sizeof(lease)));
+    assert(p.tx_calls==sent&&p.rx_calls==received&&!network_link_owned_by(&w));
+    assert(!network_probe_start(NETWORK_PROBE_PING,"10.0.2.2",0,1000));
+    assert(!wifi_net_start(&w,&t,1000));t=wifi_fixture(&p);
+    p.peer.silent=1;assert(wifi_net_start(&w,&t,500));
+    now+=500;assert(wifi_net_poll(&w,&lease)==NETWORK_LINK_FAILED&&!w.active);
+    assert(!memcmp(&lease,&(struct network_lease){0},sizeof(lease)));
+    p.revoked_on_tx=1;p.authorized=1;assert(!wifi_net_start(&w,&t,1000)&&!w.active);
+    p.revoked_on_tx=0;p.authorized=1;p.revoked_on_rx=1;
+    assert(wifi_net_start(&w,&t,1000));
+    assert(wifi_net_poll(&w,&lease)==NETWORK_LINK_FAILED&&!w.active);
+    p.revoked_on_rx=0;p.authorized=1;assert(wifi_net_start(&w,&t,1000));
+    wifi_net_stop(&w);assert(wifi_net_poll(&w,&lease)==NETWORK_LINK_IDLE&&!w.active);
+    /* Generic link stop and subsequent Ethernet ownership do not let a
+     * stale WLAN object tear down the replacement. */
+    assert(wifi_net_start(&w,&t,1000));network_link_stop();
+    assert(network_link_start(&link,1000));assert(wifi_net_poll(&w,&lease)==NETWORK_LINK_FAILED);
+    assert(network_link_owned_by(&eth));wifi_net_stop(&w);assert(network_link_owned_by(&eth));
+    network_link_stop();
+    puts("PASS: real lwIP DHCP/DNS/ICMP/TCP/UDP/HTTP over isolated WLAN framing; port, generation, timeout, revocation and Ethernet isolation");
+}
 static void autostart_policy(void){
     unsigned claimed=0;
     assert(!network_autostart_claim(&claimed,0,0)&&!claimed);
@@ -389,6 +520,8 @@ int main(void){
         assert(result==expected);
     }
     test_bcm_link();
+    wifi_framing();
+    wifi_transport();
     test_link();
     assert(network_selftest()==expected);
     puts("PASS: ReactOS-bundled lwIP real ARP, ICMP, bad checksum rejection, UDP and DHCP DISCOVER via isolated Ethernet");

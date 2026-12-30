@@ -36,6 +36,8 @@ struct network_lease {
 int network_link_start(const struct network_link *link, uint32_t timeout_ms);
 enum network_link_state network_link_poll(struct network_lease *lease);
 void network_link_stop(void);
+/* Ownership observation for serialized alternative transport lifecycle. */
+int network_link_owned_by(const void *context);
 /* Bounded asynchronous service API, serialized with the network pump.
  * One request at a time, IPv4 only. Not a POSIX/Chromium sockets ABI. */
 enum network_probe_kind { NETWORK_PROBE_DNS, NETWORK_PROBE_PING, NETWORK_PROBE_TCP };
