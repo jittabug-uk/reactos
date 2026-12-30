@@ -22,6 +22,7 @@
 #include "bcm57785-control.h"
 #include "ar9287-eeprom.h"
 #include "ar9287-scan.h"
+#include "entropy.h"
 #define MULTIBOOT2_MAGIC 0x36d76289U
 #define MAP_LIMIT 0x100000000ULL
 #define MAX_MBI 0x100000U
@@ -49,6 +50,11 @@ static int desktop_active;
 static struct desktop workspace;
 static int qemu_debugcon;
 static volatile int in_panic;
+static volatile unsigned entropy_input;
+static char entropy_hex[NINJA_ENTROPY_SEED_HEX];
+static void entropy_input_clear(void){
+    volatile char *p=entropy_hex;for(unsigned i=0;i<sizeof(entropy_hex);i++)p[i]=0;
+}
 static void outb(uint16_t port,uint8_t val) {
     __asm__ volatile("outb %0,%1" :: "a"(val),"Nd"(port));
 }
@@ -90,6 +96,7 @@ static void panic_header(void){
     if(in_panic)halt_forever();
     in_panic=1;
     desktop_wifi_password_clear(&workspace);
+    entropy_input_clear();ninja_entropy_forget();
     keyboard_discard();
     int dma_isolated=bcm_pci_net_emergency_isolate();
     if(desktop_active){desktop_active=0;console_clear();}
@@ -114,7 +121,7 @@ __attribute__((noreturn)) void kernel_exception(const struct trap_frame *f){
     uint64_t cr2,cr3;
     __asm__ volatile("mov %%cr2,%0":"=r"(cr2));
     __asm__ volatile("mov %%cr3,%0":"=r"(cr3));
-    int secret_input=workspace.wifi.password.state!=WIFI_PASSWORD_CLOSED;
+    int secret_input=entropy_input||workspace.wifi.password.state!=WIFI_PASSWORD_CLOSED;
     panic_header();
     logstr("CPU EXCEPTION: ");logdec(f->vector);emit('\n');
     field("ERROR ",f->error);field("RIP ",f->rip);field("CS ",f->cs);
@@ -1809,6 +1816,39 @@ static void desktop_session(void){
     desktop_active=0;console_clear();
     logstr("NINJA-OS DESKTOP CLOSED; DIAGNOSTIC SHELL\n");
 }
+static void shell_rnginfo(void){
+    unsigned sources=ninja_entropy_sources();
+    logstr(sources&NINJA_RNG_RDSEED?"RDSEED: ADVERTISED (NOT TESTED)\n":"RDSEED: NOT PRESENT\n");
+    logstr(sources&NINJA_RNG_RDRAND?"RDRAND: ADVERTISED (NOT TESTED)\n":"RDRAND: NOT PRESENT\n");
+    logstr(sources&NINJA_RNG_EXTERNAL?"EXTERNAL ONE-TIME SEED: READY\n":"EXTERNAL ONE-TIME SEED: NOT READY\n");
+    logstr("NO CLOCK OR NETWORK PRNG FALLBACK\n");
+}
+/* Separate input mode: never feed seed characters through the command
+ * line, console echo, debugcon or report. No heap/disk storage. */
+static void shell_rngseed(void){
+    logstr("ENTER FRESH SECRET 96 HEX CHARACTERS FROM A TRUSTED CSPRNG.\n"
+           "USE OPENSSL RAND -HEX 48 ON A TRUSTED COMPUTER. NEVER REUSE.\n"
+           "INPUT HIDDEN; ENTER SUBMITS, ESC CANCELS.\n");
+    entropy_input=1;entropy_input_clear();keyboard_discard();
+    unsigned n=0;int invalid=0;
+    for(;;){
+        network_pump();
+        int c=keyboard_read();
+        if(c<0){__asm__ volatile("hlt");continue;}
+        if(c==27)break;
+        if(c=='\n'){
+            if(!invalid&&n==sizeof(entropy_hex)&&ninja_entropy_seed_hex(entropy_hex,n))
+                logstr("EXTERNAL CSPRNG SEED ACCEPTED FOR THIS BOOT\n");
+            else logstr("SEED REFUSED - NO CHANGE\n");
+            break;
+        }
+        if(c=='\b'){if(n)entropy_hex[--n]=0;continue;}
+        if((c>='0'&&c<='9')||(c>='a'&&c<='f')||(c>='A'&&c<='F')){
+            if(n<sizeof(entropy_hex))entropy_hex[n++]=(char)c;else invalid=1;
+        }else invalid=1;
+    }
+    entropy_input_clear();keyboard_discard();entropy_input=0;
+}
 static void command_execute(char *line){
     char *args=line,*cmd=next_word(&args);
     if(!cmd)return;
@@ -1874,7 +1914,9 @@ static void command_execute(char *line){
         return;
     }
     if(next_word(&args)){logstr("UNEXPECTED COMMAND ARGUMENT\n");return;}
-    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO BCMLINK BCMDMA BCMNET IPCONFIG PING NETSTAT DNS TCPCONNECT HTTPGET HTTPREAD HTTPSGET UDPSEND NETDOWN WIFIINFO WIFIROM WIFISCAN KEYMAP CANCEL ABOUT CLEAR HALT\n");
+    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO BCMLINK BCMDMA BCMNET IPCONFIG PING NETSTAT DNS TCPCONNECT HTTPGET HTTPREAD HTTPSGET UDPSEND NETDOWN WIFIINFO WIFIROM WIFISCAN KEYMAP RNGINFO RNGSEED CANCEL ABOUT CLEAR HALT\n");
+    else if(equal(cmd,"rnginfo"))shell_rnginfo();
+    else if(equal(cmd,"rngseed"))shell_rngseed();
     else if(equal(cmd,"mem"))shell_memory();
     else if(equal(cmd,"ticks")){logstr("PIT TICKS: ");logdec(timer_ticks());emit('\n');}
     else if(equal(cmd,"cpu"))log_cpu();
@@ -1911,7 +1953,7 @@ static void command_execute(char *line){
         else{logstr("USB READ REFUSED: ");logstr(usb_status());emit('\n');}
     }
     else if(equal(cmd,"clear"))console_clear();
-    else if(equal(cmd,"halt")){if(bcm_session_active)bcm_session_close(0);logstr("HALTING SAFELY.\n");halt_forever();}
+    else if(equal(cmd,"halt")){if(bcm_session_active)bcm_session_close(0);ninja_entropy_forget();logstr("HALTING SAFELY.\n");halt_forever();}
     else logstr("UNKNOWN COMMAND. TYPE HELP.\n");
 }
 static __attribute__((noreturn)) void shell_loop(void){

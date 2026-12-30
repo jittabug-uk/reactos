@@ -2898,3 +2898,24 @@ Ethernet ownership preflight. All network suite tests and freestanding
 AMD64 compilation pass. Physical calibrated duplex backend and trusted
 entropy remain necessary; no physical association, DHCP or internet
 claim. No intermediate Acer test requested.
+
+### Build 106: trusted entropy and private one-time seed input
+
+Build 105 passed all 16 CI jobs. Provide serialized bounded cryptographic
+random output with CPUID-gated RDSEED/RDRAND, carry checks, finite retries,
+obvious broken-word rejection and zero-on-failure. No clock or lwIP PRNG
+fallback. For older CPUs, allow one explicit 48-byte fresh trusted
+external CSPRNG seed per boot via a private shell RNGSEED prompt, never
+on the command line. Use BearSSL SHA256 HMAC_DRBG, erase input and state,
+bound usage and refuse reuse of the import slot. RNGINFO reports source
+availability, not a proof of entropy. The operator must generate a new
+secret seed on a trusted computer; never reuse or share it. No disk save.
+
+Vendor unmodified BearSSL SHA256 and HMAC_DRBG files from the existing
+pinned MIT snapshot; verified Git blob hashes and SHA256 manifest. Host
+fixtures cover CPU retry/fallback/failure, zeroization, rejected seeds,
+independently generated DRBG vectors and exhaustion; freestanding kernel
+and crypto objects compile. CPU support and actual physical entropy
+remain unverified. Export WPA2 nonce callback for future physical radio
+backend, not a claim of wireless connection or native TLS. Ethernet and
+passive scanning remain unchanged; no hardware retest requested.
