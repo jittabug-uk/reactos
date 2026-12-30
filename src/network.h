@@ -68,6 +68,9 @@ int network_tls_bio_recv(void *,unsigned char *,size_t);
 enum network_http_state { NETWORK_HTTP_IDLE, NETWORK_HTTP_WAIT, NETWORK_HTTP_OK, NETWORK_HTTP_ERROR };
 int network_http_decode(const uint8_t *,size_t,int,size_t *,size_t *);
 int network_http_start(const char *,const char *);
+/* Explicit trusted TLS provider required; no plaintext fallback. */
+struct https_provider;
+int network_https_start(const char *,const char *,const struct https_provider *);
 enum network_http_state network_http_poll(void);
 const uint8_t *network_http_body(size_t *);
 const uint8_t *network_http_headers(size_t *);

@@ -1,4 +1,5 @@
 #include "network.h"
+#include "https.h"
 #include "lwip/init.h"
 #include "lwip/netif.h"
 #include "lwip/pbuf.h"
@@ -359,6 +360,11 @@ static struct {
     unsigned used,body_offset,body_length;
     char request[1024];
     unsigned request_length;
+    unsigned secure,secure_started;
+    char secure_host[254],secure_path[701];
+    struct https_provider provider;
+    struct network_tls_bio bio;
+    struct https_session tls;
 } http;
 static int http_ci(const uint8_t *p,unsigned n,const char *s){
     unsigned i=0;
@@ -429,25 +435,65 @@ int network_http_start(const char *host,const char *path){
     for(unsigned i=0;host[i];i++){unsigned c=host[i];if(i>=253||!((c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='.'||c=='-'))return 0;}
     if(!http_append(host,&n)||!http_append("\r\nConnection: close\r\nAccept-Encoding: identity\r\n\r\n",&n))return 0;
     if(!network_probe_start(NETWORK_PROBE_DNS,host,0,8000))return 0;
+    https_cancel(&http.tls);http.secure=http.secure_started=0;
     http.used=http.body_offset=http.body_length=0;http.request_length=n;http.state=NETWORK_HTTP_WAIT;
     return 1;
 }
+int network_https_start(const char *host,const char *path,const struct https_provider *p){
+    if(http.state==NETWORK_HTTP_WAIT||app.state!=NETWORK_APP_IDLE||
+       !https_provider_valid(p)||!https_target_valid(host,path))return 0;
+    if(!network_probe_start(NETWORK_PROBE_DNS,host,0,8000))return 0;
+    https_cancel(&http.tls);
+    memset(http.secure_host,0,sizeof(http.secure_host));memset(http.secure_path,0,sizeof(http.secure_path));
+    for(unsigned i=0;host[i];i++)http.secure_host[i]=host[i];
+    for(unsigned i=0;path[i];i++)http.secure_path[i]=path[i];
+    http.provider=*p;http.secure=1;http.secure_started=0;
+    http.used=http.body_offset=http.body_length=http.request_length=0;
+    http.state=NETWORK_HTTP_WAIT;return 1;
+}
+static int https_wire_send(void *ctx,const uint8_t *buf,size_t len){
+    int n=network_tls_bio_send(ctx,buf,len);
+    return n==TLS_WANT_WRITE?HTTPS_IO_WAIT:n<0?HTTPS_IO_ERROR:n;
+}
+static int https_wire_recv(void *ctx,uint8_t *buf,size_t len){
+    int n=network_tls_bio_recv(ctx,buf,len);
+    return n==TLS_WANT_READ?HTTPS_IO_WAIT:n<0?HTTPS_IO_ERROR:n;
+}
 static void http_abort(void){
-    if(http.state==NETWORK_HTTP_WAIT){network_probe_cancel();network_app_close();http.state=NETWORK_HTTP_ERROR;}
+    if(http.state==NETWORK_HTTP_WAIT){
+        if(http.secure)https_cancel(&http.tls);
+        memset(&http.provider,0,sizeof(http.provider));
+        network_probe_cancel();network_app_close();http.state=NETWORK_HTTP_ERROR;
+    }
 }
 enum network_http_state network_http_poll(void){
     if(http.state!=NETWORK_HTTP_WAIT)return http.state;
     if(app.state==NETWORK_APP_IDLE){
+        if(http.secure_started){http_abort();return http.state;}
         struct network_probe_result r;
         enum network_probe_state s=network_probe_get(&r);
         if(s==NETWORK_PROBE_WAIT)return http.state;
         if(s!=NETWORK_PROBE_OK){http_abort();return http.state;}
         network_probe_cancel();
-        if(!network_app_open(NETWORK_APP_TCP,r.address,80,20000)){http_abort();return http.state;}
+        if(!network_app_open(NETWORK_APP_TCP,r.address,http.secure?443:80,20000)){http_abort();return http.state;}
     }
     enum network_app_state s=network_app_status();
     if(s==NETWORK_APP_CONNECTING)return http.state;
     if(s!=NETWORK_APP_OPEN&&s!=NETWORK_APP_EOF){http_abort();return http.state;}
+    if(http.secure){
+        if(!http.secure_started){
+            if(!network_tls_bio_init(&http.bio)){http_abort();return http.state;}
+            const struct https_io io={&http.bio,https_wire_send,https_wire_recv};
+            if(!https_start(&http.tls,&http.provider,&io,http.secure_host,http.secure_path,sys_now(),20000)){
+                http_abort();return http.state;
+            }
+            http.secure_started=1;memset(&http.provider,0,sizeof(http.provider));
+        }
+        enum https_phase phase=https_poll(&http.tls,sys_now());
+        if(phase==HTTPS_FAILED){http_abort();return http.state;}
+        if(phase==HTTPS_DONE){network_app_close();http.state=NETWORK_HTTP_OK;}
+        return http.state;
+    }
     if(http.request_length){
         int sent=network_app_send(http.request,http.request_length);
         if(sent<0){http_abort();return http.state;}
@@ -467,12 +513,12 @@ enum network_http_state network_http_poll(void){
     return http.state;
 }
 const uint8_t *network_http_body(size_t *len){
-    if(len)*len=http.state==NETWORK_HTTP_OK?http.body_length:0;
-    return http.state==NETWORK_HTTP_OK?http.response+http.body_offset:NULL;
+    if(len)*len=http.state==NETWORK_HTTP_OK?(http.secure?http.tls.body_len:http.body_length):0;
+    return http.state==NETWORK_HTTP_OK?(http.secure?http.tls.response+http.tls.body_offset:http.response+http.body_offset):NULL;
 }
 const uint8_t *network_http_headers(size_t *len){
-    if(len)*len=http.state==NETWORK_HTTP_OK?http.body_offset:0;
-    return http.state==NETWORK_HTTP_OK?http.response:NULL;
+    if(len)*len=http.state==NETWORK_HTTP_OK?(http.secure?http.tls.body_offset:http.body_offset):0;
+    return http.state==NETWORK_HTTP_OK?(http.secure?http.tls.response:http.response):NULL;
 }
 void network_http_cancel(void){http_abort();}
 int network_link_owned_by(const void *context){

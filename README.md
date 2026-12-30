@@ -2283,3 +2283,41 @@ not internet servers. No on-air transmission, live DHCP, IP lease,
 wireless browsing, HTTPS or hardware claim. Before enabling the adapter,
 complete regulatory-gated TX, association, secure entropy and crypto,
 WPA2 key installation/M4, CCMP data protection and hardware validation.
+
+### Build 84: HTTPS transport with real TLS host validation
+
+Add a bounded, explicit TLS-provider contract and HTTPS request controller.
+The existing nonblocking TCP BIO adapter supplies wire bytes to a trusted
+TLS provider. The HTTPS path selects TCP 443 after DNS, never retries via
+HTTP/port 80, and only passes the GET to the provider after successful
+handshake and peer-policy verification. Require DNS hostname, TLS 1.2 or
+newer, verified certificate chain and hostname, trusted time and secure
+entropy at the provider boundary. Do not permit early data or insecure
+fallback. Require an authenticated TLS close_notify even for a complete
+Content-Length response; unexpected TCP EOF, unsupported HTTP framing,
+time out, cancellation, stale transport and verification failure are errors.
+Keep the existing bounded response/parser and free provider state on
+success or failure. This deliberately restrictive response policy may
+reject servers without close_notify, or redirect/chunked/compressed pages.
+
+Host-only OpenSSL provider in tests/https-test.c performs actual TLS 1.2
+and 1.3 handshakes over a fragmented RAM wire to a local TLS server, uses
+SSL_VERIFY_PEER, SNI, hostname and certificate validity checks against a
+generated fixture root and explicit fixture time, and exchanges encrypted
+HTTP bytes. Test wrong host, unknown CA, expired certificate, invalid
+clock, unclean close, incomplete body, timeout and cancellation. The
+actual lwIP transport also tests no-provider refusal and port 443
+connection/provider-init refusal with no application plaintext transmitted.
+OpenSSL documentation references:
+https://docs.openssl.org/master/man3/SSL_CTX_set_verify/
+https://docs.openssl.org/master/man3/SSL_set1_host/
+https://docs.openssl.org/master/man3/SSL_get_error/
+
+OpenSSL is linked ONLY into the host regression test, not the bootable
+kernel. No kernel TLS library, CSPRNG, trusted calendar/clock, production
+CA bundle, revocation policy or HTTPS browser activation is included.
+The built-in HTTPSGET and browser still explicitly refuse HTTPS rather
+than silently weaken verification or downgrade to HTTP. The next phase
+must integrate a freestanding, maintained crypto library and establish
+trusted entropy/time and roots before enabling the provider. No on-air
+or external HTTPS test, and no change to Ethernet/WLAN DMA authorization.

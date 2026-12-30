@@ -1,5 +1,7 @@
 #include "network.h"
 #include "wifi-net.h"
+#include "https.h"
+void https_tests(void);
 #include "bcm57785-rings.h"
 #include <assert.h>
 #include <stdio.h>
@@ -20,7 +22,7 @@ static const uint8_t address[]={10,0,2,15},gateway[]={10,0,2,2},mask[]={255,255,
 struct peer {
     uint8_t frame[600];
     size_t length;
-    unsigned discover,request,arp,send_count,recv_count,ping,dns,tcp,tcp_data,udp_data,http_get;
+    unsigned discover,request,arp,send_count,recv_count,ping,dns,tcp,tcp_data,udp_data,http_get,https_syn;
     int silent,tx_fault,rx_fault,oversized,flood;
 };
 static unsigned get16(const uint8_t *p){return (unsigned)p[0]*256+p[1];}
@@ -107,7 +109,7 @@ static void service_reply(struct peer *peer,const uint8_t *p,size_t length){
         const uint8_t answer[]={0xc0,0x0c,0,1,0,1,0,0,0,60,0,4,10,0,2,2};
         memcpy(r+8+qlen,answer,sizeof(answer));
     }else if(p[23]==6&&length>=54&&(p[47]&0x12)==2){
-        peer->tcp++;if(peer->silent)return;
+        peer->tcp++;if(get16(p+36)==443)peer->https_syn++;if(peer->silent)return;
         ip_reply(peer,p,6,20);uint8_t *r=peer->frame+34;
         memcpy(r,p+36,2);memcpy(r+2,p+34,2);r[7]=42;
         unsigned seq=((unsigned)p[38]<<24)|((unsigned)p[39]<<16)|((unsigned)p[40]<<8)|p[41];
@@ -196,6 +198,32 @@ static void http_parser(void){
     assert(network_http_decode((const uint8_t *)close,sizeof(close)-1,1,&off,&n)==1&&n==3);
     puts("PASS: HTTP split headers, exact framing, truncation, redirect/chunk/compression rejection");
 }
+struct tls_refusal {unsigned started,ended;};
+static int refuse_tls(void *ctx,const char *host,const struct https_io *io){
+    struct tls_refusal *f=ctx;f->started++;
+    assert(!strcmp(host,"https-adapter.test")&&io&&io->send&&io->recv);return 0;
+}
+static int forbidden_tls(void *ctx){(void)ctx;assert(0);return -1;}
+static int forbidden_write(void *ctx,const uint8_t *p,size_t n){(void)p;(void)n;return forbidden_tls(ctx);}
+static int forbidden_read(void *ctx,uint8_t *p,size_t n){(void)p;(void)n;return forbidden_tls(ctx);}
+static void refusal_end(void *ctx){((struct tls_refusal *)ctx)->ended++;}
+static void test_https_adapter(struct peer *p){
+    unsigned sent=p->send_count,plain=p->tcp_data,syn=p->https_syn;
+    assert(!network_https_start("https-adapter.test","/",NULL));
+    assert(p->send_count==sent);
+    struct tls_refusal f={0};
+    const struct https_provider provider={&f,refuse_tls,forbidden_tls,forbidden_tls,forbidden_write,forbidden_read,refusal_end};
+    assert(network_https_start("https-adapter.test","/",&provider));
+    assert(!network_http_start("10.0.2.2","/CaseSensitive"));
+    for(unsigned i=0;i<100&&network_http_poll()==NETWORK_HTTP_WAIT;i++){
+        now+=100;assert(network_link_poll(NULL)==NETWORK_LINK_LEASED);
+    }
+    size_t n;
+    assert(network_http_poll()==NETWORK_HTTP_ERROR&&!network_http_body(&n)&&!n);
+    assert(f.started==1&&f.ended==1&&p->https_syn==syn+1&&p->tcp_data==plain);
+    assert(network_app_status()==NETWORK_APP_IDLE);
+    puts("PASS: HTTPS requires provider, routes to TCP 443, provider refusal never sends HTTP plaintext");
+}
 static void app_services(struct peer *p){
     uint8_t data[32];struct network_tls_bio bio;
     assert(network_app_open(NETWORK_APP_TCP,gateway,7,5000));
@@ -272,6 +300,7 @@ static void test_link(void){
     assert(ip_addr_cmp(dns_getserver(0),&leased_dns));
     assert(!memcmp(lease.dns,"\x0a\x00\x02\x03",4));
     test_services(&p);
+    test_https_adapter(&p);
     app_services(&p);
     network_link_stop();
     assert(ip_addr_cmp(dns_getserver(0),&old_dns));
@@ -513,6 +542,7 @@ static void autostart_policy(void){
 int main(void){
     autostart_policy();
     http_parser();
+    https_tests();
     unsigned expected=NET_TEST_ARP|NET_TEST_ICMP|NET_TEST_BAD_CHECKSUM|NET_TEST_UDP|NET_TEST_DHCP;
     for(unsigned i=0;i<5;i++){
         unsigned result=network_selftest();
