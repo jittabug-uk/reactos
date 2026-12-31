@@ -51,3 +51,6 @@ extern "C" int fstat(int fd,struct stat *out){
     if(result(call(NINJA_SYS_FSTAT,fd,reinterpret_cast<uint64_t>(&native),sizeof(native)))<0)return -1;
     out->st_size=static_cast<off_t>(native.size);return 0;
 }
+
+// libc++ header compatibility; native unlink is not implemented.
+extern "C" int remove(const char *){errno=ENOSYS;return -1;}

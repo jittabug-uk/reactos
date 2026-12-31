@@ -369,3 +369,45 @@ and actual C++ new/delete expressions, alignment and full heap recovery.
 Kernel link, host SDK test and existing ELF/syscall tests pass locally;
 physical execution and native boot are separate verification stages.
 Network drivers and DMA safeguards remain unchanged.
+
+## Genuine Chromium libc++ bootstrap
+
+The optional `helium-libcxx-test` target uses the actual prepared Helium
+Chromium source tree, not replacement container implementations. It uses
+Chromium's pinned libc++ 24 headers and upstream algorithm.cpp
+(libc++ DEPS revision def01bd012f56d2fd8f5e2dc75dc28a846ab9cdb),
+with the matching Clang 24 revision c3223914b50811fb3be915840f06456acb83d096.
+Upstream code remains in the prepared tree under its original licenses
+(LLVM Apache-2.0 WITH LLVM-exception); the script does not redistribute
+the compiler or copy the library source into this repository.
+
+Run from the repository root, using the previously prepared tree and
+matching compiler:
+
+    make helium-libcxx-test HELIUM_LIBCXX_TREE=/path/to/chromium HELIUM_CLANGXX=/path/to/clang++
+
+The script checks the upstream config hash and compiler/library versions,
+retains Chromium's __Cr ABI namespace, and explicitly disables unsupported
+hosted features. Native target compilation has no host include paths,
+host libc or host C++ standard library. The optional ring-3 fixture tests
+real std::array, span, optional, vector (including allocation, reserve,
+erase and destruction), string_view and an out-of-line upstream sort
+specialization. User-only compiler flags allow baseline x87/SSE, not AVX;
+kernel flags are unchanged. The ELF linker explicitly places Clang's
+large-model sections under the existing segment permission/bounds checks.
+
+The optional Linux AMD64 harness executes the same target objects 100 times
+with the actual Ninja allocator and simulated page syscalls, checking that
+each iteration releases all page runs. The normal loader regression also
+stages the alternate ELF; an alternate kernel embeds that fixture as
+build/kernel-libcxx.elf. This is not a native boot result or a browser ISO.
+The ordinary kernel/ISO and CI targets retain their existing fixture and
+require no upstream downloads.
+
+This is a partial freestanding library bring-up, not a full hosted C++
+standard library: std::string's out-of-line implementation needs numeric
+conversion and formatting APIs, and threading, time, filesystem, random
+device, localization, wide-character conversion, exceptions/RTTI and
+unwinding remain unavailable. The SDK remove() explicitly returns ENOSYS.
+No networking/DMA code changed. Do not mark Helium or the hosted library
+complete until its actual dependencies link and native execution passes.

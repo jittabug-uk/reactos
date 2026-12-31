@@ -2,6 +2,9 @@
 .section .rodata,"a"
 .global user_probe_start,user_probe_end
 user_probe_start:
-.incbin "build/user-probe.elf"
+#ifndef NINJA_USER_PROBE_FILE
+#define NINJA_USER_PROBE_FILE "build/user-probe.elf"
+#endif
+.incbin NINJA_USER_PROBE_FILE
 user_probe_end:
 .section .note.GNU-stack,"",@progbits

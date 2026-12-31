@@ -14,6 +14,9 @@ static_assert(BUILDFLAG(IS_NINJA));
 static_assert(BUILDFLAG(IS_POSIX));
 static_assert(!BUILDFLAG(IS_LINUX));
 static_assert(sizeof(off_t)==8);
+#ifdef NINJA_REAL_LIBCXX_PROBE
+extern "C" int ninja_libcxx_probe();
+#endif
 extern "C" int helium_compat_probe(){
     char b[10]{};
     int fd=HANDLE_EINTR(open("/boot/abi",O_RDONLY));
@@ -107,5 +110,9 @@ extern "C" int helium_compat_probe(){
     auto *all=malloc(heap_bytes);
     if(!all)return 34;
     free(all);
+#ifdef NINJA_REAL_LIBCXX_PROBE
+    return ninja_libcxx_probe();
+#else
     return 0;
+#endif
 }

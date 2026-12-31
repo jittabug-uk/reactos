@@ -181,3 +181,19 @@ panic-iso: $(BUILD)/kernel.elf
 clean:
 	rm -rf $(BUILD)
 
+
+# Opt-in: requires the verified prepared Helium/Chromium tree and pinned Clang.
+# Never downloads sources or changes the regular kernel/ISO target.
+.PHONY: helium-libcxx-test
+helium-libcxx-test: $(BUILD)/user-probe-app.o $(BUILD)/helium-sdk.o $(BUILD)/helium-memory.o $(BUILD)/helium-cxx-runtime.o $(BUILD)/user-image-test $(filter-out $(BUILD)/user-probe.o,$(OBJS))
+	python3 $(HELIUM_PORT)/build-libcxx-probe.py "$(HELIUM_LIBCXX_TREE)" "$(HELIUM_CLANGXX)" $(BUILD)/helium-libcxx
+	$(CXX) $(HELIUM_SDK_FLAGS) -DNINJA_REAL_LIBCXX_PROBE -c tests/helium-compat-probe.cc -o $(BUILD)/helium-libcxx/compat.o
+	$(LD) -m elf_x86_64 -nostdlib -z max-page-size=0x1000 -T tests/user-probe.ld -o $(BUILD)/user-probe-libcxx.elf $(filter $(BUILD)/user-probe-app.o $(BUILD)/helium-sdk.o $(BUILD)/helium-memory.o $(BUILD)/helium-cxx-runtime.o,$^) $(BUILD)/helium-libcxx/compat.o $(BUILD)/helium-libcxx/probe.o $(BUILD)/helium-libcxx/algorithm.o
+	$(BUILD)/user-image-test $(BUILD)/user-probe-libcxx.elf
+	$(CC) -m64 -ffreestanding -fno-pie -DNINJA_USER_PROBE_FILE='"$(BUILD)/user-probe-libcxx.elf"' -c src/user-probe.S -o $(BUILD)/user-probe-libcxx.o
+	$(LD) $(LDFLAGS) -o $(BUILD)/kernel-libcxx.elf $(filter-out $(BUILD)/user-probe.o,$(OBJS)) $(BUILD)/user-probe-libcxx.o
+	$(CXX) $(HELIUM_SDK_FLAGS) -DNINJA_MEMORY_HOST_TEST -c $(HELIUM_PORT)/sdk/memory.cc -o $(BUILD)/helium-libcxx/host-memory.o
+	$(CXX) $(HELIUM_SDK_FLAGS) -c tests/helium-libcxx-host.cc -o $(BUILD)/helium-libcxx/host.o
+	$(LD) -m elf_x86_64 -nostdlib -static -e _start -o $(BUILD)/helium-libcxx/host-test $(BUILD)/helium-libcxx/host.o $(BUILD)/helium-libcxx/host-memory.o $(BUILD)/helium-cxx-runtime.o $(BUILD)/helium-libcxx/probe.o $(BUILD)/helium-libcxx/algorithm.o
+	$(BUILD)/helium-libcxx/host-test
+	@echo "Genuine libc++ host execution passed (100 iterations; simulated native page service)"
