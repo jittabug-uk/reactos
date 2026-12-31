@@ -62,7 +62,8 @@ int user_thread_session_init(struct user_tasks *t,struct user_image *im){
     if(!task_init(&t->task[0],im,0,1)||!clear_context(&t->task[0]))return 0;
     t->task[0].frame.rdi=9;
     t->task[0].calls.features|=NINJA_FEATURE_THREAD_LIFECYCLE;
-    return 1;
+    user_files_init(&t->files,im);
+    return user_syscall_bind_files(&t->task[0].calls,&t->files);
 }
 /* Entry is a no-return native trampoline: RDI argument, fresh aligned stack,
  * no return address. The trampoline must EXIT explicitly. */
@@ -73,7 +74,8 @@ static int64_t start_thread(struct user_tasks *t,const struct syscall_frame *f){
     if(!task_init(&q,t->task[0].calls.image,1,1))return -NINJA_EFAULT;
     q.tid=t->next_tid;q.frame.rip=f->rdi;q.frame.rdi=f->rsi;
     q.calls.features|=NINJA_FEATURE_THREAD_LIFECYCLE;
-    if(!frame_valid(q.calls.image,&q.frame,q.stack_top)||!clear_context(&q))
+    if(!frame_valid(q.calls.image,&q.frame,q.stack_top)||!clear_context(&q)||
+       !user_syscall_bind_files(&q.calls,&t->files))
         return -NINJA_EFAULT;
     t->task[1]=q;t->next_tid++;
     return (int64_t)q.tid;

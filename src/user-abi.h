@@ -15,6 +15,16 @@
 #define NINJA_SYS_FREE 9
 #define NINJA_SYS_THREAD_START 10
 #define NINJA_SYS_THREAD_JOIN 11
+#define NINJA_SYS_OPEN 12
+#define NINJA_SYS_CLOSE 13
+#define NINJA_SYS_SEEK 14
+#define NINJA_SYS_FSTAT 15
+#define NINJA_OPEN_READ 1
+#define NINJA_OPEN_WRITE 2
+#define NINJA_FILE_STAT_SIZE 16
+#define NINJA_ENOENT 2
+#define NINJA_EACCES 13
+#define NINJA_EMFILE 24
 #define NINJA_EBUSY 16
 #define NINJA_ESRCH 3
 #define NINJA_EIO 5
@@ -37,6 +47,9 @@ struct ninja_abi_info {
 #define NINJA_FEATURE_THREADS 8
 #define NINJA_FEATURE_FXSAVE_TLS 16
 #define NINJA_FEATURE_THREAD_LIFECYCLE 32
+#define NINJA_FEATURE_FILES 64
+struct ninja_file_stat { uint64_t size,access; };
+_Static_assert(sizeof(struct ninja_file_stat)==NINJA_FILE_STAT_SIZE,"file stat layout");
 _Static_assert(sizeof(struct ninja_abi_info)==NINJA_INFO_SIZE,"ABI layout");
 #endif
 #endif

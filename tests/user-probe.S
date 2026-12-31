@@ -274,6 +274,15 @@ _start:
     ud2
 /* A trusted no-return worker trampoline, dynamically started twice. */
 .Llifecycle:
+    /* Open a process-private RAM file, then let the worker write it. */
+    mov $NINJA_SYS_OPEN,%eax
+    lea .Lram_path(%rip),%rdi
+    mov $12,%esi
+    mov $3,%edx
+    int $0x80
+    cmp $2,%rax
+    jne .Llife_fail
+    mov %rax,probe_info+32(%rip)
     movq $99,%fs:0
     mov $99,%eax
     movq %rax,%xmm0
@@ -301,6 +310,46 @@ _start:
     xor %edx,%edx
     int $0x80
     cmp $102,%rax
+    jne .Llife_fail
+    mov $NINJA_SYS_FSTAT,%eax
+    mov probe_info+32(%rip),%rdi
+    lea probe_info+48(%rip),%rsi
+    mov $NINJA_FILE_STAT_SIZE,%edx
+    int $0x80
+    cmp $NINJA_FILE_STAT_SIZE,%rax
+    jne .Llife_fail
+    cmpq $10,probe_info+48(%rip)
+    jne .Llife_fail
+    mov $NINJA_SYS_SEEK,%eax
+    mov probe_info+32(%rip),%rdi
+    xor %esi,%esi
+    xor %edx,%edx
+    int $0x80
+    test %rax,%rax
+    jne .Llife_fail
+    mov $NINJA_SYS_READ,%eax
+    lea probe_info+64(%rip),%rsi
+    mov $10,%edx
+    int $0x80
+    cmp $10,%rax
+    jne .Llife_fail
+    mov probe_ro(%rip),%rax
+    cmp %rax,probe_info+64(%rip)
+    jne .Llife_fail
+    mov probe_ro+8(%rip),%ax
+    cmp %ax,probe_info+72(%rip)
+    jne .Llife_fail
+    mov $NINJA_SYS_CLOSE,%eax
+    xor %esi,%esi
+    xor %edx,%edx
+    int $0x80
+    test %rax,%rax
+    jne .Llife_fail
+    mov $NINJA_SYS_READ,%eax
+    lea probe_info+64(%rip),%rsi
+    mov $1,%edx
+    int $0x80
+    cmp $-NINJA_EBADF,%rax
     jne .Llife_fail
     cmpq $99,%fs:0
     jne .Llife_fail
@@ -354,6 +403,16 @@ _start:
     mov %r12,%fs:0
     mov %r12,-8(%rsp)
     movq %r12,%xmm0
+    cmp $2,%r12
+    jne .Lworker_exit
+    mov $NINJA_SYS_WRITE,%eax
+    mov probe_info+32(%rip),%rdi
+    lea probe_ro(%rip),%rsi
+    mov $10,%edx
+    int $0x80
+    cmp $10,%rax
+    jne .Llife_fail
+.Lworker_exit:
     lea 100(%r12),%rdi
     mov $NINJA_SYS_EXIT,%eax
     int $0x80
@@ -366,6 +425,8 @@ _start:
 .section .rodata,"a"
 probe_ro:
 .ascii "NINJA-USER"
+.Lram_path:
+.ascii "/tmp/runtime"
 .section .data,"aw"
 probe_data:
 .quad 0x1122334455667788

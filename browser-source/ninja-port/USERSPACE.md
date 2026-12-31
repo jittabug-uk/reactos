@@ -167,3 +167,31 @@ and preservation of main-thread SIMD/TLS. The fixture runs only with
 interrupts disabled and a single worker slot. This is not pthreads,
 preemption, general wait queues, or an arbitrary application runner.
 The existing network and physical boot paths remain unchanged.
+
+## Build 127 — process-owned file descriptor interface
+
+The trusted dynamic-thread session now owns a bounded kernel file table
+(shared by threads, never shared across different image owners). New
+native calls OPEN (12: path VA, byte length, access bits), CLOSE (13:
+handle, zero, zero), SEEK (14: handle, absolute offset, zero) and FSTAT
+(15: handle, output VA, 16) complement READ and WRITE. Access bits are
+1=read, 2=write, or both. The stat result contains two uint64 values:
+current size and granted access. Nonnegative values are results; negative
+values are ABI errors. Close invalidates the handle; a monotonic handle ID
+is never reused within a session. Four simultaneous handles have separate
+offsets; fd 0 and 1 retain their original test-stream meaning.
+
+This initial backend exposes exactly /boot/abi (immutable kernel data)
+and /tmp/runtime (512-byte process-local RAM file). No disk filesystem,
+arbitrary path creation, sparse files, truncation, or sockets are exposed.
+Seek accepts only absolute offsets within the file. Writes are bounded and
+all source pages are checked before any mutation; failed read copy-out
+does not advance the cursor. The table is reset on fixture completion.
+Host tests cover cross-page I/O, access rights, EOF, path rejection,
+capacity, stale IDs, independent cursors and owner mismatch. The live
+worker writes to a descriptor opened by its parent; the parent joins,
+stats, seeks, reads and closes it. Both use the same process table.
+
+The native file ABI is a prerequisite for a real filesystem provider and
+Helium runtime, not yet disk-backed application I/O. No drivers, existing
+disk commands or physical boot paths are changed.

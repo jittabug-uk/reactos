@@ -35,6 +35,80 @@ static int user_copy(struct user_image *im,uint64_t va,uint8_t *buf,size_t len,i
 void user_syscall_init(struct user_syscall_state *s,struct user_image *image){
     *s=(struct user_syscall_state){.image=image,.features=NINJA_FEATURE_TEST_STREAM};
 }
+static const uint8_t boot_file[]="NINJA-FILE";
+void user_files_init(struct user_files *files,struct user_image *image){
+    *files=(struct user_files){.owner=image,.next_id=2};
+}
+int user_syscall_bind_files(struct user_syscall_state *s,struct user_files *files){
+    if(!s||!s->image||!s->image->ready||!files||files->owner!=s->image||
+       s->exited||s->files)return 0;
+    s->files=files;s->features|=NINJA_FEATURE_FILES;return 1;
+}
+static struct user_file_handle *find_handle(struct user_files *f,uint64_t id){
+    if(id<2)return 0;
+    for(unsigned i=0;i<USER_FILE_SLOTS;i++)if(f->handle[i].id==id)return &f->handle[i];
+    return 0;
+}
+static int path_equal(const uint8_t *path,size_t n,const char *name,size_t len){
+    if(n!=len)return 0;
+    for(size_t i=0;i<n;i++)if(path[i]!=(uint8_t)name[i])return 0;
+    return 1;
+}
+static unsigned file_length(const struct user_files *f,const struct user_file_handle *h){
+    return h->file?f->length:sizeof(boot_file)-1;
+}
+static int64_t file_call(struct user_syscall_state *s,uint64_t nr,uint64_t a,uint64_t b,uint64_t c){
+    struct user_files *f=s->files;
+    if(!f||f->owner!=s->image||!(s->features&NINJA_FEATURE_FILES))return -NINJA_ENOSYS;
+    if(nr==NINJA_SYS_OPEN){
+        uint8_t path[32];unsigned file;
+        if(!b||b>sizeof(path)||!c||(c&~UINT64_C(3)))return -NINJA_EINVAL;
+        if(!user_copy(s->image,a,path,(size_t)b,0))return -NINJA_EFAULT;
+        if(path_equal(path,b,"/boot/abi",9))file=0;
+        else if(path_equal(path,b,"/tmp/runtime",12))file=1;
+        else return -NINJA_ENOENT;
+        if(!file&&(c&NINJA_OPEN_WRITE))return -NINJA_EACCES;
+        for(unsigned i=0;i<USER_FILE_SLOTS;i++)if(!f->handle[i].id){
+            if(f->next_id>UINT32_MAX)return -NINJA_EMFILE;
+            f->handle[i]=(struct user_file_handle){f->next_id++,file,(unsigned)c,0};
+            return (int64_t)f->handle[i].id;
+        }
+        return -NINJA_EMFILE;
+    }
+    struct user_file_handle *h=find_handle(f,a);
+    if(!h)return -NINJA_EBADF;
+    unsigned len=file_length(f,h);
+    switch(nr){
+    case NINJA_SYS_CLOSE:
+        if(b||c)return -NINJA_EINVAL;
+        *h=(struct user_file_handle){0};return 0;
+    case NINJA_SYS_SEEK:
+        if(c||b>len)return -NINJA_EINVAL;
+        h->offset=(unsigned)b;return (int64_t)b;
+    case NINJA_SYS_FSTAT:{
+        struct ninja_file_stat stat={len,h->access};
+        if(c!=sizeof(stat))return -NINJA_EINVAL;
+        return user_copy(s->image,b,(uint8_t *)&stat,sizeof(stat),1)?
+            (int64_t)sizeof(stat):-NINJA_EFAULT;
+    }
+    case NINJA_SYS_READ:{
+        if(!(h->access&NINJA_OPEN_READ))return -NINJA_EACCES;
+        if(c>NINJA_IO_LIMIT)return -NINJA_EINVAL;
+        size_t n=len-h->offset;if(n>c)n=(size_t)c;
+        const uint8_t *data=h->file?f->ram:boot_file;
+        if(!user_copy(s->image,b,(uint8_t *)(data+h->offset),n,1))return -NINJA_EFAULT;
+        h->offset+=(unsigned)n;return (int64_t)n;
+    }
+    case NINJA_SYS_WRITE:
+        if(!h->file||!(h->access&NINJA_OPEN_WRITE))return -NINJA_EACCES;
+        if(c>NINJA_IO_LIMIT)return -NINJA_EINVAL;
+        if(c>USER_FILE_CAPACITY-h->offset)return -NINJA_ENOSPC;
+        if(!user_copy(s->image,b,f->ram+h->offset,(size_t)c,0))return -NINJA_EFAULT;
+        h->offset+=(unsigned)c;if(h->offset>f->length)f->length=h->offset;
+        return (int64_t)c;
+    default:return -NINJA_ENOSYS;
+    }
+}
 int64_t user_syscall_dispatch(struct user_syscall_state *s,uint64_t nr,
                               uint64_t a,uint64_t b,uint64_t c){
     if(!s||!s->image||!s->image->ready||s->exited)return -NINJA_EINVAL;
@@ -56,13 +130,17 @@ int64_t user_syscall_dispatch(struct user_syscall_state *s,uint64_t nr,
         if(b!=sizeof(info))return -NINJA_EINVAL;
         return user_copy(s->image,a,(uint8_t *)&info,sizeof(info),1)?(int64_t)sizeof(info):-NINJA_EFAULT;
     }
+    case NINJA_SYS_OPEN:case NINJA_SYS_CLOSE:case NINJA_SYS_SEEK:case NINJA_SYS_FSTAT:
+        return file_call(s,nr,a,b,c);
     case NINJA_SYS_WRITE:
+        if(a>=2)return s->files?file_call(s,nr,a,b,c):-NINJA_EBADF;
         if(a!=1)return -NINJA_EBADF;
         if(c>NINJA_IO_LIMIT)return -NINJA_EINVAL;
         if(c>NINJA_IO_LIMIT-s->written)return -NINJA_ENOSPC;
         if(!user_copy(s->image,b,s->stream+s->written,(size_t)c,0))return -NINJA_EFAULT;
         s->written+=(size_t)c;return (int64_t)c;
     case NINJA_SYS_READ:{
+        if(a>=2)return s->files?file_call(s,nr,a,b,c):-NINJA_EBADF;
         if(a!=0)return -NINJA_EBADF;
         if(c>NINJA_IO_LIMIT)return -NINJA_EINVAL;
         size_t n=s->written-s->consumed;
