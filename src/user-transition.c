@@ -1,5 +1,6 @@
 #include "user-transition.h"
 #include "memory.h"
+#include "user-syscall.h"
 #include <stddef.h>
 
 struct __attribute__((packed)) gdtr {uint16_t limit;uint64_t base;};
@@ -23,6 +24,26 @@ static struct tss64 tss;
 static uint8_t entry_stack[16384] __attribute__((aligned(16)));
 static int installed;
 static unsigned stage,mode_attempt;
+static struct user_syscall_state syscall_state;
+struct syscall_frame {
+    uint64_t r15,r14,r13,r12,r11,r10,r9,r8,rdi,rsi,rbp,rdx,rcx,rbx,rax;
+    uint64_t vector,error,rip,cs,flags,rsp,ss;
+};
+_Static_assert(offsetof(struct syscall_frame,rax)==112,"syscall GPR frame");
+_Static_assert(offsetof(struct syscall_frame,rip)==136,"syscall iret frame");
+_Static_assert(sizeof(struct syscall_frame)==176,"syscall frame size");
+/* Called only on the dedicated ring-0 entry stack with IF=0. A terminal
+ * return preserves the original syscall registers for probe diagnostics. */
+int user_probe_syscall(struct syscall_frame *f){
+    if(!probe_active||!syscall_state.image||f->vector!=128||f->error||
+       f->cs!=0x1b||f->ss!=0x23||
+       f->rip<USER_IMAGE_BASE||f->rip>=USER_IMAGE_LIMIT||
+       f->rsp<USER_IMAGE_BASE||f->rsp>USER_IMAGE_LIMIT||
+       (f->flags&((3u<<12)|(1u<<9)|(1u<<14))))return 1;
+    int64_t result=user_syscall_dispatch(&syscall_state,f->rax,f->rdi,f->rsi,f->rdx);
+    if(syscall_state.exited)return 1;
+    f->rax=(uint64_t)result;return 0;
+}
 struct user_transition_diag user_transition_diagnostic(void){
     return (struct user_transition_diag){stage,mode_attempt,probe_result.vector,probe_result.error,probe_result.rip,probe_result.cs,probe_result.cr2};
 }
@@ -71,8 +92,12 @@ static int fixture_result(const struct user_image *s,unsigned mode){
        probe_result.rsp<s->stack_top-USER_IMAGE_STACK_PAGES*USER_IMAGE_PAGE||
        probe_result.rsp>s->stack_top)return 0;
     if(mode==0)return probe_result.vector==128&&probe_result.error==0&&
-        probe_result.rax==0&&probe_result.rdi==0x4e494e4a;
-    if(mode==6)return probe_result.vector==128&&probe_result.error==0&&probe_result.rax==1;
+        probe_result.rax==NINJA_SYS_EXIT&&probe_result.rdi==0x4e494e4a&&
+        syscall_state.exited&&syscall_state.exit_status==0x4e494e4a&&
+        syscall_state.calls==8&&syscall_state.written==10&&syscall_state.consumed==10;
+    if(mode==6)return probe_result.vector==128&&probe_result.error==0&&probe_result.rax==NINJA_SYS_EXIT&&
+        probe_result.rdi==0x4e494e4b&&syscall_state.exited&&
+        syscall_state.exit_status==0x4e494e4b&&syscall_state.calls==2;
     if(mode==5)return probe_result.vector==13&&probe_result.error==0;
     if(probe_result.vector!=14)return 0;
     switch(mode){
@@ -124,11 +149,13 @@ int user_transition_boot_test(struct user_image *s){
     stage=4;int ok=1;
     for(unsigned mode=0;mode<=6;mode++){
         mode_attempt=mode;
+        user_syscall_init(&syscall_state,s);
         user_probe_enter(s->root,s->entry,s->stack_top,mode);
         /* Never remove the supervisor mapping or release an active root. */
         if(cr3()!=old)return 0;
         if(!fixture_result(s,mode)){ok=0;break;}
     }
+    user_syscall_init(&syscall_state,0);
     idt[128]=old_int;idt[14]=old_pf;idt[13]=old_gp;
     root[0]=0;
     __asm__ volatile("":::"memory");

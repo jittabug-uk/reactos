@@ -1,0 +1,26 @@
+#ifndef NINJA_USER_ABI_H
+#define NINJA_USER_ABI_H
+/* Native Ninja AMD64 ABI v1. INT 0x80: RAX number, RDI/RSI/RDX arguments.
+ * RAX signed result; other GPRs preserved. Not Linux or Windows syscall ABI. */
+#define NINJA_ABI_VERSION 1
+#define NINJA_SYS_EXIT 0
+#define NINJA_SYS_VERSION 1
+#define NINJA_SYS_WRITE 2
+#define NINJA_SYS_INFO 3
+#define NINJA_SYS_READ 4
+#define NINJA_IO_LIMIT 256
+#define NINJA_INFO_SIZE 24
+#define NINJA_EBADF 9
+#define NINJA_EFAULT 14
+#define NINJA_EINVAL 22
+#define NINJA_ENOSPC 28
+#define NINJA_ENOSYS 38
+#ifndef __ASSEMBLER__
+#include <stdint.h>
+struct ninja_abi_info {
+    uint64_t version, io_limit, features;
+};
+#define NINJA_FEATURE_TEST_STREAM 1
+_Static_assert(sizeof(struct ninja_abi_info)==NINJA_INFO_SIZE,"ABI layout");
+#endif
+#endif

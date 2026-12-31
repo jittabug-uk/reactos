@@ -1,4 +1,5 @@
 /* Fixed trusted ELF test fixture. No arbitrary user programs are admitted. */
+#include "../src/user-abi.h"
 .section .text,"ax"
 .global _start
 _start:
@@ -27,6 +28,70 @@ _start:
     pop %rcx
     cmp %rax,%rcx
     jne 8f
+    /* Ordinary services resume ring 3, preserving non-result registers. */
+    movabs $0xabcdef1234567890,%r12
+    mov %r12,%r11
+    mov $NINJA_SYS_VERSION,%eax
+    std
+    int $0x80
+    pushfq
+    pop %rcx
+    cld
+    test $0x400,%rcx
+    jz 8f
+    cmp $NINJA_ABI_VERSION,%rax
+    jne 8f
+    cmp %r12,%r11
+    jne 8f
+    mov $NINJA_SYS_WRITE,%eax
+    mov $1,%edi
+    lea probe_ro(%rip),%rsi
+    mov $10,%edx
+    int $0x80
+    cmp $10,%rax
+    jne 8f
+    mov $NINJA_SYS_INFO,%eax
+    lea probe_info(%rip),%rdi
+    mov $NINJA_INFO_SIZE,%esi
+    int $0x80
+    cmp $NINJA_INFO_SIZE,%rax
+    jne 8f
+    cmpq $NINJA_ABI_VERSION,probe_info(%rip)
+    jne 8f
+    cmpq $NINJA_IO_LIMIT,probe_info+8(%rip)
+    jne 8f
+    cmpq $1,probe_info+16(%rip)
+    jne 8f
+    mov $NINJA_SYS_READ,%eax
+    xor %edi,%edi
+    lea probe_info(%rip),%rsi
+    mov $10,%edx
+    int $0x80
+    cmp $10,%rax
+    jne 8f
+    mov probe_ro(%rip),%rax
+    cmp %rax,probe_info(%rip)
+    jne 8f
+    mov probe_ro+8(%rip),%ax
+    cmp %ax,probe_info+8(%rip)
+    jne 8f
+    mov $NINJA_SYS_WRITE,%eax
+    mov $1,%edi
+    mov $0x100000,%esi
+    mov $1,%edx
+    int $0x80
+    cmp $-NINJA_EFAULT,%rax
+    jne 8f
+    mov $NINJA_SYS_INFO,%eax
+    lea probe_ro(%rip),%rdi
+    mov $NINJA_INFO_SIZE,%esi
+    int $0x80
+    cmp $-NINJA_EFAULT,%rax
+    jne 8f
+    mov $0xffff,%eax
+    int $0x80
+    cmp $-NINJA_ENOSYS,%rax
+    jne 8f
     mov $0x4e494e4a,%edi
     xor %eax,%eax
     int $0x80
@@ -43,10 +108,17 @@ _start:
     jmp 8f
 6:  cli
     jmp 8f
-7:  mov $1,%eax
-    xor %edi,%edi
+7:  mov $0xffff,%eax
     int $0x80
-8:  ud2
+    cmp $-NINJA_ENOSYS,%rax
+    jne 8f
+    mov $0x4e494e4b,%edi
+    xor %eax,%eax
+    int $0x80
+8:  xor %edi,%edi
+    xor %eax,%eax
+    int $0x80
+    ud2
 .section .rodata,"a"
 probe_ro:
 .ascii "NINJA-USER"
@@ -54,5 +126,6 @@ probe_ro:
 probe_data:
 .quad 0x1122334455667788
 .section .bss,"aw",@nobits
+probe_info:
 .skip 8192
 .section .note.GNU-stack,"",@progbits

@@ -1,4 +1,5 @@
 #include "user-image.h"
+#include "user-syscall.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -68,6 +69,51 @@ int main(int argc,char **argv){
     /* Hardware may set the accessed bit on a branch. Inspection still works. */
     root[32]|=0x20;
     assert(lookup(image.entry,5)[0]==0x90);
+    struct user_syscall_state sc;
+    user_syscall_init(&sc,&image);
+    #define CALL(n,a,b,c) user_syscall_dispatch(&sc,(n),(a),(b),(c))
+    const uint64_t ro=USER_IMAGE_BASE+4096, rw=USER_IMAGE_BASE+8192;
+    assert(CALL(NINJA_SYS_VERSION,0,0,0)==NINJA_ABI_VERSION);
+    assert(CALL(UINT64_MAX,0,0,0)==-NINJA_ENOSYS);
+    assert(CALL(NINJA_SYS_WRITE,0,ro,10)==-NINJA_EBADF);
+    assert(CALL(NINJA_SYS_READ,1,rw,10)==-NINJA_EBADF);
+    assert(CALL(NINJA_SYS_WRITE,1,ro,UINT64_MAX)==-NINJA_EINVAL);
+    assert(CALL(NINJA_SYS_WRITE,1,UINT64_MAX,2)==-NINJA_EFAULT);
+    assert(CALL(NINJA_SYS_WRITE,1,0x100000,1)==-NINJA_EFAULT);
+    assert(CALL(NINJA_SYS_WRITE,1,USER_IMAGE_LIMIT-2,3)==-NINJA_EFAULT);
+    assert(CALL(NINJA_SYS_WRITE,1,USER_IMAGE_LIMIT-5*4096,1)==-NINJA_EFAULT);
+    assert(CALL(NINJA_SYS_WRITE,1,0,0)==0);
+    assert(!sc.written);
+    assert(CALL(NINJA_SYS_WRITE,1,ro,10)==10);
+    assert(!memcmp(sc.stream,"NINJA-USER",10));
+    assert(CALL(NINJA_SYS_READ,0,ro,10)==-NINJA_EFAULT);
+    assert(!sc.consumed);
+    const uint8_t *tail=lookup(USER_IMAGE_LIMIT-2,USER_IMAGE_PTE_NX|7);
+    assert(CALL(NINJA_SYS_READ,0,USER_IMAGE_LIMIT-2,10)==-NINJA_EFAULT);
+    assert(!tail[0]&&!tail[1]&&!sc.consumed);
+    const uint64_t cross=rw+4096-5;
+    assert(CALL(NINJA_SYS_READ,0,cross,10)==10);
+    assert(!memcmp(lookup(cross,USER_IMAGE_PTE_NX|7),"NINJA",5));
+    assert(!memcmp(lookup(cross+5,USER_IMAGE_PTE_NX|7),"-USER",5));
+    assert(CALL(NINJA_SYS_READ,0,0,10)==0); /* EOF */
+    assert(CALL(NINJA_SYS_INFO,rw,23,0)==-NINJA_EINVAL);
+    assert(CALL(NINJA_SYS_INFO,ro,24,0)==-NINJA_EFAULT);
+    assert(CALL(NINJA_SYS_INFO,USER_IMAGE_LIMIT-2,24,0)==-NINJA_EFAULT);
+    assert(!tail[0]&&!tail[1]);
+    assert(CALL(NINJA_SYS_INFO,rw+4096-8,24,0)==24);
+    assert(rd(lookup(rw+4096-8,USER_IMAGE_PTE_NX|7),8)==NINJA_ABI_VERSION);
+    assert(rd(lookup(rw+4096,USER_IMAGE_PTE_NX|7),8)==NINJA_IO_LIMIT);
+    assert(rd(lookup(rw+4104,USER_IMAGE_PTE_NX|7),8)==NINJA_FEATURE_TEST_STREAM);
+    assert(CALL(NINJA_SYS_WRITE,1,rw,246)==246);
+    assert(CALL(NINJA_SYS_WRITE,1,rw,1)==-NINJA_ENOSPC);
+    assert(sc.written==256);
+    assert(CALL(NINJA_SYS_EXIT,42,0,0)==0&&sc.exited&&sc.exit_status==42);
+    assert(CALL(NINJA_SYS_VERSION,0,0,0)==-NINJA_EINVAL);
+    user_syscall_init(&sc,&image);
+    assert(!sc.written&&!sc.consumed&&!sc.exited&&!sc.calls);
+    for(unsigned i=0;i<NINJA_IO_LIMIT;i++)assert(!sc.stream[i]);
+    #undef CALL
+    puts("PASS: syscall ABI, bounded stream, checked cross-page copies, no partial writes, errors and exit");
     assert(!user_image_stage(&image,f,n,&a));
     assert(user_image_discard(&image));reset(N);
     for(unsigned i=0;i<frames;i++){reset(i);assert(!user_image_stage(&image,f,n,&a));assert(!image.root&&!image.count);}
@@ -77,7 +123,7 @@ int main(int argc,char **argv){
     const size_t ph=(size_t)rd(f+32,8);
 #define BAD(off,v,w) do{memcpy(bad,f,n);wr(bad+(off),(v),(w));refused(bad,n);}while(0)
     refused(f,63);refused(f,ph+55);
-    BAD(4,1,1); BAD(5,2,1); BAD(16,3,2); BAD(18,3,2); BAD(24,USER_IMAGE_BASE+0x100,8);
+    BAD(4,1,1); BAD(5,2,1); BAD(16,3,2); BAD(18,3,2); BAD(24,USER_IMAGE_BASE+4095,8);
     BAD(24,USER_IMAGE_BASE+0x2000,8); BAD(32,UINT64_MAX,8); BAD(56,0xffff,2);
     BAD(ph,3,4); BAD(ph,2,4); BAD(ph,7,4); BAD(ph+4,7,4);
     BAD(ph+8,UINT64_MAX-4095,8); BAD(ph+16,0x100000,8); BAD(ph+16,USER_IMAGE_BASE+1,8);

@@ -2160,7 +2160,7 @@ static void initialize_memory(const uint8_t *mbi,uint32_t total,const uint8_t *m
             field("USER PROBE RIP ",d.rip);field("USER PROBE CS ",d.cs);field("USER PROBE CR2 ",d.cr2);
             panic("USER ELF RING 3 SELF TEST FAILED");
         }
-        logstr("[OK] USER ELF RING 3 EXIT AND PROTECTION SELF TEST\n");
+        logstr("[OK] USER ELF RING 3 SYSCALL AND PROTECTION SELF TEST\n");
         if(!vm_mmio_slots_test())panic("MMIO SLOT ISOLATION SELF TEST FAILED");
         logstr("[OK] MMIO SLOT ISOLATION SELF TEST\n");
     }

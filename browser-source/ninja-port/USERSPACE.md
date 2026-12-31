@@ -71,3 +71,29 @@ preemption, concurrent tasks, process handles, dynamic linking, SIMD/FPU
 context saving, user-copy validation, actual application sockets, and
 graphics remain disabled/unimplemented until reviewed. The original
 Helium and Chromium tree is retained.
+
+## Build 123 — native syscall ABI v1
+
+The fixed ring-3 regression now makes multiple resumable INT 0x80 calls.
+RAX contains the service number and signed result; RDI, RSI and RDX
+contain arguments. All other GPRs and the hardware interrupt frame are
+preserved on ordinary returns; the handler clears DF before calling C.
+Exit terminates the synchronous fixture instead of returning to user mode.
+
+The shared numeric contract is in src/user-abi.h. VERSION and INFO
+report the interface version and bounded test-stream capability. WRITE
+(fd 1) appends to a private 256-byte session mailbox; READ (fd 0) consumes
+it. These are deliberately not file, console, or socket handles. Unknown
+calls, invalid descriptors, lengths, permissions and unmapped ranges
+return negative error numbers. Every page is checked before copying via
+kernel-owned RAM aliases, including writable permission for copy-out.
+Cross-page failure cannot partially modify output in this single-owner
+context. Zero byte transfers need no pointer; the entire state is reset
+between fixtures. Host tests cover boundaries, overflow, guard pages,
+cross-page copies and rollback; the ring-3 test exercises actual resume,
+register/DF preservation, and successful and refused services.
+
+The ABI is native, not Linux or Windows compatible. No new arbitrary ELF
+execution path is opened: the fixed test is still QEMU-only with IRQs off.
+Scheduling, SIMD/TLS context, process and handle ownership, real file and
+socket calls, runtime and graphics are future prerequisites for Helium.
