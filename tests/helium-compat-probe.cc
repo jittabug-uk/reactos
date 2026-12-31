@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <new>
 static_assert(BUILDFLAG(IS_NINJA));
 static_assert(BUILDFLAG(IS_POSIX));
 static_assert(!BUILDFLAG(IS_LINUX));
@@ -61,5 +62,50 @@ extern "C" int helium_compat_probe(){
     auto *larger=static_cast<unsigned char *>(realloc(again,512*1024));
     if(!larger||larger[0]!=0x42||larger[256*1024-1]!=0x69)return 22;
     free(larger);
+    // 300 24-byte objects must fit in at most three 4 KiB slabs.
+    void *small[300]{};
+    unsigned pages=0;
+    for(unsigned i=0;i<300;++i){
+        small[i]=malloc(24);
+        if(!small[i]||reinterpret_cast<uintptr_t>(small[i])%16)return 23;
+        auto address=reinterpret_cast<uintptr_t>(small[i]);
+        bool known=false;
+        for(unsigned j=0;j<i;++j){
+            auto prior=reinterpret_cast<uintptr_t>(small[j]);
+            if(prior==address)return 24;
+            if(prior/NINJA_ABI_PAGE_SIZE==address/NINJA_ABI_PAGE_SIZE)known=true;
+        }
+        if(!known)++pages;
+        memset(small[i],i,24);
+    }
+    if(pages!=3)return 25;
+    auto *discarded=small[4];free(discarded);
+    small[4]=calloc(24,1);
+    if(small[4]!=discarded)return 26;
+    for(unsigned i=0;i<24;++i)if(static_cast<unsigned char *>(small[4])[i])return 27;
+    for(unsigned i=0;i<300;++i)free(small[i]);
+    // Ordinary, array, placement, nonthrowing and over-aligned C++ new/delete.
+    auto *value=new int(123);
+    __asm__ volatile("" : "+r"(value) :: "memory");
+    if(*value!=123)return 28;
+    delete value;
+    auto *array=new(std::nothrow) unsigned char[33];
+    if(!array)return 29;
+    array[32]=0x5a;
+    __asm__ volatile("" : "+r"(array) :: "memory");
+    if(array[32]!=0x5a)return 30;
+    delete[] array;
+    alignas(int) unsigned char storage[sizeof(int)];
+    auto *placed=new(storage) int(42);
+    if(*placed!=42)return 31;
+    struct alignas(1024) Aligned { unsigned value; };
+    auto *aligned=new(std::nothrow) Aligned{77};
+    if(!aligned||reinterpret_cast<uintptr_t>(aligned)%1024||aligned->value!=77)return 32;
+    delete aligned;
+    if(::operator new(heap_bytes+1,std::nothrow)!=nullptr||errno!=ENOMEM)return 33;
+    // Every empty slab must have been returned to the native heap.
+    auto *all=malloc(heap_bytes);
+    if(!all)return 34;
+    free(all);
     return 0;
 }

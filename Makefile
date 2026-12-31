@@ -55,14 +55,20 @@ $(BUILD)/user-probe-app.o: tests/user-probe.S src/user-abi.h | $(BUILD)
 	$(CC) -m64 -c $< -o $@
 HELIUM_PORT := browser-source/ninja-port
 HELIUM_SDK_FLAGS := -std=gnu++20 -m64 -mcmodel=large -ffreestanding -fno-pie -fno-pic -fno-exceptions -fno-rtti -fno-stack-protector -mno-red-zone -mgeneral-regs-only -fno-asynchronous-unwind-tables -fno-unwind-tables -Wall -Wextra -Werror -O2 -D__ninja__ -nostdinc -isystem $(shell $(CXX) -print-file-name=include) -I$(HELIUM_PORT)/sdk/include -I$(HELIUM_PORT)/chromium-probe -Isrc
-HELIUM_HEADERS := $(shell find $(HELIUM_PORT)/sdk/include $(HELIUM_PORT)/chromium-probe -name '*.h')
+HELIUM_HEADERS := $(shell find $(HELIUM_PORT)/sdk/include $(HELIUM_PORT)/chromium-probe \( -name '*.h' -o -name 'new' \))
 $(BUILD)/helium-sdk.o: $(HELIUM_PORT)/sdk/file.cc $(HELIUM_HEADERS) src/user-abi.h Makefile | $(BUILD)
 	$(CXX) $(HELIUM_SDK_FLAGS) -c $< -o $@
 $(BUILD)/helium-memory.o: $(HELIUM_PORT)/sdk/memory.cc $(HELIUM_HEADERS) src/user-abi.h Makefile | $(BUILD)
 	$(CXX) $(HELIUM_SDK_FLAGS) -c $< -o $@
+$(BUILD)/helium-memory-host.o: $(HELIUM_PORT)/sdk/memory.cc $(HELIUM_HEADERS) src/user-abi.h Makefile | $(BUILD)
+	$(CXX) $(HELIUM_SDK_FLAGS) -DNINJA_MEMORY_HOST_TEST -Dmalloc=ninja_malloc -Dcalloc=ninja_calloc -Drealloc=ninja_realloc -Dfree=ninja_free -Dmemcpy=ninja_memcpy -Dmemmove=ninja_memmove -Dmemset=ninja_memset -Dmemcmp=ninja_memcmp -Dstrlen=ninja_strlen -fsanitize=undefined,bounds -fno-sanitize-recover=all -c $< -o $@
+$(BUILD)/helium-memory-test: tests/helium-memory-test.cc $(BUILD)/helium-memory-host.o src/user-abi.h
+	$(CXX) -std=c++20 -O2 -Wall -Wextra -Werror -no-pie -fsanitize=undefined,bounds -fno-sanitize-recover=all -Isrc $(filter %.cc %.o,$^) -o $@
+$(BUILD)/helium-cxx-runtime.o: $(HELIUM_PORT)/sdk/cxx-runtime.cc $(HELIUM_HEADERS) src/user-abi.h Makefile | $(BUILD)
+	$(CXX) $(HELIUM_SDK_FLAGS) -c $< -o $@
 $(BUILD)/helium-compat-probe.o: tests/helium-compat-probe.cc $(HELIUM_HEADERS) src/user-abi.h Makefile | $(BUILD)
 	$(CXX) $(HELIUM_SDK_FLAGS) -c $< -o $@
-$(BUILD)/user-probe.elf: $(BUILD)/user-probe-app.o $(BUILD)/helium-sdk.o $(BUILD)/helium-memory.o $(BUILD)/helium-compat-probe.o tests/user-probe.ld
+$(BUILD)/user-probe.elf: $(BUILD)/user-probe-app.o $(BUILD)/helium-sdk.o $(BUILD)/helium-memory.o $(BUILD)/helium-cxx-runtime.o $(BUILD)/helium-compat-probe.o tests/user-probe.ld
 	$(LD) -m elf_x86_64 -nostdlib -z max-page-size=0x1000 -T tests/user-probe.ld -o $@ $(filter %.o,$^)
 $(BUILD)/user-probe.o: $(BUILD)/user-probe.elf
 $(BUILD)/user-transition-asm.o: src/user-transition.S | $(BUILD)
@@ -125,8 +131,9 @@ $(BUILD)/browser-test: tests/browser-test.c src/browser.c src/browser.h | $(BUIL
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/browser-test.c src/browser.c -o $@
 $(BUILD)/wpa2-test: tests/wpa2-test.c src/wpa2.c src/wpa2.h src/wifi-crypto.c src/wifi-crypto.h $(BEAR_SRC) $(BEAR_HEADERS) Makefile | $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -fno-sanitize-recover=all -Isrc $(BEAR_FLAGS) tests/wpa2-test.c src/wpa2.c src/wifi-crypto.c $(BEAR_SRC) -lcrypto -o $@
-test: $(BUILD)/user-image-test $(BUILD)/user-probe.elf $(BUILD)/ninja-tls-test $(BUILD)/entropy-test $(BUILD)/keyboard-test $(BUILD)/ar9287-tx-test $(BUILD)/wpa2-test $(BUILD)/browser-test $(BUILD)/ar9287-scan-test $(BUILD)/bcm57785-reset-test $(BUILD)/ar9287-eeprom-test $(BUILD)/bcm57785-hw-test $(BUILD)/bcm57785-control-test $(BUILD)/bcm57785-rings-test $(BUILD)/usb-hub-test $(BUILD)/rtl8139-test $(BUILD)/network-test $(BUILD)/appstore-test $(BUILD)/NINJAAPP.BIN $(BUILD)/fatread-test $(BUILD)/desktop-test $(BUILD)/install-test $(BUILD)/console-test $(BUILD)/logstore-test $(BUILD)/NINJALOG.BIN $(BUILD)/ntfs-test $(BUILD)/kernel.elf $(BUILD)/report-test $(BUILD)/memory-test $(BUILD)/partition-test $(BUILD)/fat32-test $(BUILD)/recipe-test
+test: $(BUILD)/helium-memory-test $(BUILD)/user-image-test $(BUILD)/user-probe.elf $(BUILD)/ninja-tls-test $(BUILD)/entropy-test $(BUILD)/keyboard-test $(BUILD)/ar9287-tx-test $(BUILD)/wpa2-test $(BUILD)/browser-test $(BUILD)/ar9287-scan-test $(BUILD)/bcm57785-reset-test $(BUILD)/ar9287-eeprom-test $(BUILD)/bcm57785-hw-test $(BUILD)/bcm57785-control-test $(BUILD)/bcm57785-rings-test $(BUILD)/usb-hub-test $(BUILD)/rtl8139-test $(BUILD)/network-test $(BUILD)/appstore-test $(BUILD)/NINJAAPP.BIN $(BUILD)/fatread-test $(BUILD)/desktop-test $(BUILD)/install-test $(BUILD)/console-test $(BUILD)/logstore-test $(BUILD)/NINJALOG.BIN $(BUILD)/ntfs-test $(BUILD)/kernel.elf $(BUILD)/report-test $(BUILD)/memory-test $(BUILD)/partition-test $(BUILD)/fat32-test $(BUILD)/recipe-test
 	python3 tests/helium-port-test.py
+	$(BUILD)/helium-memory-test
 	$(BUILD)/user-image-test $(BUILD)/user-probe.elf
 	cd third_party/lwip && sha256sum -c SOURCE-SHA256.txt
 	cd third_party/bearssl && sha256sum -c SOURCE-SHA256.txt

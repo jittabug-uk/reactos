@@ -338,3 +338,34 @@ release ordering. The live C++ probe fills and checks every page of a
 reuse and realloc growth to 512 KiB. Local kernel link and sanitizer-backed
 ELF/syscall tests passed; live execution remains gated by CI.
 No networking drivers or existing DMA safety gates were changed.
+
+## Build 132 — small-object allocator and C++ allocation ABI
+
+The native SDK now packs allocations of 1–1024 bytes into power-of-two
+size classes (16, 32, 64, 128, 256, 512 and 1024). A 4 KiB slab reserves
+512 bytes for bounded per-slot requested lengths; larger allocations
+continue using exact native page runs. Empty slabs are immediately
+returned to the kernel. Free and realloc verify exact occupied slots,
+calloc clears reused storage, realloc preserves the requested byte count,
+and an uncertain page release poisons the SDK allocator before further
+slab access. The native heap remains 4 MiB with RW/NX and TLS guard
+enforced by the kernel. The metadata belongs to the trusted process;
+this is not a hardened or preemptive allocator.
+
+A minimal freestanding <new> allocation ABI supplies scalar/array
+new/delete, sized deletion, placement new, nonthrowing allocation and
+adjusted alignment up to 4096 bytes. Required new traps on failure
+because this process has no exception unwinder; nothrow returns null.
+The header is an SDK bootstrap subset, not Chromium's actual hosted
+libc++ implementation. No standard-library containers, exceptions,
+general static initialization, RTTI or browser executable are claimed.
+
+The new sanitizer-backed host test links the actual SDK implementation
+with renamed C symbols and a simulated exact-run kernel page service,
+checking packing (300 24-byte allocations occupy three pages rather
+than 300), invalid/free rejection, reuse, realloc/OOM, whole arena and
+quarantine. The trusted native probe exercises these allocation paths
+and actual C++ new/delete expressions, alignment and full heap recovery.
+Kernel link, host SDK test and existing ELF/syscall tests pass locally;
+physical execution and native boot are separate verification stages.
+Network drivers and DMA safeguards remain unchanged.
