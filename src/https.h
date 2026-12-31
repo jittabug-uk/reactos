@@ -22,7 +22,7 @@ struct https_provider {
     int (*read)(void *,uint8_t *,size_t); /* WAIT, ERROR, positive bytes, 0 ONLY close_notify */
     void (*end)(void *); /* release and wipe all provider session state */
 };
-enum https_phase { HTTPS_IDLE, HTTPS_HANDSHAKE, HTTPS_SEND, HTTPS_RECEIVE, HTTPS_DONE, HTTPS_FAILED };
+enum https_phase { HTTPS_IDLE, HTTPS_HANDSHAKE, HTTPS_SEND, HTTPS_RECEIVE, HTTPS_DONE, HTTPS_FAILED, HTTPS_REDIRECT };
 struct https_session {
     enum https_phase phase;
     struct https_provider provider;

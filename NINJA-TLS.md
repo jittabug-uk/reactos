@@ -5,8 +5,12 @@ transport, with BearSSL TLS 1.2 (ECDHE-RSA or ECDHE-ECDSA, AES-128-GCM).
 The transport refuses invalid chains, names, dates, unsupported protocol
 versions, missing kernel entropy, and unauthenticated TCP closure.
 It never retries with plaintext HTTP. Only text/HTML previews are rendered;
-scripts, forms, cookies, redirects, compression and general web compatibility
-are outside this implementation.
+scripts, forms, cookies, compression, chunked transfers and general web compatibility
+are outside this implementation. The desktop follows at most five explicitly
+framed HTTP redirects with absolute HTTP(S) or origin-relative URLs; HTTPS
+never downgrades to HTTP and each new TLS connection is validated independently.
+The console reports redirects without following them. Bare desktop addresses
+default to HTTPS. The browser identifies missing UTC and entropy separately.
 
 Before testing, confirm **actual current UTC** from a trusted clock:
 `TLSUTC YYYY MM DD HH MM SS`. Do not use the example date from a build log.

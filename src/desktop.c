@@ -577,15 +577,17 @@ static void draw_browser(const struct desktop *d,int x,int y,int w,int h){
     int address_w=w-146;
     rect(d,x+16,y+44,address_w,26,EDGE);rect(d,x+17,y+45,address_w-2,24,FIELD);
     unsigned cols=(unsigned)(address_w-12)/6,at=b->url_len>cols?b->url_len-cols:0;
-    web_label(d,x+22,y+54,b->url_len?b->url+at:"http://host/path",b->url_len?INK:MUTED);
+    web_label(d,x+22,y+54,b->url_len?b->url+at:"https://host/path",b->url_len?INK:MUTED);
     button(d,x+w-122,y+44,48,26,"GO");
     button(d,x+w-66,y+44,50,26,"STOP");
-    const char *status="Enter an HTTP URL. Plaintext; no logins.";
+    const char *status="Enter website address. HTTPS preferred.";
     switch(b->state){
         case BROWSER_LOADING:status="Loading...";break;
         case BROWSER_READY:status=b->secure?"HTTPS verified - text preview":b->page.truncated?"HTTP text - preview truncated":"HTTP text - insecure connection";break;
-        case BROWSER_INVALID:status="Invalid URL. Use http://host/path";break;
+        case BROWSER_INVALID:status="Invalid URL. Use https://host/path";break;
         case BROWSER_TLS_REQUIRED:status="HTTPS requires confirmed UTC (TLSUTC)";break;
+        case BROWSER_ENTROPY_REQUIRED:status="HTTPS needs secure seed (RNGSEED in console)";break;
+        case BROWSER_REDIRECT_REFUSED:status="Redirect blocked: invalid, insecure or too many";break;
         case BROWSER_OFFLINE:status="Ethernet offline - use BCMNET in console";break;
         case BROWSER_FAILED:status="Request failed or unsupported HTTP response";break;
         case BROWSER_UNSUPPORTED:status="Only text/html and text/plain supported";break;
@@ -604,7 +606,7 @@ static void draw_browser(const struct desktop *d,int x,int y,int w,int h){
         }
     }else if(b->state==BROWSER_HOME){
         label(d,x+24,y+128,"NINJA WEB",2,INK);
-        label(d,x+24,y+152,"Text-only HTTP reader",1,MUTED);
+        label(d,x+24,y+152,"HTTP / HTTPS text browser",1,MUTED);
         label(d,x+24,y+172,"Text only; no scripts, cookies or forms.",1,MUTED);
     }
     label(d,x+18,y+h-24,"ENTER: GO   BACKSPACE: EDIT   UP/DOWN: SCROLL",1,MUTED);

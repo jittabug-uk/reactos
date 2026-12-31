@@ -84,8 +84,9 @@ enum https_phase https_poll(struct https_session *s,uint32_t now){
         /* Require authenticated close_notify even for Content-Length.
          * This deliberately rejects peers that close TCP without TLS alert. */
         if(!n){
-            if(r!=1){finish(s,0);return s->phase;}
+            if(r!=1&&r!=2){finish(s,0);return s->phase;}
             s->body_offset=(unsigned)off;s->body_len=(unsigned)len;finish(s,1);
+            if(r==2)s->phase=HTTPS_REDIRECT;
         }
         return s->phase;
     }

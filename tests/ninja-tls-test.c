@@ -14,6 +14,7 @@ static const time_t trusted_time=1798588800;
 static uint64_t ticks;
 static int no_entropy;
 uint64_t timer_ticks(void){return ticks;}
+unsigned ninja_entropy_sources(void){return no_entropy?0:1;}
 int ninja_entropy_fill(void *p,size_t n){return !no_entropy&&RAND_bytes(p,(int)n)==1;}
 struct tls_fixture {
     SSL_CTX *client_ctx,*server_ctx;
@@ -21,7 +22,7 @@ struct tls_fixture {
     struct https_io wire;
     BIO_METHOD *method;
     unsigned sent,received,steps,begin,end,verified,request_len,response_sent;
-    unsigned raw_eof,truncate,silent,bad_http;
+    unsigned raw_eof,truncate,silent,bad_http,redirect;
     char request[1024];
 };
 static int wire_send(void *ctx,const uint8_t *p,size_t n){
@@ -72,14 +73,14 @@ static void server_step(struct tls_fixture *f){
         if(n<=0)return;
         f->request_len+=(unsigned)n;f->request[f->request_len]=0;
         if(!strstr(f->request,"\r\n\r\n"))return;
-        const char *r=f->bad_http?"HTTP/1.0 200 OK\r\nContent-Length: 9\r\n\r\nNINJA":reply;
+        const char *r=f->redirect?"HTTP/1.0 302 Found\r\nLocation: /Next\r\nContent-Length: 0\r\n\r\n":f->bad_http?"HTTP/1.0 200 OK\r\nContent-Length: 9\r\n\r\nNINJA":reply;
         assert(SSL_write(f->server,r,(int)strlen(r))==(int)strlen(r));f->response_sent=1;
     }
     if(f->truncate){f->raw_eof=1;return;}
     if(!(SSL_get_shutdown(f->server)&SSL_SENT_SHUTDOWN))(void)SSL_shutdown(f->server);
 }
 static void run(unsigned fault,int rsa){
-    struct tls_fixture f={0};f.truncate=fault==4;f.bad_http=fault==5;f.silent=fault==6;
+    struct tls_fixture f={0};f.truncate=fault==4||fault==12;f.bad_http=fault==5;f.silent=fault==6;f.redirect=fault==11||fault==12;
     EVP_PKEY *root_key=rsa?EVP_PKEY_Q_keygen(NULL,NULL,"RSA",(size_t)2048):EVP_PKEY_Q_keygen(NULL,NULL,"EC","prime256v1");
     EVP_PKEY *leaf_key=rsa?EVP_PKEY_Q_keygen(NULL,NULL,"RSA",(size_t)2048):EVP_PKEY_Q_keygen(NULL,NULL,"EC","prime256v1");assert(root_key&&leaf_key);
     X509 *root=cert(root_key,NULL,root_key,1,0),*leaf=cert(leaf_key,root,root_key,0,fault==3);
@@ -99,10 +100,12 @@ static void run(unsigned fault,int rsa){
     }
     ninja_tls_test_anchors(&anchor,1);
     assert(!ninja_tls_provider());
+    assert(ninja_tls_readiness()==NINJA_TLS_CLOCK_REQUIRED);
     ticks=0;no_entropy=fault==9;
     assert(!ninja_tls_set_utc(2026,2,29,0,0,0));
     assert(ninja_tls_set_utc(2026,12,fault==7?28:30,0,0,0));
     const struct https_provider *p=ninja_tls_provider();assert(p);
+    assert(ninja_tls_readiness()==(no_entropy?NINJA_TLS_ENTROPY_REQUIRED:NINJA_TLS_READY));
     f.server_ctx=SSL_CTX_new(TLS_server_method());assert(f.server_ctx);
     int version=fault==10?TLS1_3_VERSION:TLS1_2_VERSION;
     assert(SSL_CTX_set_min_proto_version(f.server_ctx,version)&&SSL_CTX_set_max_proto_version(f.server_ctx,version));
@@ -131,6 +134,9 @@ static void run(unsigned fault,int rsa){
         if(s.phase!=HTTPS_DONE)fprintf(stderr,"native TLS phase %d, req %u sent %u received %u\n",s.phase,f.request_len,f.sent,f.received);
         assert(s.phase==HTTPS_DONE&&s.body_len==5&&!memcmp(s.response+s.body_offset,"NINJA",5));
         assert(f.sent&&f.received&&strstr(f.request,"GET /CaseSensitive HTTP/1.0\r\nHost: ninja.test\r\n"));
+    }else if(fault==11){
+        size_t n;const uint8_t *loc=network_http_location(s.response,s.body_offset,&n);
+        assert(s.phase==HTTPS_REDIRECT&&!s.body_len&&loc&&n==5&&!memcmp(loc,"/Next",5));
     }else{
         assert(s.phase==HTTPS_FAILED&&!s.used&&!s.body_len);
         if(fault<=3||fault==6||fault==7||fault==8||fault==9)assert(!f.request_len);
@@ -139,7 +145,7 @@ static void run(unsigned fault,int rsa){
     X509_free(root);X509_free(leaf);EVP_PKEY_free(root_key);EVP_PKEY_free(leaf_key);
 }
 int main(void){
-    for(unsigned f=0;f<=10;f++)run(f,0);
+    for(unsigned f=0;f<=12;f++)run(f,0);
     run(0,1);
     puts("PASS: production BearSSL TLS 1.2 provider with OpenSSL peer, name/trust/time, entropy, close_notify and cancellation");
     return 0;

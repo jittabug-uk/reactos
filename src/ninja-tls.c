@@ -148,6 +148,14 @@ static int read_tls(void *ctx,uint8_t *p,size_t n){
     return HTTPS_IO_WAIT;
 }
 static void end(void *ctx){(void)ctx;wipe(&tls,sizeof(tls));}
+enum ninja_tls_readiness ninja_tls_readiness(void){
+    uint32_t d,s;
+    if(tls.active)return NINJA_TLS_BUSY;
+    if(!current_time(&d,&s))return NINJA_TLS_CLOCK_REQUIRED;
+    if(!ninja_entropy_sources())return NINJA_TLS_ENTROPY_REQUIRED;
+    /* Advertised CPU entropy may still fail during begin. */
+    return NINJA_TLS_READY;
+}
 const struct https_provider *ninja_tls_provider(void){
     static const struct https_provider p={0,begin,handshake,verified,write_tls,read_tls,end};
     uint32_t d,s;return !tls.active&&current_time(&d,&s)?&p:0;

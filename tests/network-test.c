@@ -133,8 +133,11 @@ static void service_reply(struct peer *peer,const uint8_t *p,size_t length){
         peer->tcp_data++;if(peer->silent)return;
         if(get16(p+36)==80){
             static const uint8_t reply[]="HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\nNINJA";
-            assert(sent>=19&&!memcmp(p+34+th,"GET /CaseSensitive ",19));
-            peer->http_get++;tcp_payload_reply(peer,p,reply,sizeof(reply)-1,sent);
+            static const uint8_t redir[]="HTTP/1.0 302 Found\r\nLocation: /CaseSensitive\r\nContent-Length: 0\r\n\r\n";
+            if(sent>=14&&!memcmp(p+34+th,"GET /Redirect ",14))tcp_payload_reply(peer,p,redir,sizeof(redir)-1,sent);
+            else {assert(sent>=19&&!memcmp(p+34+th,"GET /CaseSensitive ",19));
+                peer->http_get++;tcp_payload_reply(peer,p,reply,sizeof(reply)-1,sent);}
+
         }else if(get16(p+36)==7){
             tcp_payload_reply(peer,p,p+34+th,sent,sent);
         }
@@ -194,7 +197,7 @@ static void http_parser(void){
         assert(network_http_decode((const uint8_t *)good,i,0,&off,&n)==0);
     assert(network_http_decode((const uint8_t *)good,sizeof(good)-1,0,&off,&n)==1&&n==5&&!memcmp(good+off,"NINJA",5));
     assert(network_http_decode((const uint8_t *)good,sizeof(good)-2,1,&off,&n)==-1);
-    const char *bad[]={"HTTP/1.1 302 Found\r\n\r\n","HTTP/1.0 200 OK\r\nContent-Length: 4\r\nContent-Length: 4\r\n\r\n1234",
+    const char *bad[]={"HTTP/1.1 302 Found\r\n\r\n","HTTP/1.1 302 Found\r\nLocation: /x\r\nLocation: /y\r\nContent-Length: 0\r\n\r\n","HTTP/1.0 200 OK\r\nContent-Length: 4\r\nContent-Length: 4\r\n\r\n1234",
         "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
         "HTTP/1.1 200 OK\r\nContent-Length: 9999999999999\r\n\r\n",
         "HTTP/1.0 200 OK\r\nContent-Length: 1\r\n\r\n12",
@@ -204,7 +207,13 @@ static void http_parser(void){
     static const char close[]="HTTP/1.0 200 OK\r\nServer: test\r\n\r\nabc";
     assert(network_http_decode((const uint8_t *)close,sizeof(close)-1,0,&off,&n)==0);
     assert(network_http_decode((const uint8_t *)close,sizeof(close)-1,1,&off,&n)==1&&n==3);
-    puts("PASS: HTTP split headers, exact framing, truncation, redirect/chunk/compression rejection");
+    static const char redirect[]="HTTP/1.1 302 Found\r\nLocation: https://example.com/Case\r\nContent-Length: 0\r\n\r\n";
+    for(size_t i=0;i<sizeof(redirect)-1;i++)assert(network_http_decode((const uint8_t *)redirect,i,0,&off,&n)==0);
+    assert(network_http_decode((const uint8_t *)redirect,sizeof(redirect)-1,0,&off,&n)==2&&n==0);
+    const uint8_t *location=network_http_location((const uint8_t *)redirect,off,&n);
+    assert(location&&n==24&&!memcmp(location,"https://example.com/Case",n));
+    assert(!network_http_location((const uint8_t *)good,sizeof(good)-1,&n)&&!n);
+    puts("PASS: HTTP split headers, bounded redirect, exact framing, truncation, duplicate location and chunk/compression rejection");
 }
 struct tls_refusal {unsigned started,ended;};
 static int refuse_tls(void *ctx,const char *host,const struct https_io *io){
@@ -264,6 +273,18 @@ static void app_services(struct peer *p){
     size_t hn;const uint8_t *headers=network_http_headers(&hn);
     static const char expected_header[]="HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\n";
     assert(headers&&hn==sizeof(expected_header)-1&&!memcmp(headers,expected_header,hn));
+    assert(network_http_start("10.0.2.2","/Redirect"));
+    for(unsigned i=0;i<100&&network_http_poll()==NETWORK_HTTP_WAIT;i++){
+        now+=100;assert(network_link_poll(NULL)==NETWORK_LINK_LEASED);
+    }
+    assert(network_http_poll()==NETWORK_HTTP_REDIRECT&&!network_http_body(&len)&&!len);
+    headers=network_http_headers(&hn);const uint8_t *loc=network_http_location(headers,hn,&len);
+    assert(loc&&len==14&&!memcmp(loc,"/CaseSensitive",len));
+    assert(network_http_start("10.0.2.2","/CaseSensitive"));
+    for(unsigned i=0;i<100&&network_http_poll()==NETWORK_HTTP_WAIT;i++){
+        now+=100;assert(network_link_poll(NULL)==NETWORK_LINK_LEASED);
+    }
+    assert(network_http_poll()==NETWORK_HTTP_OK);
     assert(network_http_start("10.0.2.2","/Cancel"));
     network_http_cancel();
     assert(network_http_poll()==NETWORK_HTTP_ERROR&&!network_http_headers(&hn)&&hn==0);

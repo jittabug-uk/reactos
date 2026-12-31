@@ -374,23 +374,28 @@ static int http_ci(const uint8_t *p,unsigned n,const char *s){
     }
     return i==n&&!s[i];
 }
-/* Returns 1 complete, 0 incomplete, -1 malformed/unsupported/truncated.
- * Accept exact Content-Length or close-delimited body, never transfer
- * encodings, compressed content or non-200 status. */
+static int http_redirect_status(const uint8_t *p,size_t n){
+    if(n<13||(memcmp(p,"HTTP/1.0 ",9)&&memcmp(p,"HTTP/1.1 ",9))||p[12]!=' ')return 0;
+    return !memcmp(p+9,"301",3)||!memcmp(p+9,"302",3)||!memcmp(p+9,"303",3)||
+           !memcmp(p+9,"307",3)||!memcmp(p+9,"308",3);
+}
+/* Returns 1 complete body, 2 complete redirect, 0 incomplete, -1 refused.
+ * Retain strict framing for redirects too; no transfer/content encoding. */
 int network_http_decode(const uint8_t *p,size_t n,int eof,size_t *offset,size_t *length){
     if(!p||!offset||!length||n>HTTP_RESPONSE_CAP)return -1;
     size_t end=0;
     for(size_t i=0;i+3<n&&i<NETWORK_HTTP_HEADER_MAX;i++)
         if(p[i]==13&&p[i+1]==10&&p[i+2]==13&&p[i+3]==10){end=i+4;break;}
     if(!end)return eof||n>=NETWORK_HTTP_HEADER_MAX?-1:0;
-    if(end>NETWORK_HTTP_HEADER_MAX||end<16||
-       (memcmp(p,"HTTP/1.0 200 ",13)&&memcmp(p,"HTTP/1.1 200 ",13)))return -1;
+    if(end>NETWORK_HTTP_HEADER_MAX||end<16)return -1;
+    int redirect=http_redirect_status(p,end);
+    if(!redirect&&memcmp(p,"HTTP/1.0 200 ",13)&&memcmp(p,"HTTP/1.1 200 ",13))return -1;
     size_t pos=0;
     while(pos+1<end&&!(p[pos]==13&&p[pos+1]==10)){
         if(p[pos]<32||p[pos]>126)return -1;
         pos++;
     }
-    pos+=2;int have_len=0;size_t count=0;
+    pos+=2;int have_len=0;unsigned location=0;size_t count=0;
     while(pos+2<end){
         size_t a=pos,colon=pos;
         while(pos+1<end&&!(p[pos]==13&&p[pos+1]==10)){
@@ -406,6 +411,9 @@ int network_http_decode(const uint8_t *p,size_t n,int eof,size_t *offset,size_t 
         size_t v=colon+1,z=pos;while(v<z&&p[v]==' ')v++;while(z>v&&p[z-1]==' ')z--;
         if(http_ci(p+a,(unsigned)(colon-a),"transfer-encoding")||
            http_ci(p+a,(unsigned)(colon-a),"content-encoding"))return -1;
+        if(redirect&&http_ci(p+a,(unsigned)(colon-a),"location")){
+            if(location++||v==z||z-v>512)return -1;
+        }
         if(http_ci(p+a,(unsigned)(colon-a),"content-length")){
             if(have_len||v==z)return -1;
             have_len=1;
@@ -416,11 +424,37 @@ int network_http_decode(const uint8_t *p,size_t n,int eof,size_t *offset,size_t 
         }
         pos+=2;
     }
+    if(redirect&&!location)return -1;
     size_t body=n-end;
     if(body>NETWORK_HTTP_BODY_MAX||(have_len&&body>count))return -1;
-    if(have_len&&body==count){*offset=end;*length=body;return 1;}
-    if(eof){if(have_len)return -1;*offset=end;*length=body;return 1;}
+    if(have_len&&body==count){*offset=end;*length=body;return redirect?2:1;}
+    if(eof){if(have_len)return -1;*offset=end;*length=body;return redirect?2:1;}
     return 0;
+}
+const uint8_t *network_http_location(const uint8_t *p,size_t n,size_t *length){
+    if(length)*length=0;
+    if(!p||!length||n<16||n>NETWORK_HTTP_HEADER_MAX||!http_redirect_status(p,n)||
+       memcmp(p+n-4,"\r\n\r\n",4))return NULL;
+    size_t pos=0;const uint8_t *value=NULL;size_t bytes=0;
+    while(pos+1<n&&!(p[pos]==13&&p[pos+1]==10))pos++;
+    pos+=2;
+    while(pos+1<n){
+        if(p[pos]==13&&p[pos+1]==10){if(pos+2!=n||!value)return NULL;*length=bytes;return value;}
+        size_t a=pos,colon=pos;
+        while(pos+1<n&&!(p[pos]==13&&p[pos+1]==10)){
+            if(p[pos]<32||p[pos]>126)return NULL;
+            if(p[pos]==':'&&colon==a)colon=pos;
+            pos++;
+        }
+        if(pos+1>=n||colon==a||colon>=pos)return NULL;
+        if(http_ci(p+a,(unsigned)(colon-a),"location")){
+            size_t v=colon+1,z=pos;while(v<z&&p[v]==' ')v++;while(z>v&&p[z-1]==' ')z--;
+            if(value||z==v||z-v>512)return NULL;
+            value=p+v;bytes=z-v;
+        }
+        pos+=2;
+    }
+    return NULL;
 }
 static int http_append(const char *s,unsigned *at){
     for(;*s;s++){if(*at>=sizeof(http.request)-1)return 0;http.request[(*at)++]=*s;}
@@ -491,7 +525,7 @@ enum network_http_state network_http_poll(void){
         }
         enum https_phase phase=https_poll(&http.tls,sys_now());
         if(phase==HTTPS_FAILED){http_abort();return http.state;}
-        if(phase==HTTPS_DONE){network_app_close();http.state=NETWORK_HTTP_OK;}
+        if(phase==HTTPS_DONE||phase==HTTPS_REDIRECT){network_app_close();http.state=phase==HTTPS_REDIRECT?NETWORK_HTTP_REDIRECT:NETWORK_HTTP_OK;}
         return http.state;
     }
     if(http.request_length){
@@ -509,7 +543,7 @@ enum network_http_state network_http_poll(void){
     int decoded=network_http_decode(http.response,http.used,s==NETWORK_APP_EOF&&!app.length,&off,&len);
     if(decoded<0)http_abort();
     else if(decoded>0){http.body_offset=(unsigned)off;http.body_length=(unsigned)len;
-        network_app_close();http.state=NETWORK_HTTP_OK;}
+        network_app_close();http.state=decoded==2?NETWORK_HTTP_REDIRECT:NETWORK_HTTP_OK;}
     return http.state;
 }
 const uint8_t *network_http_body(size_t *len){
@@ -517,8 +551,9 @@ const uint8_t *network_http_body(size_t *len){
     return http.state==NETWORK_HTTP_OK?(http.secure?http.tls.response+http.tls.body_offset:http.response+http.body_offset):NULL;
 }
 const uint8_t *network_http_headers(size_t *len){
-    if(len)*len=http.state==NETWORK_HTTP_OK?(http.secure?http.tls.body_offset:http.body_offset):0;
-    return http.state==NETWORK_HTTP_OK?(http.secure?http.tls.response:http.response):NULL;
+    int available=http.state==NETWORK_HTTP_OK||http.state==NETWORK_HTTP_REDIRECT;
+    if(len)*len=available?(http.secure?http.tls.body_offset:http.body_offset):0;
+    return available?(http.secure?http.tls.response:http.response):NULL;
 }
 void network_http_cancel(void){http_abort();}
 int network_link_available(void){return !link_session.attached;}

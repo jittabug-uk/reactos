@@ -33,6 +33,45 @@ enum browser_url_status browser_url_parse(const char *url,struct browser_target 
     }
     *out=t;return secure?BROWSER_URL_HTTPS:BROWSER_URL_HTTP;
 }
+static int url_append(char *out,unsigned *at,const char *p,size_t n){
+    if(n>BROWSER_URL_MAX-*at)return 0;
+    for(size_t i=0;i<n;i++)out[(*at)++]=p[i];
+    out[*at]=0;return 1;
+}
+static size_t str_len(const char *p){size_t n=0;while(p[n])n++;return n;}
+int browser_address(const char *url,char out[BROWSER_URL_MAX+1]){
+    if(!url||!out)return 0;
+    size_t n=0;while(n<=BROWSER_URL_MAX&&url[n])n++;
+    if(!n||n>BROWSER_URL_MAX)return 0;
+    char result[BROWSER_URL_MAX+1];unsigned at=0;struct browser_target t;
+    if(!prefix(url,"https://")&&!prefix(url,"http://")&&!url_append(result,&at,"https://",8))return 0;
+    if(!url_append(result,&at,url,n)||browser_url_parse(result,&t)==BROWSER_URL_BAD)return 0;
+    for(unsigned i=0;i<=at;i++)out[i]=result[i];
+    return 1;
+}
+int browser_redirect_url(const char *current,const uint8_t *location,size_t n,char out[BROWSER_URL_MAX+1]){
+    if(!current||!location||!out||!n||n>BROWSER_URL_MAX)return 0;
+    struct browser_target old,target;
+    enum browser_url_status from=browser_url_parse(current,&old);
+    if(from==BROWSER_URL_BAD)return 0;
+    for(size_t i=0;i<n;i++)if(location[i]<=32||location[i]>=127)return 0;
+    char result[BROWSER_URL_MAX+1];unsigned at=0;
+    if(location[0]=='/'){
+        if(n>1&&location[1]=='/')return 0; /* no ambiguous network-path references */
+        const char *scheme=from==BROWSER_URL_HTTPS?"https://":"http://";
+        if(!url_append(result,&at,scheme,str_len(scheme))||!url_append(result,&at,old.host,str_len(old.host)))return 0;
+    }
+    if(!url_append(result,&at,(const char *)location,n))return 0;
+    enum browser_url_status to=browser_url_parse(result,&target);
+    if(to==BROWSER_URL_BAD||(from==BROWSER_URL_HTTPS&&to!=BROWSER_URL_HTTPS))return 0;
+    /* Reject immediate same-target loops, even if scheme/host case differs. */
+    if(from==to&&match((const uint8_t *)old.host,str_len(old.host),target.host)){
+        unsigned i=0;while(old.path[i]&&old.path[i]==target.path[i])i++;
+        if(old.path[i]==target.path[i])return 0;
+    }
+    for(unsigned i=0;i<=at;i++)out[i]=result[i];
+    return 1;
+}
 static void append(struct browser_page *o,unsigned c){
     if(o->length==BROWSER_TEXT_MAX){o->truncated=1;return;}
     o->text[o->length++]=(char)c;o->text[o->length]=0;

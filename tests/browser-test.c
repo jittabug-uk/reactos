@@ -17,6 +17,26 @@ static void urls(void){
     for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);i++)assert(browser_url_parse(bad[i],&t)==BROWSER_URL_BAD);
     char large[514];memset(large,'a',513);large[513]=0;assert(browser_url_parse(large,&t)==BROWSER_URL_BAD);
 }
+static void navigation(void){
+    char url[BROWSER_URL_MAX+1];
+    assert(browser_address("Example.com/Case",url)&&!strcmp(url,"https://Example.com/Case"));
+    assert(browser_address("http://192.168.0.1",url)&&!strcmp(url,"http://192.168.0.1"));
+    assert(!browser_address("file:///tmp/a",url));
+    assert(browser_address(url,url)&&!strcmp(url,"http://192.168.0.1"));
+    #define REDIR(from,to) browser_redirect_url(from,(const uint8_t *)(to),sizeof(to)-1,url)
+    assert(REDIR("http://example.com/a","https://example.com/Case")&&!strcmp(url,"https://example.com/Case"));
+    assert(REDIR("https://Example.com/a","/Case?x=1")&&!strcmp(url,"https://example.com/Case?x=1"));
+    assert(REDIR(url,"/Next")&&!strcmp(url,"https://example.com/Next"));
+    assert(!REDIR("https://example.com/a","http://example.com/a"));
+    assert(!REDIR("https://example.com/a","https://EXAMPLE.com/a"));
+    assert(!REDIR("https://example.com/a","/a"));
+    assert(!REDIR("http://example.com/a","//other.test/a"));
+    assert(!REDIR("http://example.com/a","javascript:alert(1)"));
+    assert(!REDIR("http://example.com/a","https://user@other.test/a"));
+    assert(!REDIR("http://example.com/a","/bad\r\nHost:x"));
+    assert(!REDIR("http://example.com/a","/a#frag"));
+    #undef REDIR
+}
 #define TYPE(s) browser_content_type((const uint8_t *)(s),sizeof(s)-1)
 static void media(void){
     assert(TYPE("HTTP/1.0 200 OK\r\nCONTENT-TYPE: Text/HTML; charset=utf-8\r\n\r\n")==BROWSER_MEDIA_HTML);
@@ -49,4 +69,4 @@ static void render(void){
     /* All prefixes of malformed/quoted markup remain bounded. */
     for(unsigned i=0;i<sizeof(html);i++)assert(browser_extract(BROWSER_MEDIA_HTML,html,i,&p)&&p.length<=BROWSER_TEXT_MAX);
 }
-int main(void){urls();media();render();puts("PASS: browser URL, HTTP content type, inert HTML extraction, malformed input, bounded text and scrolling");}
+int main(void){urls();navigation();media();render();puts("PASS: browser URL, HTTP content type, inert HTML extraction, malformed input, bounded text and scrolling");}

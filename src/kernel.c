@@ -322,8 +322,14 @@ static void shell_probe(enum network_probe_kind kind,const char *host,unsigned p
     network_probe_cancel();
 }
 static void shell_http(const char *host,const char *path,int secure){
+    if(secure){
+        enum ninja_tls_readiness ready=ninja_tls_readiness();
+        if(ready==NINJA_TLS_CLOCK_REQUIRED){logstr("HTTPS REFUSED: CONFIRM UTC WITH TLSUTC\n");return;}
+        if(ready==NINJA_TLS_ENTROPY_REQUIRED){logstr("HTTPS REFUSED: NO CSPRNG; USE PRIVATE RNGSEED\n");return;}
+        if(ready!=NINJA_TLS_READY){logstr("HTTPS REFUSED: TLS BUSY\n");return;}
+    }
     const struct https_provider *provider=secure?ninja_tls_provider():NULL;
-    if(secure&&!provider){logstr("HTTPS REFUSED: CONFIRM UTC WITH TLSUTC\n");return;}
+    if(secure&&!provider){logstr("HTTPS REFUSED: TLS UNAVAILABLE\n");return;}
     if(!bcm_session_active||bcm_state!=NETWORK_LINK_LEASED){logstr("ETHERNET OFFLINE; USE BCMNET\n");return;}
     if(!(secure?network_https_start(host,path,provider):network_http_start(host,path))){logstr("HTTP(S) REQUEST REFUSED\n");return;}
     enum network_http_state s;
@@ -332,6 +338,10 @@ static void shell_http(const char *host,const char *path,int secure){
     }
     if(s==NETWORK_HTTP_OK){
         size_t n;network_http_body(&n);logstr(secure?"[OK] VERIFIED HTTPS RAM DOWNLOAD: ":"[OK] HTTP RAM DOWNLOAD: ");logdec(n);logstr(" BYTES; HTTPREAD TO VIEW\n");
+    }else if(s==NETWORK_HTTP_REDIRECT){
+        size_t hn,n;const uint8_t *headers=network_http_headers(&hn);
+        const uint8_t *loc=network_http_location(headers,hn,&n);
+        logstr("HTTP REDIRECT (NOT FOLLOWED): ");if(loc)for(size_t i=0;i<n;i++)emit((char)loc[i]);emit('\n');
     }else logstr("HTTP DOWNLOAD FAILED OR UNSUPPORTED RESPONSE\n");
 }
 static void shell_httpread(void){
@@ -1556,23 +1566,31 @@ static void desktop_browser_stop(void){
         network_http_cancel();workspace.browser.state=BROWSER_STOPPED;
     }
 }
+static void desktop_browser_start(struct browser *b){
+    struct browser_target target;
+    enum browser_url_status url=browser_url_parse(b->url,&target);
+    b->secure=0;
+    if(url==BROWSER_URL_BAD){b->state=BROWSER_INVALID;return;}
+    if(!bcm_session_active||bcm_state!=NETWORK_LINK_LEASED){b->state=BROWSER_OFFLINE;return;}
+    const struct https_provider *provider=NULL;
+    if(url==BROWSER_URL_HTTPS){
+        enum ninja_tls_readiness ready=ninja_tls_readiness();
+        if(ready==NINJA_TLS_CLOCK_REQUIRED){b->state=BROWSER_TLS_REQUIRED;return;}
+        if(ready==NINJA_TLS_ENTROPY_REQUIRED){b->state=BROWSER_ENTROPY_REQUIRED;return;}
+        if(ready!=NINJA_TLS_READY||!(provider=ninja_tls_provider())){b->state=BROWSER_FAILED;return;}
+        b->secure=1;
+        b->state=network_https_start(target.host,target.path,provider)?BROWSER_LOADING:BROWSER_FAILED;
+    }else b->state=network_http_start(target.host,target.path)?BROWSER_LOADING:BROWSER_FAILED;
+}
 static void desktop_browser_event(enum desktop_event ev){
     struct browser *b=&workspace.browser;
     if(!workspace.windows[DESKTOP_BROWSER].open){desktop_browser_stop();return;}
     if(ev==DESKTOP_BROWSER_STOP){desktop_browser_stop();return;}
     if(ev!=DESKTOP_BROWSER_GO||b->state==BROWSER_LOADING)return;
-    b->page.length=b->page.truncated=b->scroll=0;b->page.text[0]=0;
-    struct browser_target target;
-    enum browser_url_status url=browser_url_parse(b->url,&target);
-    b->secure=0;
-    if(url==BROWSER_URL_BAD){b->state=BROWSER_INVALID;return;}
-    const struct https_provider *provider=url==BROWSER_URL_HTTPS?ninja_tls_provider():NULL;
-    if(url==BROWSER_URL_HTTPS&&!provider){b->state=BROWSER_TLS_REQUIRED;return;}
-    if(!bcm_session_active||bcm_state!=NETWORK_LINK_LEASED){b->state=BROWSER_OFFLINE;return;}
-    if(url==BROWSER_URL_HTTPS){
-        b->secure=1;
-        b->state=network_https_start(target.host,target.path,provider)?BROWSER_LOADING:BROWSER_FAILED;
-    }else b->state=network_http_start(target.host,target.path)?BROWSER_LOADING:BROWSER_FAILED;
+    b->redirects=b->page.length=b->page.truncated=b->scroll=0;b->page.text[0]=0;b->secure=0;
+    if(!browser_address(b->url,b->url)){b->state=BROWSER_INVALID;return;}
+    b->url_len=0;while(b->url[b->url_len])b->url_len++;
+    desktop_browser_start(b);
 }
 static int desktop_browser_poll(void){
     struct browser *b=&workspace.browser;
@@ -1582,6 +1600,15 @@ static int desktop_browser_poll(void){
     }
     enum network_http_state state=network_http_poll();
     if(state==NETWORK_HTTP_WAIT)return 0;
+    if(state==NETWORK_HTTP_REDIRECT){
+        size_t hn,n;const uint8_t *headers=network_http_headers(&hn);
+        const uint8_t *loc=network_http_location(headers,hn,&n);
+        if(b->redirects>=BROWSER_REDIRECT_MAX||!browser_redirect_url(b->url,loc,n,b->url)){
+            b->state=BROWSER_REDIRECT_REFUSED;return 1;
+        }
+        b->redirects++;b->url_len=0;while(b->url[b->url_len])b->url_len++;
+        desktop_browser_start(b);return 1;
+    }
     if(state!=NETWORK_HTTP_OK){b->state=BROWSER_FAILED;return 1;}
     size_t hn,n;const uint8_t *headers=network_http_headers(&hn),*data=network_http_body(&n);
     enum browser_media type=browser_content_type(headers,hn);
@@ -1939,7 +1966,7 @@ static void command_execute(char *line){
     if(!cmd)return;
     for(unsigned i=0;cmd[i];i++)if(cmd[i]>='A'&&cmd[i]<='Z')cmd[i]+=32;
     /* Preserve MKFILE payload case; other commands remain case-insensitive. */
-    if(!equal(cmd,"mkfile")&&!equal(cmd,"httpget")&&!equal(cmd,"udpsend"))for(unsigned i=0;args[i];i++)if(args[i]>='A'&&args[i]<='Z')args[i]+=32;
+    if(!equal(cmd,"mkfile")&&!equal(cmd,"httpget")&&!equal(cmd,"httpsget")&&!equal(cmd,"udpsend"))for(unsigned i=0;args[i];i++)if(args[i]>='A'&&args[i]<='Z')args[i]+=32;
     if(equal(cmd,"appconfirm")){pending_install.active=0;pending.active=0;pending_create.active=0;app_confirm(args);return;}
     pending_app.active=0;
     if(equal(cmd,"deploy")){pending.active=0;pending_create.active=0;install_confirm(args);return;}

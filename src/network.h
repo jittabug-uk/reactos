@@ -67,8 +67,12 @@ int network_tls_bio_send(void *,const unsigned char *,size_t);
 int network_tls_bio_recv(void *,unsigned char *,size_t);
 #define NETWORK_HTTP_HEADER_MAX 2048u
 #define NETWORK_HTTP_BODY_MAX 16384u
-enum network_http_state { NETWORK_HTTP_IDLE, NETWORK_HTTP_WAIT, NETWORK_HTTP_OK, NETWORK_HTTP_ERROR };
+enum network_http_state { NETWORK_HTTP_IDLE, NETWORK_HTTP_WAIT, NETWORK_HTTP_OK, NETWORK_HTTP_ERROR, NETWORK_HTTP_REDIRECT };
+/* 1 complete body, 2 complete redirect, 0 incomplete, -1 refused.
+ * Redirects are not followed by the transport. */
 int network_http_decode(const uint8_t *,size_t,int,size_t *,size_t *);
+/* Exact unique Location from a complete redirect header, no NUL promise. */
+const uint8_t *network_http_location(const uint8_t *,size_t,size_t *);
 int network_http_start(const char *,const char *);
 /* Explicit trusted TLS provider required; no plaintext fallback. */
 struct https_provider;
