@@ -146,3 +146,24 @@ and FS values and XMM preservation over five thread-context switches.
 This remains a controlled two-thread boot test, not general application
 thread creation, a preemptive scheduler, complete TLS ABI or production
 VM allocator. No physical driver or normal laptop boot path changed.
+
+## Build 126 — callable thread lifecycle
+
+The trusted ring-3 test now starts with one main thread and creates a
+worker using THREAD_START (10: executable trampoline VA, RDI argument,
+zero). The worker receives fresh stack, TLS and initial x87/SSE state;
+the kernel validates the entry and every reserved writable NX page.
+THREAD_JOIN (11: TID, zero, zero) blocks the main thread cooperatively
+until the worker exits, or immediately consumes an already exited worker.
+The result is an unsigned 32-bit exit status or a negative ABI error.
+In this session EXIT rejects wider statuses, and the main thread cannot
+exit while a worker remains unjoined. The slot can be reused after join
+with a new monotonically increasing TID; stale joins fail. The raw entry
+trampoline must explicitly EXIT, not return like an ordinary C function.
+
+Host tests and the QEMU fixture cover invalid entry, occupied slot,
+join-before-exit and join-after-exit, stale IDs, fresh TLS/stack on reuse,
+and preservation of main-thread SIMD/TLS. The fixture runs only with
+interrupts disabled and a single worker slot. This is not pthreads,
+preemption, general wait queues, or an arbitrary application runner.
+The existing network and physical boot paths remain unchanged.

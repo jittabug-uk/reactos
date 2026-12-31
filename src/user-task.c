@@ -41,6 +41,43 @@ int user_threads_init(struct user_tasks *t,struct user_image *im){
     for(unsigned i=0;i<USER_TASK_COUNT;i++)if(!task_init(&t->task[i],im,i,1))return 0;
     return 1;
 }
+/* Reinitialize a reserved private stack and TLS only after validating
+ * every page. No heap mapping or physical address is accepted from user mode. */
+static int clear_context(struct user_task *p){
+    const uint8_t *aliases[USER_IMAGE_STACK_PAGES+1];
+    for(unsigned i=0;i<=USER_IMAGE_STACK_PAGES;i++){
+        uint64_t va=i==USER_IMAGE_STACK_PAGES?p->tls_base:
+            p->stack_top-(i+1)*USER_IMAGE_PAGE;
+        uint64_t pte;
+        if(!user_image_lookup(p->calls.image,va,&pte,&aliases[i])||
+           (pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7))return 0;
+    }
+    for(unsigned i=0;i<=USER_IMAGE_STACK_PAGES;i++)
+        for(unsigned j=0;j<USER_IMAGE_PAGE;j++)((uint8_t *)aliases[i])[j]=0;
+    return 1;
+}
+int user_thread_session_init(struct user_tasks *t,struct user_image *im){
+    if(!t||!im||!im->ready)return 0;
+    *t=(struct user_tasks){0};t->shared=1;t->dynamic=1;t->next_tid=2;
+    if(!task_init(&t->task[0],im,0,1)||!clear_context(&t->task[0]))return 0;
+    t->task[0].frame.rdi=9;
+    t->task[0].calls.features|=NINJA_FEATURE_THREAD_LIFECYCLE;
+    return 1;
+}
+/* Entry is a no-return native trampoline: RDI argument, fresh aligned stack,
+ * no return address. The trampoline must EXIT explicitly. */
+static int64_t start_thread(struct user_tasks *t,const struct syscall_frame *f){
+    if(t->current||f->rdx)return -NINJA_EINVAL;
+    if(t->task[1].state!=TASK_EMPTY||t->next_tid>UINT32_MAX)return -NINJA_EBUSY;
+    struct user_task q={0};
+    if(!task_init(&q,t->task[0].calls.image,1,1))return -NINJA_EFAULT;
+    q.tid=t->next_tid;q.frame.rip=f->rdi;q.frame.rdi=f->rsi;
+    q.calls.features|=NINJA_FEATURE_THREAD_LIFECYCLE;
+    if(!frame_valid(q.calls.image,&q.frame,q.stack_top)||!clear_context(&q))
+        return -NINJA_EFAULT;
+    t->task[1]=q;t->next_tid++;
+    return (int64_t)q.tid;
+}
 int user_tasks_init(struct user_tasks *t,struct user_image *a,struct user_image *b){
     if(!t||!a||!b||a==b||!a->ready||!b->ready||!a->root||!b->root||
        a->root==b->root||!a->count||!b->count||
@@ -61,10 +98,32 @@ int user_tasks_call(struct user_tasks *t,struct syscall_frame *f){
     if(p->state!=TASK_RUNNING||!frame_valid(p->calls.image,f,p->stack_top))return -1;
     if(f->rax==NINJA_SYS_GETPID){f->rax=p->pid;return 0;}
     if(f->rax==NINJA_SYS_GETTID){f->rax=p->tid;return 0;}
-    if(f->rax!=NINJA_SYS_YIELD){
+    if(f->rax==NINJA_SYS_THREAD_START||f->rax==NINJA_SYS_THREAD_JOIN){
+        if(!t->dynamic){f->rax=(uint64_t)-NINJA_ENOSYS;return 0;}
+        if(f->rax==NINJA_SYS_THREAD_START){f->rax=start_thread(t,f);return 0;}
+        struct user_task *q=&t->task[1];
+        if(t->current||f->rsi||f->rdx){f->rax=(uint64_t)-NINJA_EINVAL;return 0;}
+        if(q->state==TASK_EMPTY||q->tid!=f->rdi){f->rax=(uint64_t)-NINJA_ESRCH;return 0;}
+        if(q->state==TASK_EXITED){
+            f->rax=q->calls.exit_status;*q=(struct user_task){0};return 0;
+        }
+        if(q->state!=TASK_RUNNABLE)return -1;
+        p->frame=*f;p->state=TASK_WAITING;
+    }else if(f->rax!=NINJA_SYS_YIELD){
+        if(t->dynamic&&f->rax==NINJA_SYS_EXIT){
+            if(f->rdi>UINT32_MAX){f->rax=(uint64_t)-NINJA_EINVAL;return 0;}
+            if(!t->current&&t->task[1].state!=TASK_EMPTY){
+                f->rax=(uint64_t)-NINJA_EBUSY;return 0;
+            }
+        }
         int64_t ret=user_syscall_dispatch(&p->calls,f->rax,f->rdi,f->rsi,f->rdx);
         if(!p->calls.exited){f->rax=(uint64_t)ret;return 0;}
         p->state=TASK_EXITED;
+        if(t->dynamic&&t->current==1&&t->task[0].state==TASK_WAITING){
+            t->task[0].frame.rax=p->calls.exit_status;
+            t->task[0].state=TASK_RUNNABLE;
+            *p=(struct user_task){0};
+        }
     }else{
         p->yields++;f->rax=0;
         p->frame=*f;p->state=TASK_RUNNABLE;

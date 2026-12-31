@@ -22,6 +22,8 @@ _start:
     je .Ltask
     cmp $8,%rdi
     je .Lthread
+    cmp $9,%rdi
+    je .Llifecycle
     ud2
 1:  movabs $0x1122334455667788,%rax
     cmp %rax,probe_data(%rip)
@@ -269,6 +271,97 @@ _start:
     mov %r12,%rdi
     mov $NINJA_SYS_EXIT,%eax
     int $0x80
+    ud2
+/* A trusted no-return worker trampoline, dynamically started twice. */
+.Llifecycle:
+    movq $99,%fs:0
+    mov $99,%eax
+    movq %rax,%xmm0
+    mov $NINJA_SYS_THREAD_START,%eax
+    lea probe_data(%rip),%rdi
+    xor %esi,%esi
+    xor %edx,%edx
+    int $0x80
+    cmp $-NINJA_EFAULT,%rax
+    jne .Llife_fail
+    mov $NINJA_SYS_THREAD_START,%eax
+    lea .Lworker(%rip),%rdi
+    mov $2,%esi
+    xor %edx,%edx
+    int $0x80
+    cmp $2,%rax
+    jne .Llife_fail
+    mov $NINJA_SYS_THREAD_START,%eax
+    int $0x80
+    cmp $-NINJA_EBUSY,%rax
+    jne .Llife_fail
+    mov $NINJA_SYS_THREAD_JOIN,%eax
+    mov $2,%edi
+    xor %esi,%esi
+    xor %edx,%edx
+    int $0x80
+    cmp $102,%rax
+    jne .Llife_fail
+    cmpq $99,%fs:0
+    jne .Llife_fail
+    movq %xmm0,%rax
+    cmp $99,%rax
+    jne .Llife_fail
+    mov $NINJA_SYS_THREAD_START,%eax
+    lea .Lworker(%rip),%rdi
+    mov $3,%esi
+    xor %edx,%edx
+    int $0x80
+    cmp $3,%rax
+    jne .Llife_fail
+    /* This time worker exits before the join. */
+    mov $NINJA_SYS_YIELD,%eax
+    int $0x80
+    mov $NINJA_SYS_THREAD_JOIN,%eax
+    mov $2,%edi
+    xor %esi,%esi
+    xor %edx,%edx
+    int $0x80
+    cmp $-NINJA_ESRCH,%rax
+    jne .Llife_fail
+    mov $NINJA_SYS_THREAD_JOIN,%eax
+    mov $3,%edi
+    int $0x80
+    cmp $103,%rax
+    jne .Llife_fail
+    cmpq $99,%fs:0
+    jne .Llife_fail
+    movq %xmm0,%rax
+    cmp $99,%rax
+    jne .Llife_fail
+    mov $0x126,%edi
+    mov $NINJA_SYS_EXIT,%eax
+    int $0x80
+    ud2
+.Lworker:
+    mov %rdi,%r12
+    cmpq $0,%fs:0
+    jne .Llife_fail
+    cmpq $0,-8(%rsp)
+    jne .Llife_fail
+    movq %xmm0,%rax
+    test %rax,%rax
+    jne .Llife_fail
+    mov $NINJA_SYS_GETTID,%eax
+    int $0x80
+    cmp %r12,%rax
+    jne .Llife_fail
+    mov %r12,%fs:0
+    mov %r12,-8(%rsp)
+    movq %r12,%xmm0
+    lea 100(%r12),%rdi
+    mov $NINJA_SYS_EXIT,%eax
+    int $0x80
+    ud2
+.Llife_fail:
+    /* A denied privileged instruction terminates the fixture even if
+     * parent cannot EXIT while a child is outstanding. */
+    cli
     ud2
 .section .rodata,"a"
 probe_ro:

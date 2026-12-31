@@ -13,6 +13,10 @@
 #define NINJA_SYS_GETTID 7
 #define NINJA_SYS_ALLOC 8
 #define NINJA_SYS_FREE 9
+#define NINJA_SYS_THREAD_START 10
+#define NINJA_SYS_THREAD_JOIN 11
+#define NINJA_EBUSY 16
+#define NINJA_ESRCH 3
 #define NINJA_EIO 5
 #define NINJA_ENOMEM 12
 #define NINJA_IO_LIMIT 256
@@ -32,6 +36,7 @@ struct ninja_abi_info {
 #define NINJA_FEATURE_HEAP 4
 #define NINJA_FEATURE_THREADS 8
 #define NINJA_FEATURE_FXSAVE_TLS 16
+#define NINJA_FEATURE_THREAD_LIFECYCLE 32
 _Static_assert(sizeof(struct ninja_abi_info)==NINJA_INFO_SIZE,"ABI layout");
 #endif
 #endif

@@ -149,7 +149,7 @@ with (out/"qemu.log").open("wb") as qlog:
             wait_markers(q,common+["INTENTIONAL EXCEPTION TEST","===== NINJA-OS CRASH REPORT =====",
                        "CPU EXCEPTION: 6","RIP 0x","===== END NINJA-OS CRASH REPORT ====="],150)
         else:
-            wait_markers(q,common+["[OK] PHYSICAL PAGE ALLOCATOR SELF TEST","[OK] VIRTUAL PAGE MAPPING SELF TEST","[OK] USER ELF RING 3 SYSCALL TASK THREAD AND HEAP SELF TEST",
+            wait_markers(q,common+["[OK] PHYSICAL PAGE ALLOCATOR SELF TEST","[OK] VIRTUAL PAGE MAPPING SELF TEST","[OK] USER ELF RING 3 SYSCALL TASK THREAD LIFECYCLE AND HEAP SELF TEST",
                        "[OK] PS/2 KEYBOARD INITIALIZED","[OK] TIMER INTERRUPTS RECEIVED",
                        "[OK] PCI HARDWARE ENUMERATED:","VERIFIED NTFS FORMAT RECIPES: 2",
                        "[OK] HIGH MEMORY ABOVE 4 GiB SELF TEST" if a.memory>=4096 else "NO USABLE RAM ABOVE 4 GiB",

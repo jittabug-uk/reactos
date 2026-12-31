@@ -213,9 +213,7 @@ int user_transition_boot_test(struct user_image *s,struct user_image *other){
             tasks_active=1;
             user_probe_enter(s->root,s->entry,s->stack_top,8);
             if(cr3()!=old)return 0;
-            tasks_active=0;s->invalidate=0;
-            write_fs(fs);restore_fx(kernel_fx);
-            __asm__ volatile("mov %0,%%cr4; mov %1,%%cr0"::"r"(c4),"r"(c0):"memory");
+            tasks_active=0;
             ok=!probe_active&&probe_result.vector==128&&!probe_result.error&&
                probe_result.cr3==s->root&&tasks.current==1&&tasks.switches==5;
             for(unsigned i=0;i<USER_TASK_COUNT;i++){
@@ -228,6 +226,24 @@ int user_transition_boot_test(struct user_image *s,struct user_image *other){
             if(user_image_lookup(s,USER_IMAGE_HEAP_BASE,&pte,&bytes)||
                !user_image_lookup(s,USER_IMAGE_BASE+8192,&pte,&bytes)||bytes[0]!=3||
                s->heap_failed)ok=0;
+            if(ok){
+                stage=8;mode_attempt=9;
+                if(!user_thread_session_init(&tasks,s))ok=0;
+                else{
+                    restore_fx(tasks.task[0].fx);write_fs(tasks.task[0].tls_base);
+                    tasks_active=1;
+                    user_probe_enter(s->root,s->entry,s->stack_top,9);
+                    if(cr3()!=old)return 0;
+                    tasks_active=0;
+                    ok=!probe_active&&probe_result.vector==128&&!probe_result.error&&
+                       probe_result.cr3==s->root&&tasks.current==0&&tasks.switches==4&&
+                       tasks.next_tid==4&&tasks.task[0].state==TASK_EXITED&&
+                       tasks.task[0].calls.exit_status==0x126&&tasks.task[1].state==TASK_EMPTY;
+                }
+            }
+            s->invalidate=0;
+            write_fs(fs);restore_fx(kernel_fx);
+            __asm__ volatile("mov %0,%%cr4; mov %1,%%cr0"::"r"(c4),"r"(c0):"memory");
         }
     }
     tasks=(struct user_tasks){0};
