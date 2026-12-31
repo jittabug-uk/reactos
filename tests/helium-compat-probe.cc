@@ -1,6 +1,7 @@
 /* Compiled as real freestanding AMD64 C++, uses the original pinned
  * Chromium EINTR wrapper. Runs only in the trusted ring-3 test session. */
 #include "base/posix/eintr_wrapper.h"
+#include "user-abi.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -40,17 +41,25 @@ extern "C" int helium_compat_probe(){
     if(memcmp(a,"abcdef",6))return 14;
     auto *grown=static_cast<unsigned char *>(realloc(a,5000));
     if(!grown||memcmp(grown,"abcdef",6))return 15;
-    if(realloc(grown,65537)||errno!=ENOMEM||memcmp(grown,"abcdef",6))return 16;
+    constexpr size_t heap_bytes=size_t(NINJA_HEAP_MAX_PAGES)*NINJA_ABI_PAGE_SIZE;
+    if(realloc(grown,heap_bytes+1)||errno!=ENOMEM||memcmp(grown,"abcdef",6))return 16;
     if(calloc(static_cast<size_t>(-1),2)||errno!=ENOMEM)return 17;
     if(realloc(grown,16)!=grown)return 18;
     free(grown);
-    auto *whole=static_cast<unsigned char *>(malloc(65536));
+    auto *whole=static_cast<unsigned char *>(malloc(heap_bytes));
     if(!whole||malloc(1)||errno!=ENOMEM)return 19;
-    memset(whole,0xa5,65536);
-    if(whole[0]!=0xa5||whole[65535]!=0xa5)return 20;
+    // Touch every page, including both sides of each page-table boundary.
+    for(size_t off=0;off<heap_bytes;off+=NINJA_ABI_PAGE_SIZE)whole[off]=0xa5;
+    whole[heap_bytes-1]=0x5a;
+    for(size_t off=0;off<heap_bytes;off+=NINJA_ABI_PAGE_SIZE)if(whole[off]!=0xa5)return 20;
+    if(whole[heap_bytes-1]!=0x5a)return 20;
     free(whole);free(nullptr);
-    auto *again=static_cast<unsigned char *>(calloc(65536,1));
-    if(!again||again[0]||again[65535])return 21;
-    free(again);
+    auto *again=static_cast<unsigned char *>(calloc(256*1024,1));
+    if(!again||again[0]||again[256*1024-1])return 21;
+    for(size_t off=0;off<256*1024;off+=NINJA_ABI_PAGE_SIZE)if(again[off])return 21;
+    again[0]=0x42;again[256*1024-1]=0x69;
+    auto *larger=static_cast<unsigned char *>(realloc(again,512*1024));
+    if(!larger||larger[0]!=0x42||larger[256*1024-1]!=0x69)return 22;
+    free(larger);
     return 0;
 }

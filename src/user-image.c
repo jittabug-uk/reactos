@@ -165,55 +165,72 @@ static int drop_frame(struct user_image *s,uint64_t pa){
     }
     s->heap_failed=1;return 0;
 }
+/* All heap page-table leaves are reserved during staging. Neither task
+ * switching nor mapping changes may occur concurrently with these operations.
+ * Keep scratch space constant instead of putting page-sized run arrays on
+ * the 16 KiB interrupt/syscall stack. */
+_Static_assert(USER_IMAGE_HEAP_PAGES<USER_IMAGE_HEAP_CONT,"heap run length");
 int64_t user_image_heap_alloc(struct user_image *s,uint64_t pages){
     if(!s||!s->ready||!pages||pages>USER_IMAGE_HEAP_PAGES)return -NINJA_EINVAL;
     if(s->heap_failed)return -NINJA_EIO;
-    unsigned start=0,n=(unsigned)pages;
-    for(;start+n<=USER_IMAGE_HEAP_PAGES;start++){
-        unsigned j=0;while(j<n&&!s->heap_runs[start+j])j++;
-        if(j==n)break;
+    unsigned n=(unsigned)pages,run=0,start=0;
+    for(unsigned i=0;i<USER_IMAGE_HEAP_PAGES;i++){
+        if(s->heap_runs[i])run=0;
+        else if(++run==n){start=i+1-n;break;}
     }
-    if(start+n>USER_IMAGE_HEAP_PAGES)return -NINJA_ENOMEM;
-    uint64_t pa[USER_IMAGE_HEAP_PAGES],*leaf[USER_IMAGE_HEAP_PAGES];
-    uint64_t va=USER_IMAGE_HEAP_BASE+start*USER_IMAGE_PAGE;
+    if(run!=n)return -NINJA_ENOMEM;
+    if(n>USER_IMAGE_MAX_FRAMES-s->count)return -NINJA_ENOMEM;
+    uint64_t va=USER_IMAGE_HEAP_BASE+(uint64_t)start*USER_IMAGE_PAGE;
     for(unsigned i=0;i<n;i++){
-        leaf[i]=page_leaf(s,va+i*USER_IMAGE_PAGE,0);
-        if(!leaf[i]||*leaf[i])return -NINJA_EIO;
+        uint64_t *leaf=page_leaf(s,va+(uint64_t)i*USER_IMAGE_PAGE,0);
+        if(!leaf||*leaf)return -NINJA_EIO;
     }
+    /* new_frame only appends to the owned frame table. No user mapping
+     * becomes present before every physical allocation succeeds. */
+    const unsigned first=s->count;
     unsigned i=0;
-    for(;i<n;i++){
-        struct user_frame *f=new_frame(s);
-        if(!f)break;
-        pa[i]=f->phys;
-    }
+    for(;i<n;i++)if(!new_frame(s))break;
     if(i!=n){
-        while(i)drop_frame(s,pa[--i]);
+        while(i){--i;drop_frame(s,s->frames[first+i].phys);}
         return s->heap_failed?-NINJA_EIO:-NINJA_ENOMEM;
     }
     for(i=0;i<n;i++){
-        *leaf[i]=pa[i]|USER_IMAGE_PTE_PRESENT|USER_IMAGE_PTE_USER|USER_IMAGE_PTE_WRITE|USER_IMAGE_PTE_NX;
-        s->heap_runs[start+i]=i?255:n;
-        if(s->invalidate)s->invalidate(va+i*USER_IMAGE_PAGE);
+        uint64_t addr=va+(uint64_t)i*USER_IMAGE_PAGE;
+        uint64_t *leaf=page_leaf(s,addr,0); /* prevalidated, stable */
+        *leaf=s->frames[first+i].phys|USER_IMAGE_PTE_PRESENT|
+            USER_IMAGE_PTE_USER|USER_IMAGE_PTE_WRITE|USER_IMAGE_PTE_NX;
+        s->heap_runs[start+i]=i?USER_IMAGE_HEAP_CONT:(uint16_t)n;
+        if(s->invalidate)s->invalidate(addr);
     }
     return (int64_t)va;
 }
 int64_t user_image_heap_free(struct user_image *s,uint64_t va,uint64_t pages){
-    if(!s||!s->ready||va<USER_IMAGE_HEAP_BASE||va>=USER_IMAGE_TLS_BASE||
+    if(!s||!s->ready||va<USER_IMAGE_HEAP_BASE||va>=USER_IMAGE_HEAP_END||
        va%USER_IMAGE_PAGE||!pages||pages>USER_IMAGE_HEAP_PAGES)return -NINJA_EINVAL;
     if(s->heap_failed)return -NINJA_EIO;
     unsigned start=(unsigned)((va-USER_IMAGE_HEAP_BASE)/USER_IMAGE_PAGE),n=(unsigned)pages;
     if(start+n>USER_IMAGE_HEAP_PAGES||s->heap_runs[start]!=n)return -NINJA_EINVAL;
-    uint64_t pa[USER_IMAGE_HEAP_PAGES],*leaf[USER_IMAGE_HEAP_PAGES];
     for(unsigned i=0;i<n;i++){
-        leaf[i]=page_leaf(s,va+i*USER_IMAGE_PAGE,0);
-        if(!leaf[i]||(*leaf[i]&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7)||
-           !owned(s,*leaf[i]&PAGE_MASK)||(i&&s->heap_runs[start+i]!=255))return -NINJA_EIO;
-        pa[i]=*leaf[i]&PAGE_MASK;
+        uint64_t *leaf=page_leaf(s,va+(uint64_t)i*USER_IMAGE_PAGE,0);
+        if(!leaf||(*leaf&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7)||
+           !owned(s,*leaf&PAGE_MASK)||(i&&s->heap_runs[start+i]!=USER_IMAGE_HEAP_CONT))
+            return -NINJA_EIO;
+    }
+    /* First revoke ALL mappings and invalidate their translations. Preserve
+     * the physical address in the non-present PTE until the release pass,
+     * avoiding a large temporary array. No user code runs during this pass. */
+    for(unsigned i=0;i<n;i++){
+        uint64_t addr=va+(uint64_t)i*USER_IMAGE_PAGE;
+        uint64_t *leaf=page_leaf(s,addr,0);
+        *leaf&=~USER_IMAGE_PTE_PRESENT;
+        s->heap_runs[start+i]=0;
+        if(s->invalidate)s->invalidate(addr);
     }
     for(unsigned i=0;i<n;i++){
-        *leaf[i]=0;s->heap_runs[start+i]=0;
-        if(s->invalidate)s->invalidate(va+i*USER_IMAGE_PAGE);
+        uint64_t *leaf=page_leaf(s,va+(uint64_t)i*USER_IMAGE_PAGE,0);
+        uint64_t pa=*leaf&PAGE_MASK;
+        *leaf=0;
+        drop_frame(s,pa);
     }
-    for(unsigned i=0;i<n;i++)drop_frame(s,pa[i]);
     return s->heap_failed?-NINJA_EIO:0;
 }

@@ -6,10 +6,15 @@
 #include <string.h>
 #include <stdalign.h>
 
-#define N 96
+#define N (USER_IMAGE_HEAP_PAGES + 640u)
 struct pool {alignas(4096) uint8_t page[N][4096];unsigned live[N],calls,limit,release_fail;};
 static struct pool pool;
 static struct user_image image,other;
+static unsigned verify_revoked, invalidations;
+static void count_invalidation(uint64_t va){
+    assert(va==USER_IMAGE_HEAP_BASE+(uint64_t)invalidations*USER_IMAGE_PAGE);
+    invalidations++;
+}
 static int allocate(void *ctx,struct user_frame *out){
     struct pool *p=ctx;if(p->calls++>=p->limit)return 0;
     for(unsigned i=0;i<N;i++)if(!p->live[i]){
@@ -22,6 +27,13 @@ static int release(void *ctx,struct user_frame f){
     struct pool *p=ctx;unsigned i=(unsigned)((f.phys-0x100000)/4096);
     assert(i<N&&p->live[i]&&f.bytes==p->page[i]);
     for(unsigned j=0;j<4096;j++)assert(!f.bytes[j]);
+    if(verify_revoked){
+        uint64_t pte;const uint8_t *bytes;
+        assert(invalidations==USER_IMAGE_HEAP_PAGES);
+        for(unsigned j=0;j<USER_IMAGE_HEAP_PAGES;j++)
+            assert(!user_image_lookup(&image,USER_IMAGE_HEAP_BASE+(uint64_t)j*4096,&pte,&bytes));
+        verify_revoked=0;
+    }
     if(p->release_fail){p->release_fail=0;return 0;}
     p->live[i]=0;return 1;
 }
@@ -251,9 +263,42 @@ int main(int argc,char **argv){
     assert(user_image_heap_alloc(&image,2)==-NINJA_ENOMEM&&image.count==before);
     assert(!user_image_lookup(&image,USER_IMAGE_HEAP_BASE,&pte,&bytes));
     pool.limit=limit;
-    assert(user_image_heap_alloc(&image,16)==(int64_t)USER_IMAGE_HEAP_BASE);
+    /* Large run rollback after crossing into a second page table. */
+    pool.limit=pool.calls+300;
+    assert(user_image_heap_alloc(&image,600)==-NINJA_ENOMEM&&image.count==before);
+    assert(!user_image_lookup(&image,USER_IMAGE_HEAP_BASE+299*4096,&pte,&bytes));
+    pool.limit=UINT32_MAX;
+    assert(user_image_heap_alloc(&image,USER_IMAGE_HEAP_PAGES+1)==-NINJA_EINVAL);
+    assert(user_image_heap_alloc(&image,USER_IMAGE_HEAP_PAGES)==(int64_t)USER_IMAGE_HEAP_BASE);
+    assert(image.count==before+USER_IMAGE_HEAP_PAGES);
     assert(user_image_heap_alloc(&image,1)==-NINJA_ENOMEM);
-    assert(user_image_heap_free(&image,USER_IMAGE_HEAP_BASE,16)==0);
+    assert(user_image_heap_free(&image,USER_IMAGE_HEAP_BASE,255)==-NINJA_EINVAL);
+    assert(user_image_heap_free(&image,USER_IMAGE_HEAP_BASE+255*4096,1)==-NINJA_EINVAL);
+    assert(user_image_heap_free(&image,USER_IMAGE_HEAP_END,1)==-NINJA_EINVAL);
+    for(unsigned i=0;i<USER_IMAGE_HEAP_PAGES;i++){
+        uint64_t addr=USER_IMAGE_HEAP_BASE+(uint64_t)i*4096;
+        const uint8_t *q=lookup(addr,USER_IMAGE_PTE_NX|7);
+        assert(!q[0]&&!q[4095]);
+        ((uint8_t *)q)[4095]=0x5a;
+        assert(!user_image_lookup(&other,addr,&pte,&bytes));
+    }
+    assert(!user_image_lookup(&image,USER_IMAGE_HEAP_END,&pte,&bytes)); /* TLS guard */
+    invalidations=0;verify_revoked=1;image.invalidate=count_invalidation;
+    assert(user_image_heap_free(&image,USER_IMAGE_HEAP_BASE,USER_IMAGE_HEAP_PAGES)==0);
+    assert(!verify_revoked&&invalidations==USER_IMAGE_HEAP_PAGES);
+    image.invalidate=0;
+    assert(image.count==before);
+    for(unsigned i=0;i<USER_IMAGE_HEAP_PAGES;i++)
+        assert(!user_image_lookup(&image,USER_IMAGE_HEAP_BASE+(uint64_t)i*4096,&pte,&bytes));
+    /* Free holes must not admit a run larger than any contiguous vacancy. */
+    const unsigned half=USER_IMAGE_HEAP_PAGES/2;
+    assert(user_image_heap_alloc(&image,half)==(int64_t)USER_IMAGE_HEAP_BASE);
+    assert(user_image_heap_alloc(&image,1)==(int64_t)(USER_IMAGE_HEAP_BASE+(uint64_t)half*4096));
+    assert(user_image_heap_free(&image,USER_IMAGE_HEAP_BASE,half)==0);
+    assert(user_image_heap_alloc(&image,half+1)==-NINJA_ENOMEM);
+    assert(user_image_heap_free(&image,USER_IMAGE_HEAP_BASE+(uint64_t)half*4096,1)==0);
+    assert(image.count==before);
+    puts("PASS: 4 MiB heap, page-table boundaries, large rollback, fragmentation, TLS guard and revoke-before-release");
     assert(!user_image_lookup(&image,USER_IMAGE_STACK2_TOP-5*4096,&pte,&bytes));
     assert(user_thread_session_init(&t,&image));
     frame=t.task[0].frame;
@@ -318,7 +363,7 @@ int main(int argc,char **argv){
     BAD(24,USER_IMAGE_BASE+0x2000,8); BAD(32,UINT64_MAX,8); BAD(56,0xffff,2);
     BAD(ph,3,4); BAD(ph,2,4); BAD(ph,7,4); BAD(ph+4,7,4);
     BAD(ph+8,UINT64_MAX-4095,8); BAD(ph+16,0x100000,8); BAD(ph+16,USER_IMAGE_BASE+1,8);
-    BAD(ph+16,USER_IMAGE_HEAP_BASE,8); BAD(ph+16,USER_IMAGE_TLS_BASE,8);
+    BAD(ph+16,USER_IMAGE_HEAP_BASE,8); BAD(ph+16,USER_IMAGE_HEAP_END,8); BAD(ph+16,USER_IMAGE_TLS_BASE,8);
     BAD(ph+16,USER_IMAGE_LIMIT-4096,8); BAD(ph+32,UINT64_MAX,8); BAD(ph+40,UINT64_MAX,8);
     BAD(ph+40,257*4096,8); BAD(ph+48,8192,8); BAD(ph+56+16,USER_IMAGE_BASE,8);
     BAD(ph+3*56+4,7,4); BAD(sdk_ph+4,7,4);

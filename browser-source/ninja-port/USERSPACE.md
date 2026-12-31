@@ -307,3 +307,34 @@ memmove in both directions, realloc data preservation and failure,
 overflow, exhaustion, release and zeroed reuse. Local kernel linkage
 and ELF/syscall regressions passed; live execution is the CI boot gate.
 No Ethernet/Wi-Fi code or DMA safety gate is changed.
+
+## Build 131 — 4 MiB native allocation arena
+
+The maximum trusted-process heap grows from 16 to 1024 4 KiB pages
+(64 KiB to 4 MiB, 64x). The kernel and freestanding C SDK share the
+geometry through user-abi.h. Physical pages are still allocated only on
+request; staging reserves the necessary page-table leaves, not 4 MiB of
+data. TLS follows a new unmapped guard page beyond the heap. The loader
+refuses image segments overlapping the heap, guard or TLS reservation;
+existing fixture addresses and permissions are unchanged.
+
+Run lengths now use uint16_t and an out-of-range continuation marker.
+The allocator searches contiguous virtual holes in one pass, stages
+all physical frames before publishing any mappings and rolls back on
+allocation failure. Free validates every leaf and exact-run ownership,
+revokes all mappings and invalidates translations before releasing
+any frame. A release failure retains quarantine semantics. Allocation
+and free use constant-size stack scratch rather than giant page arrays:
+the ring-0 syscall stack remains 16 KiB. The SDK tracks up to 1024 page
+runs per trusted process. One page per small allocation remains inefficient;
+general-purpose suballocation, demand mapping, preemptive thread safety,
+and hosted C++ library support are not implemented by this change.
+
+Host tests exercise a full 1024-page run crossing multiple page tables,
+300-page rollback, fragmented holes, exact lengths and continuation
+entries, isolated address spaces, the TLS guard, and invalidate-before-
+release ordering. The live C++ probe fills and checks every page of a
+4 MiB run, tests allocation refusal while full, then checks zeroed 256 KiB
+reuse and realloc growth to 512 KiB. Local kernel link and sanitizer-backed
+ELF/syscall tests passed; live execution remains gated by CI.
+No networking drivers or existing DMA safety gates were changed.

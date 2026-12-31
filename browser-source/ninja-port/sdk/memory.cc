@@ -8,7 +8,8 @@
 #include <string.h>
 
 namespace {
-constexpr size_t page=4096, max_pages=16, max_bytes=page*max_pages;
+constexpr size_t page=NINJA_ABI_PAGE_SIZE, max_pages=NINJA_HEAP_MAX_PAGES,
+                 max_bytes=page*max_pages;
 struct Allocation { void *base; size_t size,pages; };
 Allocation allocations[max_pages]{};
 long call(uint64_t n,uint64_t a,uint64_t b=0){

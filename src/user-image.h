@@ -2,6 +2,7 @@
 #define NINJA_USER_IMAGE_H
 #include <stddef.h>
 #include <stdint.h>
+#include "user-abi.h"
 
 /* A first, intentionally restricted AMD64 SysV image format. The staging
  * range has its own PML4 slot, away from the kernel's physical identity map.
@@ -9,14 +10,16 @@
  * fixture is allowed through the separate transition self-test. */
 #define USER_IMAGE_BASE UINT64_C(0x0000100000000000)
 #define USER_IMAGE_LIMIT (USER_IMAGE_BASE + UINT64_C(0x8000000000))
-#define USER_IMAGE_PAGE 4096u
+#define USER_IMAGE_PAGE NINJA_ABI_PAGE_SIZE
 #define USER_IMAGE_STACK_PAGES 4u
 #define USER_IMAGE_STACK2_TOP (USER_IMAGE_LIMIT-5*USER_IMAGE_PAGE)
 #define USER_IMAGE_HEAP_BASE (USER_IMAGE_BASE+UINT64_C(0x100000))
-#define USER_IMAGE_HEAP_PAGES 16u
-#define USER_IMAGE_TLS_BASE (USER_IMAGE_HEAP_BASE+USER_IMAGE_HEAP_PAGES*USER_IMAGE_PAGE)
+#define USER_IMAGE_HEAP_PAGES NINJA_HEAP_MAX_PAGES
+#define USER_IMAGE_HEAP_END (USER_IMAGE_HEAP_BASE+USER_IMAGE_HEAP_PAGES*USER_IMAGE_PAGE)
+#define USER_IMAGE_TLS_BASE (USER_IMAGE_HEAP_END+USER_IMAGE_PAGE)
+#define USER_IMAGE_HEAP_CONT UINT16_MAX
 #define USER_IMAGE_MAX_PAGES 256u
-#define USER_IMAGE_MAX_FRAMES 320u
+#define USER_IMAGE_MAX_FRAMES (320u + USER_IMAGE_HEAP_PAGES + 8u)
 #define USER_IMAGE_PTE_PRESENT UINT64_C(1)
 #define USER_IMAGE_PTE_WRITE UINT64_C(2)
 #define USER_IMAGE_PTE_USER UINT64_C(4)
@@ -37,7 +40,7 @@ struct user_image {
     unsigned count;
     uint64_t root,entry,stack_top;
     int ready;
-    uint8_t heap_runs[USER_IMAGE_HEAP_PAGES];
+    uint16_t heap_runs[USER_IMAGE_HEAP_PAGES];
     int heap_failed;
     void (*invalidate)(uint64_t va);
 };

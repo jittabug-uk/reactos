@@ -20,6 +20,9 @@
 #define NINJA_SYS_SEEK 14
 #define NINJA_SYS_FSTAT 15
 #define NINJA_SYS_GETTLS 16
+/* Anonymous RW/NX heap geometry for ABI v1. */
+#define NINJA_ABI_PAGE_SIZE 4096u
+#define NINJA_HEAP_MAX_PAGES 1024u
 #define NINJA_OPEN_READ 1
 #define NINJA_OPEN_WRITE 2
 #define NINJA_FILE_STAT_SIZE 16
