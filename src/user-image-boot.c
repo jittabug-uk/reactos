@@ -1,0 +1,32 @@
+#include "user-image.h"
+#include "memory.h"
+extern const uint8_t user_probe_start[],user_probe_end[];
+static struct user_image image;
+static int allocate(void *ctx,struct user_frame *out){
+    (void)ctx;uint64_t pa=pmm_alloc_range(0,PMM_LOW_LIMIT);
+    if(!pa)return 0;
+    *out=(struct user_frame){pa,(uint8_t *)(uintptr_t)pa};return 1;
+}
+static int release(void *ctx,struct user_frame f){
+    (void)ctx;return pmm_free(f.phys);
+}
+/* Actual PMM-backed staging test. CR3 is never changed. All page-table
+ * frames and image data are scrubbed and released before device init. */
+int user_image_boot_test(void){
+    uint32_t before=pmm_free_count();
+    uint64_t old_cr3,new_cr3,pte;const uint8_t *bytes=0;
+    __asm__ volatile("mov %%cr3,%0":"=r"(old_cr3));
+    const struct user_allocator a={0,allocate,release};
+    if(!user_image_stage(&image,user_probe_start,
+            (size_t)((uintptr_t)user_probe_end-(uintptr_t)user_probe_start),&a))return 0;
+    int good=image.root!=old_cr3&&image.entry==USER_IMAGE_BASE&&
+        user_image_lookup(&image,image.entry,&pte,&bytes)&&
+        (pte&(USER_IMAGE_PTE_NX|7))==5&&*bytes==0x90&&
+        user_image_lookup(&image,image.stack_top-1,&pte,&bytes)&&
+        (pte&(USER_IMAGE_PTE_NX|7))==(USER_IMAGE_PTE_NX|7)&&!*bytes&&
+        !user_image_lookup(&image,USER_IMAGE_LIMIT-5*4096,&pte,&bytes)&&
+        !user_image_lookup(&image,old_cr3,&pte,&bytes);
+    if(!user_image_discard(&image))good=0;
+    __asm__ volatile("mov %%cr3,%0":"=r"(new_cr3));
+    return good&&old_cr3==new_cr3&&pmm_free_count()==before;
+}

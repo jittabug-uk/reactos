@@ -1,0 +1,46 @@
+#ifndef NINJA_USER_IMAGE_H
+#define NINJA_USER_IMAGE_H
+#include <stddef.h>
+#include <stdint.h>
+
+/* A first, intentionally restricted AMD64 SysV image format. The staging
+ * range has its own PML4 slot, away from the kernel's physical identity map.
+ * These page tables are NEVER activated; execution needs a separate review. */
+#define USER_IMAGE_BASE UINT64_C(0x0000100000000000)
+#define USER_IMAGE_LIMIT (USER_IMAGE_BASE + UINT64_C(0x8000000000))
+#define USER_IMAGE_PAGE 4096u
+#define USER_IMAGE_STACK_PAGES 4u
+#define USER_IMAGE_MAX_PAGES 256u
+#define USER_IMAGE_MAX_FRAMES 320u
+#define USER_IMAGE_PTE_PRESENT UINT64_C(1)
+#define USER_IMAGE_PTE_WRITE UINT64_C(2)
+#define USER_IMAGE_PTE_USER UINT64_C(4)
+#define USER_IMAGE_PTE_NX (UINT64_C(1)<<63)
+
+struct user_frame {
+    uint64_t phys;
+    uint8_t *bytes; /* Privileged, writable allocator alias; never user-provided. */
+};
+struct user_allocator {
+    void *ctx;
+    int (*allocate)(void *ctx,struct user_frame *out);
+    int (*release)(void *ctx,struct user_frame frame);
+};
+struct user_image {
+    struct user_allocator allocator;
+    struct user_frame frames[USER_IMAGE_MAX_FRAMES];
+    unsigned count;
+    uint64_t root,entry,stack_top;
+    int ready;
+};
+/* image must be zero-initialized, allocator returns distinct owned 4K pages
+ * backed by normal RAM. Input file must remain immutable throughout staging.
+ * The root is for inspection only: no kernel mappings, no CR3 switch. */
+int user_image_stage(struct user_image *image,const uint8_t *file,size_t length,
+                     const struct user_allocator *allocator);
+int user_image_discard(struct user_image *image);
+int user_image_lookup(const struct user_image *image,uint64_t va,
+                      uint64_t *pte,const uint8_t **bytes);
+/* QEMU-only PMM-backed self-test; no address-space activation. */
+int user_image_boot_test(void);
+#endif
