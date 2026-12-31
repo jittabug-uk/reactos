@@ -142,7 +142,7 @@ with tempfile.TemporaryDirectory(prefix="ninja-desktop-") as td:
                     command(["right"],["DESKTOP WINDOW MOVED"])
                     assert snap(io,"03-keyboard-move")[2]!=system[2]
                     command(["f5"],["DESKTOP WINDOW CLOSED"])
-                    # Native browser: real PS/2 punctuation and offline/HTTPS refusal.
+                    # Native browser: real PS/2 punctuation; both schemes require a lease.
                     command(["f6","6"],["DESKTOP WEB BROWSER OPEN"])
                     home=snap(io,"03a-browser-home")
                     def browser_url(s):
@@ -152,8 +152,8 @@ with tempfile.TemporaryDirectory(prefix="ninja-desktop-") as td:
                                 time.sleep(.16)
                             else:key(io,{"." :"dot","/":"slash"}.get(c,c))
                     browser_url("https://example.com/")
-                    command(["ret"],["DESKTOP BROWSER HTTPS REFUSED"])
-                    assert snap(io,"03b-browser-https-refused")[2]!=home[2]
+                    command(["ret"],["DESKTOP BROWSER OFFLINE"])
+                    assert snap(io,"03b-browser-https-offline")[2]!=home[2]
                     for _ in "https://example.com/":key(io,"backspace")
                     browser_url("http://example.com/")
                     command(["ret"],["DESKTOP BROWSER OFFLINE"])

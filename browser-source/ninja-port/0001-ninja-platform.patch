@@ -1,0 +1,52 @@
+--- a/build/build_config.h
++++ b/build/build_config.h
+@@ -17,7 +17,7 @@
+ //  Operating System:
+ //    IS_AIX / IS_ANDROID / IS_ASMJS / IS_CHROMEOS / IS_FREEBSD / IS_FUCHSIA /
+ //    IS_IOS / IS_IOS_MACCATALYST / IS_IOS_TVOS / IS_LINUX / IS_MAC /
+-//    IS_NETBSD / IS_OPENBSD / IS_QNX / IS_SOLARIS / IS_WATCHOS / IS_WIN
++//    IS_NETBSD / IS_NINJA_OS / IS_OPENBSD / IS_QNX / IS_SOLARIS / IS_WATCHOS / IS_WIN
+ //  Operating System family:
+ //    IS_APPLE: IOS or MAC or IOS_MACCATALYST or IOS_TVOS or WATCHOS
+ //    IS_BSD: FREEBSD or NETBSD or OPENBSD
+@@ -65,7 +65,13 @@
+ // IWYU pragma: always_keep
+ 
+ // A set of macros to use for platform detection.
+-#if defined(ANDROID)
++#if defined(__NINJA_OS__)
++// Ninja-OS has an independent AMD64 kernel. Do not imply Linux or POSIX ABI.
++#if !defined(__x86_64__) || defined(OS_CHROMEOS)
++#error Ninja-OS platform probe requires a standalone AMD64 target
++#endif
++#define OS_NINJA_OS 1
++#elif defined(ANDROID)
+ #define OS_ANDROID 1
+ #elif defined(__APPLE__)
+ // Only include TargetConditionals after testing ANDROID as some Android builds
+@@ -231,6 +237,12 @@
+ #define BUILDFLAG_INTERNAL_IS_NETBSD() (0)
+ #endif
+ 
++#if defined(OS_NINJA_OS)
++#define BUILDFLAG_INTERNAL_IS_NINJA_OS() (1)
++#else
++#define BUILDFLAG_INTERNAL_IS_NINJA_OS() (0)
++#endif
++
+ #if defined(OS_OPENBSD)
+ #define BUILDFLAG_INTERNAL_IS_OPENBSD() (1)
+ #else
+@@ -382,6 +394,12 @@
+ // Type detection for wchar_t.
+ #if defined(OS_WIN)
+ #define WCHAR_T_IS_16_BIT
++#elif defined(OS_NINJA_OS)
++// The planned AMD64 SysV userspace ABI requires a 32-bit wchar_t.
++#if !defined(__SIZEOF_WCHAR_T__) || __SIZEOF_WCHAR_T__ != 4
++#error Ninja-OS platform probe requires 32-bit wchar_t
++#endif
++#define WCHAR_T_IS_32_BIT
+ #elif defined(OS_FUCHSIA)
+ #define WCHAR_T_IS_32_BIT
+ #elif defined(OS_POSIX) && defined(COMPILER_GCC) && defined(__WCHAR_MAX__) && \
