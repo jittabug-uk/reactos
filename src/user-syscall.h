@@ -9,6 +9,7 @@ struct user_syscall_state {
     uint8_t stream[NINJA_IO_LIMIT];
     size_t written, consumed;
     unsigned calls;
+    uint64_t features;
     int exited;
     uint64_t exit_status;
 };

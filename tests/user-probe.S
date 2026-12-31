@@ -18,6 +18,8 @@ _start:
     je 6f
     cmp $6,%rdi
     je 7f
+    cmp $7,%rdi
+    je .Ltask
     ud2
 1:  movabs $0x1122334455667788,%rax
     cmp %rax,probe_data(%rip)
@@ -117,6 +119,55 @@ _start:
     int $0x80
 8:  xor %edi,%edi
     xor %eax,%eax
+    int $0x80
+    ud2
+/* Both processes use the exact same VAs. Distinct PID values must remain
+ * in their GPRs, private memory, stack and stream through two yields. */
+.Ltask:
+    mov $NINJA_SYS_GETPID,%eax
+    int $0x80
+    cmp $1,%rax
+    jb 8b
+    cmp $2,%rax
+    ja 8b
+    mov %rax,%r12
+    mov %al,probe_data(%rip)
+    push %rax
+    mov $NINJA_SYS_WRITE,%eax
+    mov $1,%edi
+    lea probe_data(%rip),%rsi
+    mov $1,%edx
+    int $0x80
+    cmp $1,%rax
+    jne 8b
+    mov $2,%r13d
+.Lyield:
+    mov $NINJA_SYS_YIELD,%eax
+    int $0x80
+    test %rax,%rax
+    jne 8b
+    cmp %r12,(%rsp)
+    jne 8b
+    cmp %r12b,probe_data(%rip)
+    jne 8b
+    mov $NINJA_SYS_GETPID,%eax
+    int $0x80
+    cmp %r12,%rax
+    jne 8b
+    dec %r13
+    jnz .Lyield
+    pop %rax
+    mov $NINJA_SYS_READ,%eax
+    xor %edi,%edi
+    lea probe_info(%rip),%rsi
+    mov $1,%edx
+    int $0x80
+    cmp $1,%rax
+    jne 8b
+    cmp %r12b,probe_info(%rip)
+    jne 8b
+    mov %r12,%rdi
+    mov $NINJA_SYS_EXIT,%eax
     int $0x80
     ud2
 .section .rodata,"a"

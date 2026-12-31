@@ -97,3 +97,26 @@ The ABI is native, not Linux or Windows compatible. No new arbitrary ELF
 execution path is opened: the fixed test is still QEMU-only with IRQs off.
 Scheduling, SIMD/TLS context, process and handle ownership, real file and
 socket calls, runtime and graphics are future prerequisites for Helium.
+
+## Build 124 — cooperative process execution foundation
+
+Two independently staged copies of the trusted ELF fixture now have separate
+physical pages, user stacks, saved register/IRET frames, and syscall state.
+The scheduler refuses duplicate physical or allocator-alias frames and checks
+the saved executable address, stack bounds, selectors and privilege flags.
+Native ABI v1 adds GETPID (5) and YIELD (6) in this cooperative test context;
+INFO advertises the cooperative-task capability only for these tasks.
+
+YIELD saves the current frame, selects the next runnable task in round-robin
+order, selects its private CR3 and returns through IRETQ. EXIT removes a task
+from rotation; the final exit returns to the existing kernel root. The boot
+regression verifies five real address-space switches, two yields per task,
+distinct PID values at identical virtual addresses, preserved stack/register
+values, independent stream contents and clean PMM accounting. Host tests
+exercise the scheduler separately, including invalid frames and last-task
+yield/exit. Any unexpected fault aborts the synchronous regression.
+
+This is a single-CPU cooperative test with maskable IRQs off, not a production
+scheduler: preemption, arbitrary process creation, shared-address-space
+threads, SIMD/FPU/TLS state, blocking/wake queues and per-process handles
+remain unimplemented. No driver or physical boot path changes.

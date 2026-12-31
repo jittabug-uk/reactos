@@ -1,5 +1,5 @@
 #include "user-image.h"
-#include "user-syscall.h"
+#include "user-task.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,7 +9,7 @@
 #define N 64
 struct pool {alignas(4096) uint8_t page[N][4096];unsigned live[N],calls,limit,release_fail;};
 static struct pool pool;
-static struct user_image image;
+static struct user_image image,other;
 static int allocate(void *ctx,struct user_frame *out){
     struct pool *p=ctx;if(p->calls++>=p->limit)return 0;
     for(unsigned i=0;i<N;i++)if(!p->live[i]){
@@ -115,6 +115,46 @@ int main(int argc,char **argv){
     #undef CALL
     puts("PASS: syscall ABI, bounded stream, checked cross-page copies, no partial writes, errors and exit");
     assert(!user_image_stage(&image,f,n,&a));
+    assert(user_image_stage(&other,f,n,&a));
+    struct user_tasks t;
+    assert(!user_tasks_init(&t,&image,&image));
+    uint64_t save=other.frames[1].phys;
+    other.frames[1].phys=image.frames[1].phys;
+    assert(!user_tasks_init(&t,&image,&other));
+    other.frames[1].phys=save;
+    assert(user_tasks_init(&t,&image,&other));
+    struct syscall_frame frame=t.task[0].frame;
+    frame.rax=NINJA_SYS_GETPID;
+    assert(!user_tasks_call(&t,&frame)&&frame.rax==1);
+    struct syscall_frame badframe=frame;
+    badframe.rip=rw;assert(user_tasks_call(&t,&badframe)==-1);
+    badframe=frame;badframe.rsp=USER_IMAGE_LIMIT-5*4096;
+    assert(user_tasks_call(&t,&badframe)==-1);
+    badframe=frame;badframe.flags|=0x200;
+    assert(user_tasks_call(&t,&badframe)==-1);
+    frame.rax=NINJA_SYS_WRITE;frame.rdi=1;frame.rsi=ro;frame.rdx=1;
+    assert(!user_tasks_call(&t,&frame)&&frame.rax==1);
+    frame.rax=NINJA_SYS_YIELD;frame.r12=0x1122334455667788;
+    assert(!user_tasks_call(&t,&frame)&&t.current==1&&t.switches==1);
+    assert(t.task[0].state==TASK_RUNNABLE&&t.task[1].state==TASK_RUNNING);
+    assert(!t.task[1].calls.written&&frame.r12==0);
+    frame.rax=NINJA_SYS_GETPID;assert(!user_tasks_call(&t,&frame)&&frame.rax==2);
+    frame.rax=NINJA_SYS_INFO;frame.rdi=rw;frame.rsi=NINJA_INFO_SIZE;
+    assert(!user_tasks_call(&t,&frame)&&frame.rax==NINJA_INFO_SIZE);
+    assert(user_image_lookup(&other,rw+16,&pte,&bytes)&&rd(bytes,8)==3);
+    assert(rd(lookup(rw,USER_IMAGE_PTE_NX|7),8)==UINT64_C(0x1122334455667788));
+    frame.rax=NINJA_SYS_YIELD;frame.r12=0xaabbccdd;
+    assert(!user_tasks_call(&t,&frame)&&t.current==0&&frame.r12==0x1122334455667788&&frame.rax==0);
+    frame.rax=NINJA_SYS_EXIT;frame.rdi=123;
+    assert(!user_tasks_call(&t,&frame)&&t.current==1&&frame.r12==0xaabbccdd);
+    assert(t.task[0].state==TASK_EXITED&&t.task[0].calls.exit_status==123);
+    frame.rax=NINJA_SYS_YIELD;
+    assert(!user_tasks_call(&t,&frame)&&t.current==1&&t.switches==3);
+    frame.rax=NINJA_SYS_EXIT;frame.rdi=45;
+    assert(user_tasks_call(&t,&frame)==1&&t.task[1].calls.exit_status==45);
+    assert(user_tasks_call(&t,&frame)==-1);
+    assert(user_image_discard(&other));
+    puts("PASS: two isolated task contexts, PID, round robin yield, exit, saved GPRs and invalid frames");
     assert(user_image_discard(&image));reset(N);
     for(unsigned i=0;i<frames;i++){reset(i);assert(!user_image_stage(&image,f,n,&a));assert(!image.root&&!image.count);}
     reset(N);assert(user_image_stage(&image,f,n,&a));pool.release_fail=1;

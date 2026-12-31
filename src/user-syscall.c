@@ -33,7 +33,7 @@ static int user_copy(struct user_image *im,uint64_t va,uint8_t *buf,size_t len,i
     return 1;
 }
 void user_syscall_init(struct user_syscall_state *s,struct user_image *image){
-    *s=(struct user_syscall_state){.image=image};
+    *s=(struct user_syscall_state){.image=image,.features=NINJA_FEATURE_TEST_STREAM};
 }
 int64_t user_syscall_dispatch(struct user_syscall_state *s,uint64_t nr,
                               uint64_t a,uint64_t b,uint64_t c){
@@ -44,7 +44,7 @@ int64_t user_syscall_dispatch(struct user_syscall_state *s,uint64_t nr,
         s->exit_status=a;s->exited=1;return 0;
     case NINJA_SYS_VERSION:return NINJA_ABI_VERSION;
     case NINJA_SYS_INFO:{
-        struct ninja_abi_info info={NINJA_ABI_VERSION,NINJA_IO_LIMIT,NINJA_FEATURE_TEST_STREAM};
+        struct ninja_abi_info info={NINJA_ABI_VERSION,NINJA_IO_LIMIT,s->features};
         if(b!=sizeof(info))return -NINJA_EINVAL;
         return user_copy(s->image,a,(uint8_t *)&info,sizeof(info),1)?(int64_t)sizeof(info):-NINJA_EFAULT;
     }

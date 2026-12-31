@@ -1,6 +1,6 @@
 #include "user-transition.h"
 #include "memory.h"
-#include "user-syscall.h"
+#include "user-task.h"
 #include <stddef.h>
 
 struct __attribute__((packed)) gdtr {uint16_t limit;uint64_t base;};
@@ -25,16 +25,21 @@ static uint8_t entry_stack[16384] __attribute__((aligned(16)));
 static int installed;
 static unsigned stage,mode_attempt;
 static struct user_syscall_state syscall_state;
-struct syscall_frame {
-    uint64_t r15,r14,r13,r12,r11,r10,r9,r8,rdi,rsi,rbp,rdx,rcx,rbx,rax;
-    uint64_t vector,error,rip,cs,flags,rsp,ss;
-};
-_Static_assert(offsetof(struct syscall_frame,rax)==112,"syscall GPR frame");
-_Static_assert(offsetof(struct syscall_frame,rip)==136,"syscall iret frame");
-_Static_assert(sizeof(struct syscall_frame)==176,"syscall frame size");
+static struct user_tasks tasks;
+static int tasks_active;
+static uint64_t cr3(void);
 /* Called only on the dedicated ring-0 entry stack with IF=0. A terminal
  * return preserves the original syscall registers for probe diagnostics. */
 int user_probe_syscall(struct syscall_frame *f){
+    if(tasks_active){
+        if(!probe_active||tasks.current>=USER_TASK_COUNT||
+           cr3()!=tasks.task[tasks.current].calls.image->root)return 1;
+        int action=user_tasks_call(&tasks,f);
+        if(action)return 1;
+        uint64_t next=tasks.task[tasks.current].calls.image->root;
+        if(cr3()!=next)__asm__ volatile("mov %0,%%cr3"::"r"(next):"memory");
+        return 0;
+    }
     if(!probe_active||!syscall_state.image||f->vector!=128||f->error||
        f->cs!=0x1b||f->ss!=0x23||
        f->rip<USER_IMAGE_BASE||f->rip>=USER_IMAGE_LIMIT||
@@ -108,25 +113,28 @@ static int fixture_result(const struct user_image *s,unsigned mode){
         default:return 0;
     }
 }
-int user_transition_boot_test(struct user_image *s){
+int user_transition_boot_test(struct user_image *s,struct user_image *other){
     stage=1;mode_attempt=~0u;
     if(!s||!s->ready||s->entry!=USER_IMAGE_BASE||s->stack_top!=USER_IMAGE_LIMIT||
        !s->count||s->frames[0].phys!=s->root||probe_active||installed)return 0;
+    if(!other||other->entry!=USER_IMAGE_BASE||other->stack_top!=USER_IMAGE_LIMIT||
+       !user_tasks_init(&tasks,s,other)||other->frames[0].phys!=other->root)return 0;
     uint64_t flags,c0,c4,c2,old=cr3();
     __asm__ volatile("pushfq; popq %0":"=r"(flags));
     __asm__ volatile("mov %%cr0,%0":"=r"(c0));
     __asm__ volatile("mov %%cr4,%0":"=r"(c4));
     __asm__ volatile("mov %%cr2,%0":"=r"(c2));
     if((flags&(1u<<9))||!(c0&(1u<<16))||
-       (c4&((1u<<12)|(1u<<17)))||old!=(uintptr_t)pml4||s->root==old||
+       (c4&((1u<<12)|(1u<<17)))||old!=(uintptr_t)pml4||s->root==old||other->root==old||
        (pml4[0]&7)!=3)return 0;
     uint32_t a,b,c,d;cpuid(0x80000000,&a,&b,&c,&d);
     if(a<0x80000001)return 0;
     cpuid(0x80000001,&a,&b,&c,&d);
     if(!(d&(1u<<20)))return 0; /* NX must be supported */
     uint64_t *root=(uint64_t *)s->frames[0].bytes;
-    for(unsigned i=0;i<512;i++)if((i==32)!=!!root[i])return 0;
-    if((root[32]&7)!=7)return 0;
+    uint64_t *root2=(uint64_t *)other->frames[0].bytes;
+    for(unsigned i=0;i<512;i++)if((i==32)!=!!root[i]||(i==32)!=!!root2[i])return 0;
+    if((root[32]&7)!=7||(root2[32]&7)!=7)return 0;
     struct gdtr id;__asm__ volatile("sidt %0":"=m"(id));
     if(id.limit<sizeof(struct gate)*129-1||id.base>=PMM_LOW_LIMIT)return 0;
     struct gate *idt=(struct gate *)(uintptr_t)id.base;
@@ -141,7 +149,7 @@ int user_transition_boot_test(struct user_image *s){
     /* Only the existing supervisor identity branch is borrowed, and only
      * for this synchronous test. User mappings are in a different slot.
      * No device interrupts, drivers or user-provided page tables are active. */
-    root[0]=pml4[0]&~USER_IMAGE_PTE_USER;
+    root2[0]=root[0]=pml4[0]&~USER_IMAGE_PTE_USER;
     idt[13]=make_gate(user_probe_gp,0x8e);
     idt[14]=make_gate(user_probe_pf,0x8e);
     idt[128]=make_gate(user_probe_int,0xee);
@@ -155,9 +163,27 @@ int user_transition_boot_test(struct user_image *s){
         if(cr3()!=old)return 0;
         if(!fixture_result(s,mode)){ok=0;break;}
     }
+    if(ok){
+        stage=6;mode_attempt=7;tasks_active=1;
+        user_probe_enter(s->root,s->entry,s->stack_top,7);
+        if(cr3()!=old)return 0;
+        tasks_active=0;
+        ok=!probe_active&&probe_result.vector==128&&!probe_result.error&&
+           probe_result.cr3==other->root&&tasks.current==1&&tasks.switches==5;
+        for(unsigned i=0;i<USER_TASK_COUNT;i++){
+            struct user_task *p=&tasks.task[i];
+            uint64_t pte;const uint8_t *bytes;
+            if(p->state!=TASK_EXITED||p->yields!=2||
+               !p->calls.exited||p->calls.exit_status!=i+1||
+               p->calls.written!=1||p->calls.consumed!=1||p->calls.stream[0]!=i+1||
+               !user_image_lookup(p->calls.image,USER_IMAGE_BASE+8192,&pte,&bytes)||
+               bytes[0]!=i+1)ok=0;
+        }
+    }
+    tasks=(struct user_tasks){0};
     user_syscall_init(&syscall_state,0);
     idt[128]=old_int;idt[14]=old_pf;idt[13]=old_gp;
-    root[0]=0;
+    root2[0]=root[0]=0;
     __asm__ volatile("":::"memory");
     write_efer(efer);
     __asm__ volatile("mov %0,%%cr2"::"r"(c2):"memory");

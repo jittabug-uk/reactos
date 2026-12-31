@@ -2,7 +2,7 @@
 #include "memory.h"
 #include "user-transition.h"
 extern const uint8_t user_probe_start[],user_probe_end[];
-static struct user_image image;
+static struct user_image image,other;
 static int allocate(void *ctx,struct user_frame *out){
     (void)ctx;uint64_t pa=pmm_alloc_range(0,PMM_LOW_LIMIT);
     if(!pa)return 0;
@@ -27,9 +27,12 @@ int user_image_boot_test(void){
         (pte&(USER_IMAGE_PTE_NX|7))==(USER_IMAGE_PTE_NX|7)&&!*bytes&&
         !user_image_lookup(&image,USER_IMAGE_LIMIT-5*4096,&pte,&bytes)&&
         !user_image_lookup(&image,old_cr3,&pte,&bytes);
-    if(good&&!user_transition_boot_test(&image))good=0;
+    if(good&&!user_image_stage(&other,user_probe_start,
+            (size_t)((uintptr_t)user_probe_end-(uintptr_t)user_probe_start),&a))good=0;
+    if(good&&!user_transition_boot_test(&image,&other))good=0;
     __asm__ volatile("mov %%cr3,%0":"=r"(new_cr3));
     if(old_cr3!=new_cr3)return 0; /* quarantine rather than freeing active tables */
+    if(!user_image_discard(&other))good=0;
     if(!user_image_discard(&image))good=0;
     return good&&old_cr3==new_cr3&&pmm_free_count()==before;
 }
