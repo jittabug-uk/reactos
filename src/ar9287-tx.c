@@ -174,14 +174,14 @@ static int queue_unmap(struct tx_exec *x){
 }
 static enum ar9287_tx_result run(const struct ar9287_tx_plan *p,
     struct ar9287_tx_desc *d,uint8_t *f,const struct ar9287_tx_io *io,struct ar9287_tx_trace *t,
-    const struct ar9287_tx_desc *expected,const uint8_t *frame,unsigned n,ar9287_tx_authorize authorize)
+    const struct ar9287_tx_desc *expected,const uint8_t *frame,unsigned n,ar9287_tx_authorize authorize,const struct ar9287_tx_rx_io *rx)
 {
     uint32_t v,s;
     if(!t)return AR_TX_REFUSED;
     *t=(struct ar9287_tx_trace){.phase=AR_TX_PREFLIGHT};
     if(!d||!f||!io||!io->guard||!io->arena||!io->read||!io->write||
        !io->set_master||!io->drained||!io->sync||!io->wait_ms||!io->isolate||
-       !expected||!frame||!n)return AR_TX_REFUSED;
+       !expected||!frame||!n||(rx&&(!rx->stage||!rx->start||!rx->stop||!rx->collect)))return AR_TX_REFUSED;
     struct tx_exec x={.io=io,.p=p,.t=t,.frame=frame,.len=n,.authorize=authorize};
     if(!guarded(&x)||!io->arena(io->ctx,p,d,f)||!io->drained(io->ctx))return AR_TX_REFUSED;
     if(!idle(&x,0))goto fail;
@@ -192,9 +192,11 @@ static enum ar9287_tx_result run(const struct ar9287_tx_plan *p,
     if(!io->sync(io->ctx,1)||!guarded(&x)||
        !wr(&x,TXDP(0),p->desc_phys)||!eq(&x,TXDP(0),~0u,p->desc_phys)||
        !idle(&x,1))goto fail;
+    if(rx){t->phase=AR_TX_RX_STAGE;if(!guarded(&x)||!rx->stage(io->ctx)||!guarded(&x))goto fail;}
     t->phase=AR_TX_MASTER;
     if(!io->set_master(io->ctx,1))goto fail;
     x.master=1;if(!guarded(&x))goto fail;
+    if(rx){t->phase=AR_TX_RX_START;if(!guarded(&x)||!rx->start(io->ctx)||!guarded(&x))goto fail;}
     t->phase=AR_TX_START;
     if(!wr(&x,TXE,1))goto fail;
     t->phase=AR_TX_WAIT;
@@ -209,11 +211,13 @@ static enum ar9287_tx_result run(const struct ar9287_tx_plan *p,
     t->phase=AR_TX_STOP;
     if(!guarded(&x)||!wr(&x,TXD,1)||!eq(&x,TXE,QMASK,0)||
        !eq(&x,QSTS(0),3,0)||!wr(&x,TXD,0)||!eq(&x,TXD,QMASK,0))goto fail;
+    if(rx){t->phase=AR_TX_RX_STOP;if(!guarded(&x)||!rx->stop(io->ctx)||!guarded(&x))goto fail;}
     t->phase=AR_TX_ISOLATE;
     if(!io->set_master(io->ctx,0))goto fail;
     x.master=0;
     if(!guarded(&x)||!io->drained(io->ctx)||
        !wr(&x,TXDP(0),0)||!idle(&x,0)||!queue_unmap(&x)||!io->sync(io->ctx,0))goto fail;
+    if(rx){t->phase=AR_TX_RX_COLLECT;if(!guarded(&x)||!rx->collect(io->ctx)||!guarded(&x))goto fail;}
     if(!io->isolate(io->ctx))goto fail;
     t->isolated=1;t->rf_quiet=1;
     t->status1=d->status[1];t->status9=d->status[9];
@@ -237,7 +241,15 @@ enum ar9287_tx_result ar9287_tx_run(const struct ar9287_tx_plan *p,
     struct ar9287_tx_desc expected;uint8_t frame[AR9287_AUTH_BYTES];
     if(t)*t=(struct ar9287_tx_trace){.phase=AR_TX_PREFLIGHT};
     if(!ar9287_tx_prepare(p,&expected,frame))return AR_TX_REFUSED;
-    return run(p,d,f,io,t,&expected,frame,sizeof(frame),0);
+    return run(p,d,f,io,t,&expected,frame,sizeof(frame),0,0);
+}
+enum ar9287_tx_result ar9287_tx_run_exchange(const struct ar9287_tx_plan *p,
+    struct ar9287_tx_desc *d,uint8_t *f,const struct ar9287_tx_io *io,
+    const struct ar9287_tx_rx_io *rx,struct ar9287_tx_trace *t){
+    struct ar9287_tx_desc expected;uint8_t frame[AR9287_AUTH_BYTES];
+    if(t)*t=(struct ar9287_tx_trace){.phase=AR_TX_PREFLIGHT};
+    if(!rx||!ar9287_tx_prepare(p,&expected,frame))return AR_TX_REFUSED;
+    return run(p,d,f,io,t,&expected,frame,sizeof(frame),0,rx);
 }
 enum ar9287_tx_result ar9287_tx_run_protected(const struct ar9287_tx_plan *p,
     struct ar9287_tx_desc *d,uint8_t *f,const struct ar9287_tx_io *io,struct ar9287_tx_trace *t,
@@ -248,7 +260,7 @@ enum ar9287_tx_result ar9287_tx_run_protected(const struct ar9287_tx_plan *p,
     if(!authorize||wire==f||!ar9287_tx_prepare_protected(p,&expected,wire,n))return AR_TX_REFUSED;
     /* Snapshot into non-DMA memory; compare after verified stop and drain. */
     for(unsigned i=0;i<n;i++)frame[i]=wire[i];
-    return run(p,d,f,io,t,&expected,frame,n,authorize);
+    return run(p,d,f,io,t,&expected,frame,n,authorize,0);
 }
 
 enum ar9287_tx_result ar9287_tx_run_handshake(const struct ar9287_tx_plan *p,
@@ -266,7 +278,7 @@ enum ar9287_tx_result ar9287_tx_run_handshake(const struct ar9287_tx_plan *p,
         if(!ar9287_tx_prepare_assoc(p,&expected,wire,n))return AR_TX_REFUSED;
         for(unsigned i=0;i<n;i++)frame[i]=wire[i];
     }
-    return run(p,d,f,io,t,&expected,frame,n,authorize);
+    return run(p,d,f,io,t,&expected,frame,n,authorize,0);
 }
 
 /* Independently checked against ath9k v6.12 reg.h and mac.c. A
@@ -309,4 +321,18 @@ int ar9287_tx_pcu_ready(uint32_t diag,uint32_t cr,uint32_t rxdp,uint32_t filter)
      * bit 2 only after issuing RXD. Accept a stopped 0x20 readback. */
     return diag!=UINT32_MAX&&cr!=UINT32_MAX&&
         (diag&0x327000ffu)==0x1eu&&!(cr&4u)&&!rxdp&&!filter;
+}
+
+int ar9287_exchange_rx_ready(unsigned st,unsigned master,uint32_t base,unsigned count,
+    uint32_t diag,uint32_t cr,uint32_t dp,uint32_t filter){
+    if(master>1||diag==UINT32_MAX||cr==UINT32_MAX)return 0;
+    if(st==AR_EX_RX_OFF)return ar9287_tx_pcu_ready(diag,cr,dp,filter);
+    if(!page(base)||!count||count>63||st>AR_EX_RX_CLEARED||
+       (dp&&(dp<base||dp-base>=count*64u||(dp&63u))))return 0;
+    if((diag&0x327000ffu)!=(st>=AR_EX_RX_BLOCKED?0x0200003eu:0x1eu))return 0;
+    if(filter!=(st<=AR_EX_RX_BLOCKED?1u:0u))return 0;
+    if(st==AR_EX_RX_STAGED)return dp==base&&!(cr&4u);
+    if(st<=AR_EX_RX_FILTER_OFF)return master==1;
+    if(cr&4u)return 0;
+    return st==AR_EX_RX_STOPPED||(!master&&!dp);
 }

@@ -33,7 +33,8 @@ unsigned ar9287_tx_eapol(const struct ar9287_tx_plan *,const uint8_t *,unsigned,
                           uint8_t [AR9287_EAPOL_WIRE_MAX]);
 enum ar9287_tx_phase {
     AR_TX_PREFLIGHT=1,AR_TX_STAGE,AR_TX_MASTER,AR_TX_START,AR_TX_WAIT,
-    AR_TX_STOP,AR_TX_ISOLATE,AR_TX_COMPLETE,AR_TX_QUEUE
+    AR_TX_STOP,AR_TX_ISOLATE,AR_TX_COMPLETE,AR_TX_QUEUE,
+    AR_TX_RX_STAGE,AR_TX_RX_START,AR_TX_RX_STOP,AR_TX_RX_COLLECT
 };
 enum ar9287_tx_result { AR_TX_REFUSED=0, AR_TX_ACKED=1, AR_TX_NO_ACK=2 };
 struct ar9287_tx_trace {
@@ -41,6 +42,7 @@ struct ar9287_tx_trace {
     uint32_t observed,status1,status9;
     uint32_t detector_before,detector_after,temp_field;
     unsigned detector_sampled,temp_ready;
+    unsigned rx_verified,auth_response,auth_status;
 };
 /* The backend must enforce its own independent physical authorization.
  * guard independently certifies precise silicon, ownership, awake PHY,
@@ -68,6 +70,19 @@ struct ar9287_tx_io {
 enum ar9287_tx_result ar9287_tx_run(const struct ar9287_tx_plan *,
     struct ar9287_tx_desc *,uint8_t *frame,
     const struct ar9287_tx_io *,struct ar9287_tx_trace *);
+/* Optional bounded RX transaction sharing the same PCI master owner.
+ * Stage only with BME off, start RX before TXE, stop RX before removing
+ * BME, collect only after drain/sync. Backend independently guards every
+ * access and pins a distinct RX arena; failure quarantines both arenas. */
+struct ar9287_tx_rx_io {
+    int (*stage)(void *);
+    int (*start)(void *);
+    int (*stop)(void *);
+    int (*collect)(void *);
+};
+enum ar9287_tx_result ar9287_tx_run_exchange(const struct ar9287_tx_plan *,
+    struct ar9287_tx_desc *,uint8_t *,const struct ar9287_tx_io *,
+    const struct ar9287_tx_rx_io *,struct ar9287_tx_trace *);
 /* Additional independent authorization before EVERY MMIO access:
  * backend binds exact ciphertext, generation, installed key, PN,
  * length-specific airtime and kernel-owned approved plaintext. Must
@@ -104,4 +119,15 @@ enum ar9287_tx_result ar9287_pci_tx_auth(const struct ar9287_rom *,
     const struct ar9287_fresh_beacon *,unsigned confirmed_gb,
     unsigned sequence,struct ar9287_ini_trace *,struct ar9287_phy_trace *,
     struct ar9287_tx_trace *);
+enum ar9287_exchange_rx_state { AR_EX_RX_OFF,AR_EX_RX_STAGED,AR_EX_RX_RUNNING,
+    AR_EX_RX_BLOCKED,AR_EX_RX_FILTER_OFF,AR_EX_RX_STOPPED,AR_EX_RX_CLEARED };
+/* Validate the shared RX aperture at each stable transition, excluding
+ * pointer wrap, foreign DMA, auto response and premature BME removal. */
+int ar9287_exchange_rx_ready(unsigned state,unsigned master,uint32_t base,unsigned count,
+    uint32_t diag,uint32_t cr,uint32_t dp,uint32_t filter);
+/* Same first-frame authorization, with a bounded, peer-only RX window.
+ * Does not associate, enable automatic ACK or install keys. */
+enum ar9287_tx_result ar9287_pci_auth_exchange(const struct ar9287_rom *,
+    const struct ar9287_fresh_beacon *,unsigned,unsigned,struct ar9287_ini_trace *,
+    struct ar9287_phy_trace *,struct ar9287_tx_trace *);
 #endif

@@ -363,6 +363,12 @@ int ar9287_rx_copy_handshake(const struct ar9287_rx_burst *,const struct ar9287_
     const uint8_t *const *,const struct ar9287_rx_trace *,unsigned,
     const uint8_t station[6],const uint8_t bssid[6],enum ar9287_handshake_rx,
     uint8_t *,unsigned);
+/* Find a peer's open-system authentication response in a stopped RX
+ * chain. -1 corrupt/conflicting, 0 none, 1 response (status may reject).
+ * This is not proof of WPA2 association or authenticated identity. */
+int ar9287_rx_auth_status(const struct ar9287_rx_burst *,const struct ar9287_rx_desc *,
+    const uint8_t *const *,const struct ar9287_rx_trace *,const uint8_t station[6],
+    const uint8_t bssid[6],unsigned *status);
 /* Select exact join-compatible beacon only after the complete cold RX
  * session and PHY shutdown. Output zero on failure, no cached SSIDs.
  * Caller certifies the arena and trace are from this same generation. */

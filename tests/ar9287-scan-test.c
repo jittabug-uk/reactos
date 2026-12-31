@@ -80,6 +80,30 @@ static void handshake_rx(void){
     assert(!ar9287_rx_copy_handshake(&b,d,buf,&t,0,sta,ap,AR_RX_EAPOL,out,sizeof(out)));
     puts("PASS: FCS-bearing auth, association, beacon and EAPOL RX descriptor extraction; no live RF");
 }
+static void auth_response(void){
+    struct ar9287_rx_burst b;struct ar9287_rx_desc d[2];
+    uint8_t p[2][AR9287_RX_BYTES]={0};const uint8_t *buf[]={p[0],p[1]};
+    const uint64_t addr[]={0x201000,0x202000};
+    const uint8_t sta[]={2,1,2,3,4,5},ap[]={2,0,0,0,0,1};
+    struct ar9287_rx_trace t={.phase=AR_RX_DONE,.isolated=1,.stopped=1};
+    unsigned status=0xdead;
+    assert(ar9287_rx_prepare(&b,d,0x200000,addr,2));
+    assert(!ar9287_rx_auth_status(&b,d,buf,&t,sta,ap,&status)&&status==0xdead);
+    for(unsigned i=0;i<2;i++){
+        p[i][0]=0xb0;memcpy(p[i]+4,sta,6);memcpy(p[i]+10,ap,6);memcpy(p[i]+16,ap,6);
+        p[i][26]=2;d[i].status[1]=checksum(p[i],30);d[i].status[8]=3;
+    }
+    assert(ar9287_rx_auth_status(&b,d,buf,&t,sta,ap,&status)==1&&status==0);
+    p[1][28]=13;checksum(p[1],30);
+    assert(ar9287_rx_auth_status(&b,d,buf,&t,sta,ap,&status)==-1&&status==0);
+    p[0][28]=13;checksum(p[0],30);
+    assert(ar9287_rx_auth_status(&b,d,buf,&t,sta,ap,&status)==1&&status==13);
+    p[0][26]=1;checksum(p[0],30);p[1][33]^=1;
+    assert(!ar9287_rx_auth_status(&b,d,buf,&t,sta,ap,&status)&&status==13);
+    t.stopped=0;assert(ar9287_rx_auth_status(&b,d,buf,&t,sta,ap,&status)==-1);
+    t.stopped=1;d[1].data+=4;assert(ar9287_rx_auth_status(&b,d,buf,&t,sta,ap,&status)==-1);
+    puts("PASS: exact peer open-system authentication response, FCS, transaction, nonzero status and conflicting replies");
+}
 static void fresh_beacon(void){
     struct ar9287_rx_burst b;struct ar9287_rx_desc d[3];
     uint8_t p[3][AR9287_RX_BYTES]={0},out[WPA2_JOIN_FRAME_MAX];
@@ -1371,4 +1395,4 @@ static void reset_prepare(void){
     }
     puts("PASS: AR9287 inactive reset/PLL sequence, exact SREV and 13 refusal fixtures");
 }
-int main(void){beacons();handshake_rx();fresh_beacon();rings();board();ofdm_power();ofdm_table();olpc_reference();olpc_stage();ht20_power();mac_timing();station_stage();join_stage();ini_executor();radio();survey();executor();tail_pressure();channels();phy_executor();cold_phy_executor();first_phy();acer_nf_fixture();cold_rx_session();series();campaign();consecutive_sessions();reset_prepare();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}
+int main(void){beacons();handshake_rx();fresh_beacon();auth_response();rings();board();ofdm_power();ofdm_table();olpc_reference();olpc_stage();ht20_power();mac_timing();station_stage();join_stage();ini_executor();radio();survey();executor();tail_pressure();channels();phy_executor();cold_phy_executor();first_phy();acer_nf_fixture();cold_rx_session();series();campaign();consecutive_sessions();reset_prepare();puts("AR9287 finite RX burst, malformed frames, FCS and beacon cache tests passed");return 0;}

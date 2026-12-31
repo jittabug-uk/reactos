@@ -8,7 +8,7 @@ struct model {
     uint32_t regs[0x1200/4];
     struct ar9287_tx_desc d;
     uint8_t frame[AR9287_TX_WIRE_MAX];
-    unsigned master,starts,waits,isolates,syncs,fail,guard_lost,postloss_mmio,queue_writes;
+    unsigned master,starts,waits,isolates,syncs,fail,guard_lost,postloss_mmio,queue_writes,rx_phase,rx_fail,exchange;
 };
 static int guard(void *c,const struct ar9287_tx_plan *p,unsigned master)
 {
@@ -26,7 +26,7 @@ static int writereg(void *c,unsigned reg,uint32_t v)
 {
     struct model *m=c;assert(reg<0x1200&&!(reg&3));m->postloss_mmio+=m->guard_lost;
     if(m->fail==WR_FAIL&&reg==0x840)return 0;
-    if(reg==0x840){assert(m->master&&v==1&&m->regs[0x800/4]&&m->regs[0x1000/4]==1);m->starts++;m->regs[0xa00/4]=1;}
+    if(reg==0x840){assert(!m->exchange||m->rx_phase==2);assert(m->master&&v==1&&m->regs[0x800/4]&&m->regs[0x1000/4]==1);m->starts++;m->regs[0xa00/4]=1;}
     if(reg==0x800)assert(!m->master);
     if(reg>=0x1000||reg==0x08c0||reg==0x0900||reg==0x09c0){
         assert(!m->master);m->queue_writes++;
@@ -35,7 +35,9 @@ static int writereg(void *c,unsigned reg,uint32_t v)
     m->regs[reg/4]=v;return 1;
 }
 static int master(void *c,unsigned en)
-{struct model *m=c;if(en&&m->fail==MASTER_REFUSAL)return 0;m->master=en;return 1;}
+{struct model *m=c;if(en&&m->fail==MASTER_REFUSAL)return 0;
+ if(en&&m->exchange)assert(m->rx_phase==1);
+ m->master=en;return 1;}
 static int drained(void *c){return !((struct model*)c)->master;}
 static int syncmem(void *c,unsigned to)
 {struct model *m=c;assert(!m->master);assert(to==!m->syncs);m->syncs++;return 1;}
@@ -164,6 +166,42 @@ static void aperture(void){
     assert(!ar9287_tx_reg_writable(&p,0,0x1040,UINT32_MAX,0));
     puts("PASS: physical TX register aperture and PCU ACK/auto-response gates");
 }
+static int ex_stage(void *c){struct model *m=c;assert(!m->master&&!m->starts&&m->syncs==1);
+    m->rx_phase=1;return m->rx_fail!=1;}
+static int ex_start(void *c){struct model *m=c;assert(m->master&&!m->starts&&m->rx_phase==1);
+    m->rx_phase=2;return m->rx_fail!=2;}
+static int ex_stop(void *c){struct model *m=c;assert(m->master&&m->starts==1&&m->rx_phase==2&&
+    !m->regs[0x840/4]&&!m->regs[0xa00/4]);m->rx_phase=3;return m->rx_fail!=3;}
+static int ex_collect(void *c){struct model *m=c;assert(!m->master&&m->rx_phase==3&&m->syncs==2&&
+    !m->regs[0x800/4]);m->rx_phase=4;return m->rx_fail!=4;}
+static void exchange(void){
+    struct ar9287_tx_plan p=plan();
+    const struct ar9287_tx_rx_io rx={ex_stage,ex_start,ex_stop,ex_collect};
+    for(unsigned i=0;i<6;i++){
+        struct model m={.rx_fail=i,.exchange=1,.fail=i==5?GUARD_LOSS:NONE};
+        const struct ar9287_tx_io io={&m,guard,arena,readreg,writereg,master,drained,syncmem,waitms,isolate};
+        struct ar9287_tx_trace t;
+        assert(ar9287_tx_run_exchange(&p,&m.d,m.frame,&io,&rx,&t)==(i?AR_TX_REFUSED:AR_TX_ACKED));
+        assert(!m.master&&!m.postloss_mmio&&t.isolated&&t.rf_quiet);
+        if(!i)assert(m.rx_phase==4&&t.phase==AR_TX_COMPLETE&&!t.quarantine);
+        else assert(t.quarantine&&m.rx_phase==(i==5?2:i));
+        if(i==1||i==2)assert(!m.starts);
+    }
+    uint32_t base=0x102000;
+    assert(ar9287_exchange_rx_ready(AR_EX_RX_STAGED,0,base,63,0x1e,0,base,1));
+    assert(ar9287_exchange_rx_ready(AR_EX_RX_RUNNING,1,base,63,0x1e,4,base+64,1));
+    assert(!ar9287_exchange_rx_ready(AR_EX_RX_RUNNING,0,base,63,0x1e,4,base,1));
+    assert(!ar9287_exchange_rx_ready(AR_EX_RX_RUNNING,1,base,63,0x1c,4,base,1));
+    assert(!ar9287_exchange_rx_ready(AR_EX_RX_RUNNING,1,base,63,0x1e,4,base-64,1));
+    assert(!ar9287_exchange_rx_ready(AR_EX_RX_RUNNING,1,base,63,0x1e,4,base+63*64,1));
+    assert(!ar9287_exchange_rx_ready(AR_EX_RX_RUNNING,1,base,63,0x1e,4,base,0x15));
+    assert(ar9287_exchange_rx_ready(AR_EX_RX_BLOCKED,1,base,63,0x0200003e,4,base,1));
+    assert(!ar9287_exchange_rx_ready(AR_EX_RX_STOPPED,0,base,63,0x0200003e,4,base,0));
+    assert(ar9287_exchange_rx_ready(AR_EX_RX_STOPPED,0,base,63,0x0200003e,0x20,base,0));
+    assert(ar9287_exchange_rx_ready(AR_EX_RX_CLEARED,0,base,63,0x0200003e,0x20,0,0));
+    assert(!ar9287_exchange_rx_ready(AR_EX_RX_CLEARED,0,base,63,0x0200003e,0x20,base,0));
+    puts("PASS: concurrent auth RX before TX, stop before BME removal, isolated collection, foreign pointer and transition faults");
+}
 int main(void)
 {
     struct ar9287_tx_plan p=plan(),bad;
@@ -206,7 +244,7 @@ int main(void)
         if(fail==QUEUE_IGNORED||fail==QUEUE_GUARD_LOSS)assert(t.phase==AR_TX_QUEUE&&!m.starts);
         if(fail==MASTER_REFUSAL||fail==STALE||fail==PREFLIGHT||fail==ARENA||fail==WR_FAIL||fail==READ_FAIL)assert(!m.starts);
     }
-    aperture();protected_tx();handshake_tx();
+    aperture();protected_tx();handshake_tx();exchange();
     puts("AR9287 one-frame TX: descriptor, ACK/no-ACK, timeout, ownership and isolation fixtures passed");
     return 0;
 }

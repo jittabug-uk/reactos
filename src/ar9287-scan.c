@@ -211,6 +211,23 @@ int ar9287_rx_copy_handshake(const struct ar9287_rx_burst *b,const struct ar9287
     }
     copy(out,p,n);return (int)n;
 }
+int ar9287_rx_auth_status(const struct ar9287_rx_burst *b,const struct ar9287_rx_desc *d,
+    const uint8_t *const *buf,const struct ar9287_rx_trace *t,const uint8_t station[6],
+    const uint8_t bssid[6],unsigned *status){
+    if(!status||!plan_valid(b))return -1;
+    unsigned found=0,result=0;
+    uint8_t frame[34];
+    for(unsigned i=0;i<b->count;i++){
+        int n=ar9287_rx_copy_handshake(b,d,buf,t,i,station,bssid,AR_RX_AUTH,frame,sizeof(frame));
+        if(n<0)return -1;
+        if(n!=34||le16(frame+24)||le16(frame+26)!=2)continue;
+        unsigned v=le16(frame+28);
+        if(found&&v!=result)return -1;
+        found=1;result=v;
+    }
+    if(found)*status=result;
+    return (int)found;
+}
 int ar9287_rx_select_beacon(const struct ar9287_rx_burst *b,const struct ar9287_rx_desc *d,
     const uint8_t *const *buf,const struct ar9287_phy_trace *pt,const struct ar9287_rx_trace *rt,
     const struct ar9287_phy_result *cal,const struct wpa2_join_peer *peer,uint8_t *out,unsigned cap){

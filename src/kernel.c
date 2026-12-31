@@ -763,10 +763,10 @@ static int number(const char *s,unsigned *n){
 }
 /* Explicit, one-shot first-frame operation, not a connection attempt.
  * No automatic country inference, no password, no arbitrary frame. */
-static void shell_wifitx(char *args){
+static void shell_wifitx(char *args,unsigned exchange){
     char *country=next_word(&args);unsigned index;
     if(!country||!equal(country,"gb")||!number(next_word(&args),&index)||!index||next_word(&args)){
-        logstr("USAGE: WIFITX GB AP-NUMBER (UK, OWN NETWORK ONLY)\n");return;
+        logstr(exchange?"USAGE: WIFIAUTH GB AP-NUMBER (UK, OWN NETWORK ONLY)\n":"USAGE: WIFITX GB AP-NUMBER (UK, OWN NETWORK ONLY)\n");return;
     }
     if(wifi_software_disabled||wifi_campaign.state!=AR_CAMPAIGN_DONE||index>wifi_results.count){
         logstr("WIFITX REFUSED: NO COMPLETED ENABLED PHYSICAL SURVEY\n");return;
@@ -797,7 +797,8 @@ static void shell_wifitx(char *args){
         field("OBSERVED: ",join.detail.observed);return;
     }
     struct ar9287_ini_trace pt;struct ar9287_tx_trace tx;
-    enum ar9287_tx_result result=ar9287_pci_tx_auth(&wifi_cached_rom,&fresh,1,0,&pt,&phy,&tx);
+    enum ar9287_tx_result result=exchange?ar9287_pci_auth_exchange(&wifi_cached_rom,&fresh,1,0,&pt,&phy,&tx):
+        ar9287_pci_tx_auth(&wifi_cached_rom,&fresh,1,0,&pt,&phy,&tx);
     field("POWER STAGE: ",pt.phase);field("POWER REG: ",pt.reg);field("POWER OBSERVED: ",pt.observed);
     field("PHY PHASE: ",phy.phase);field("PHY REG: ",phy.reg);field("PHY OBSERVED: ",phy.observed);
     field("TX PHASE: ",tx.phase);field("TX REG: ",tx.reg);field("TX OBSERVED: ",tx.observed);
@@ -808,6 +809,11 @@ static void shell_wifitx(char *args){
         field("TX PDADC BEFORE: ",tx.detector_before);field("TX PDADC AFTER: ",tx.detector_after);
         field("TX TEMP CANDIDATE: ",tx.temp_ready);
         if(tx.temp_ready)field("TX TEMP FIELD: ",tx.temp_field);
+    }
+    if(exchange){
+        field("AUTH RX ISOLATED AND VERIFIED: ",tx.rx_verified);
+        field("AP AUTH RESPONSE: ",tx.auth_response);
+        if(tx.auth_response)field("AP AUTH STATUS: ",tx.auth_status);
     }
     if(result==AR_TX_ACKED)logstr("PHYSICAL AUTH FRAME ACKED; NOT ASSOCIATED\n");
     else if(result==AR_TX_NO_ACK)logstr("PHYSICAL AUTH FRAME COMPLETED WITHOUT ACK\n");
@@ -1960,7 +1966,7 @@ static void command_execute(char *line){
         if(!host||!path||next_word(&args)){logstr("USAGE: HTTPGET HOST /PATH\n");return;}
         shell_http(host,path,equal(cmd,"httpsget"));return;
     }
-    if(equal(cmd,"wifitx")){shell_wifitx(args);return;}
+    if(equal(cmd,"wifitx")||equal(cmd,"wifiauth")){shell_wifitx(args,equal(cmd,"wifiauth"));return;}
     if(equal(cmd,"tlsutc")){
         unsigned v[6];
         for(unsigned i=0;i<6;i++){
@@ -2004,7 +2010,7 @@ static void command_execute(char *line){
         return;
     }
     if(next_word(&args)){logstr("UNEXPECTED COMMAND ARGUMENT\n");return;}
-    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO BCMLINK BCMDMA BCMNET IPCONFIG PING NETSTAT DNS TCPCONNECT HTTPGET HTTPREAD HTTPSGET TLSUTC UDPSEND NETDOWN WIFIINFO WIFIROM WIFISCAN WIFITX KEYMAP RNGINFO RNGSEED CANCEL ABOUT CLEAR HALT\n");
+    if(equal(cmd,"help"))logstr("COMMANDS: HELP MEM TICKS CPU PCI DISKS READ0 IDE0 PARTS VOLUMES NTFS DIR CAT LOGINFO SAVELOG SHOWLOG MKFILE MKDIR MKDATA CREATE FORMAT INSTALL DEPLOY DESKTOP APPADD APPS APPSAVE APPLOAD APPCONFIRM USBSCAN USBREAD0 NETDEVICES NETTEST NETDHCP BCMINFO BCMLINK BCMDMA BCMNET IPCONFIG PING NETSTAT DNS TCPCONNECT HTTPGET HTTPREAD HTTPSGET TLSUTC UDPSEND NETDOWN WIFIINFO WIFIROM WIFISCAN WIFITX WIFIAUTH KEYMAP RNGINFO RNGSEED CANCEL ABOUT CLEAR HALT\n");
     else if(equal(cmd,"rnginfo"))shell_rnginfo();
     else if(equal(cmd,"rngseed"))shell_rngseed();
     else if(equal(cmd,"mem"))shell_memory();
