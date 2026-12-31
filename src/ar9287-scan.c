@@ -356,21 +356,28 @@ static int ofdm_edge(const struct ar9287_rom *r,unsigned at,unsigned bin,unsigne
         }
         prev=f;prev_ctl=ctl;
     }
-    if(!found)return 0; /* no extrapolation or unflagged interval */
+    if(!prev)return 0; /* malformed or empty row */
+    if(!found)return 2; /* valid row, no explicit bound at this frequency */
     *out=value;return 1;
 }
-/* Only exact CTL mode/group and single-chain row. All duplicates
- * must cover this channel; use their intersection. */
+/* Exact group: all duplicate rows must explicitly cover the channel.
+ * World SD_NO_CTL (ath9k v6.12 regd.c/regd_common.h, eeprom_9287.c):
+ * intersect every mode-matching regulatory group, not a guessed ETSI row.
+ * Unlike ath9k's MAX_RATE_POWER fallback, require at least one explicit
+ * edge for each mode. Invalid rows still fail; a valid non-covering row
+ * supplies no restriction, as in ath9k_hw_get_max_edge_power. */
 static int rate_edge(const struct ar9287_rom *r,unsigned bin,unsigned ctl,unsigned *out){
     unsigned edge=63,matched=0,ended=0;
     for(unsigned i=0;i<12;i++){
         unsigned index=rb(r,OFDM_CTL_INDEX+i);
         if(!index){ended=1;continue;}
         if(ended)return 0;
-        if(index!=ctl)continue;
+        unsigned world=(ctl&0xf0u)==0xe0u;
+        if(world?(index&15u)!=(ctl&15u):index!=ctl)continue;
         unsigned v;
-        if(!ofdm_edge(r,OFDM_CTL_DATA+16*i,bin,&v))return 0;
-        edge=lower(edge,v);matched=1;
+        int coverage=ofdm_edge(r,OFDM_CTL_DATA+16*i,bin,&v);
+        if(!coverage||(!world&&coverage!=1))return 0;
+        if(coverage==1){edge=lower(edge,v);matched=1;}
     }
     if(!matched)return 0;
     *out=edge;return 1;
@@ -379,7 +386,8 @@ int ar9287_ofdm_ceiling(const struct ar9287_rom *r,unsigned ch,
     unsigned chain,unsigned group,unsigned eirp,struct ar9287_ofdm_ceiling *out){
     struct ar9287_board b;
     if(!out||!r||r->revision!=2||ch<1||ch>13||
-       (chain!=1&&chain!=2)||!group||(group&~0xf0u)||group>=0xe0||
+       (chain!=1&&chain!=2)||!group||(group&~0xf0u)||group>0xe0||
+       (group==0xe0&&(ch>11||!(ar9287_passive_mask(r)&(1u<<(ch-1)))))||
        !eirp||eirp>63||!ar9287_board_decode(r,&b)||!(b.tx_mask&chain))return 0;
     unsigned mhz=2407+5*ch,bin=mhz-2300,target,edge;
     if(!ofdm_target(r,bin,0,&target)||!rate_edge(r,bin,group|2u,&edge))return 0;
@@ -842,23 +850,31 @@ int ar9287_join_stage(const struct ar9287_rom *r,const struct wpa2_join_peer *p,
  * compensation. Sources: Linux v6.12 eeprom_9287.c, ar9002_calib.c,
  * ar9002_phy.h; regd.c world 1..11 and UK IR2030/7/1.
  * No power estimate from noise/IQ, no fabricated detector sample. */
-int ar9287_first_tx_power(const struct ar9287_rom *r,unsigned ch,unsigned gb,
+enum ar9287_first_tx_gate ar9287_first_tx_check(const struct ar9287_rom *r,unsigned ch,unsigned gb,
     struct ar9287_first_tx_power *out){
     struct ar9287_board b;struct ar9287_ht20_power_table table;
     struct ar9287_olpc_reference ref[2];
     if(!out||gb!=1||ch<1||ch>11||
-       !(ar9287_passive_mask(r)&(1u<<(ch-1)))||
-       !ar9287_board_decode(r,&b)||b.tx_mask!=3||
-       !ar9287_ht20_power_table(r,ch,1,0x30,20,&table)||
-       !ar9287_olpc_reference(r,ch,1,&ref[0])||!ar9287_olpc_reference(r,ch,2,&ref[1])||
-       !ref[0].temp_slope||ref[0].xpd_mask!=ref[1].xpd_mask)return 0;
+       !(ar9287_passive_mask(r)&(1u<<(ch-1))))return AR_FIRST_REGION;
+    if(!ar9287_board_decode(r,&b)||b.tx_mask!=3)return AR_FIRST_BOARD;
+    if(!ar9287_olpc_reference(r,ch,1,&ref[0]))return AR_FIRST_OLPC0;
+    if(!ar9287_olpc_reference(r,ch,2,&ref[1]))return AR_FIRST_OLPC1;
+    if(!ref[0].temp_slope||ref[0].xpd_mask!=ref[1].xpd_mask)return AR_FIRST_TEMP;
+    /* World 0x65 WOR5_ETSIC has NO_CTL, not an ETSI-only row.
+     * Use SD_NO_CTL mode intersection with explicit GB channel and EIRP
+     * restrictions above. Never supply MAX_RATE_POWER for missing CTLs. */
+    unsigned edge,bin=107+5*ch;
+    if(!rate_edge(r,bin,0xe2,&edge))return AR_FIRST_CTL_OFDM;
+    if(!rate_edge(r,bin,0xe1,&edge))return AR_FIRST_CTL_CCK;
+    if(!rate_edge(r,bin,0xe5,&edge))return AR_FIRST_CTL_HT20;
+    if(!ar9287_ht20_power_table(r,ch,1,0xe0,20,&table))return AR_FIRST_TARGET;
     struct ar9287_first_tx_power p={.channel=ch,.chain=1,.power=table.words[0]&63u};
     unsigned n=0,gains=0;
     for(int i=3;i>=0;i--)if(ref[0].xpd_mask&(1u<<i)){
         if(n<3)gains|=(unsigned)i<<(16+2*n);
         n++;
     }
-    if(!n||p.power<=10||p.power>30)return 0;
+    if(!n||p.power<=10||p.power>30)return AR_FIRST_TARGET;
     p.settings[p.count++]=(struct ar9287_reg_setting){0xa258,0,0x003fc000,gains|((n-1u)<<14)};
     for(unsigned i=0;i<2;i++){
         p.settings[p.count++]=(struct ar9287_reg_setting){0xa270+0x1000*i,0,0x03000000,0x03000000};
@@ -871,7 +887,11 @@ int ar9287_first_tx_power(const struct ar9287_rom *r,unsigned ch,unsigned gb,
         p.settings[p.count++]=(struct ar9287_reg_setting){regs[i],0,0x3f3f3f3f,table.words[i]};
     /* TPC enabled; per-rate + descriptor limits also remain in force. */
     p.settings[p.count++]=(struct ar9287_reg_setting){0x993c,0,0x7f,0x40u|p.power};
-    *out=p;return 1;
+    *out=p;return AR_FIRST_OK;
+}
+int ar9287_first_tx_power(const struct ar9287_rom *r,unsigned ch,unsigned gb,
+    struct ar9287_first_tx_power *out){
+    return ar9287_first_tx_check(r,ch,gb,out)==AR_FIRST_OK;
 }
 int ar9287_first_tx_write_allowed(const struct ar9287_first_tx_power *p,
     unsigned reg,uint32_t before,uint32_t after){

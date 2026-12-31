@@ -158,7 +158,7 @@ int ar9287_join_write_allowed(const struct wpa2_join_peer *,unsigned,uint32_t,ui
 
 /* One factory-reference bootstrap frame only. Explicit operator GB
  * selection, exact Acer world EEPROM profile, channels 1..11, chain 0,
- * ETSI per-mode CTLs and a conservative 10 dBm EIRP ceiling. No
+ * World per-mode CTL intersection and a conservative 10 dBm EIRP ceiling. No
  * automatic country detection, no periodic traffic or reconnect grant.
  * Temperature compensation starts at zero for the FIRST frame (the
  * detector measures transmitted RF); subsequent frames need live samples. */
@@ -167,6 +167,11 @@ struct ar9287_first_tx_power {
     unsigned channel,chain,power,count;
     struct ar9287_reg_setting settings[AR9287_FIRST_TX_SETTINGS];
 };
+enum ar9287_first_tx_gate { AR_FIRST_OK, AR_FIRST_REGION, AR_FIRST_BOARD,
+    AR_FIRST_OLPC0, AR_FIRST_OLPC1, AR_FIRST_TEMP, AR_FIRST_CTL_OFDM,
+    AR_FIRST_CTL_CCK, AR_FIRST_CTL_HT20, AR_FIRST_TARGET };
+enum ar9287_first_tx_gate ar9287_first_tx_check(const struct ar9287_rom *,unsigned channel,
+    unsigned confirmed_gb,struct ar9287_first_tx_power *);
 int ar9287_first_tx_power(const struct ar9287_rom *,unsigned channel,
     unsigned confirmed_gb,struct ar9287_first_tx_power *);
 int ar9287_first_tx_stage(const struct ar9287_first_tx_power *,

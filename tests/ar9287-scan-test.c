@@ -201,10 +201,24 @@ static void ofdm_power(void){
         struct ar9287_ofdm_ceiling old=p;
         assert(!ar9287_ofdm_ceiling(&r,14,1,0x30,40,&p));
         assert(!ar9287_ofdm_ceiling(&r,1,3,0x30,40,&p));
-        assert(!ar9287_ofdm_ceiling(&r,1,1,0xe0,40,&p));
+        assert(!ar9287_ofdm_ceiling(&r,12,1,0xe0,40,&p));
         assert(!ar9287_ofdm_ceiling(&r,1,1,0x10,40,&p));
         assert(!ar9287_ofdm_ceiling(&r,1,1,0x30,6,&p));
         assert(!memcmp(&old,&p,sizeof(p)));
+        /* World uses all matching groups for this mode, including a
+         * generic row. Never treat a missing mode as unrestricted. */
+        byte(&r,523,0x12);
+        assert(ar9287_ofdm_ceiling(&r,1,1,0xe0,40,&p)&&p.edge_half_dbm==30&&p.ctl_index==0xe2);
+        assert(ar9287_ofdm_ceiling(&r,1,1,0x30,40,&p)&&p.edge_half_dbm==36);
+        byte(&r,523,0xe2);
+        assert(ar9287_ofdm_ceiling(&r,1,1,0xe0,40,&p)&&p.edge_half_dbm==30);
+        /* A valid row whose first edge is later is neutral, but all
+         * rows lacking a bound must still refuse rather than use 63. */
+        byte(&r,550,137);
+        assert(ar9287_ofdm_ceiling(&r,1,1,0xe0,40,&p)&&p.edge_half_dbm==36);
+        byte(&r,534,137);
+        assert(!ar9287_ofdm_ceiling(&r,1,1,0xe0,40,&p));
+        byte(&r,534,112);byte(&r,550,112);byte(&r,523,0x32);
         byte(&r,551,30); /* remove edge coverage in second CTL */
         assert(!ar9287_ofdm_ceiling(&r,6,1,0x30,40,&p));
         byte(&r,551,0x40|30);byte(&r,463,142); /* duplicate target pier */
@@ -406,6 +420,31 @@ static void ht20_power(void){
         assert(first.settings[2].reg==0xa398&&first.settings[2].mask==0x00fffc00&&
             first.settings[2].value==30u<<16);
         assert(first.settings[11].reg==0x993c&&first.settings[11].value==0x5e);
+        /* Physical report: Acer domain 0x65, channel 1. The exact raw
+         * factory rows are not known; these synthetic world CTLs model
+         * non-ETSI EEPROMs rather than fabricating hardware data. */
+        struct ar9287_first_tx_power world;
+        byte(&r,522,0x11);byte(&r,523,0x12);byte(&r,524,0x15);
+        assert(ar9287_first_tx_check(&r,1,1,&world)==AR_FIRST_OK&&world.power==30);
+        assert(!ar9287_ht20_power_table(&r,1,1,0x30,20,&(struct ar9287_ht20_power_table){0}));
+        byte(&r,525,0xe2);byte(&r,582,112);byte(&r,583,0x40|16);
+        byte(&r,584,172);byte(&r,585,16);byte(&r,586,255);byte(&r,588,255);
+        assert(ar9287_first_tx_check(&r,1,1,&world)==AR_FIRST_OK&&world.power==26);
+        byte(&r,583,0);assert(ar9287_first_tx_check(&r,1,1,&world)==AR_FIRST_CTL_OFDM);
+        byte(&r,583,0x40|16);byte(&r,525,0);
+        byte(&r,524,0);assert(ar9287_first_tx_check(&r,1,1,&world)==AR_FIRST_CTL_HT20);
+        byte(&r,524,0x15);byte(&r,522,0x13);
+        assert(ar9287_first_tx_check(&r,1,1,&world)==AR_FIRST_CTL_CCK);
+        byte(&r,522,0x11);byte(&r,523,0x13);
+        assert(ar9287_first_tx_check(&r,1,1,&world)==AR_FIRST_CTL_OFDM);
+        byte(&r,523,0x12);byte(&r,33,0);
+        assert(ar9287_first_tx_check(&r,1,1,&world)==AR_FIRST_TEMP);
+        byte(&r,33,9);byte(&r,208,0);
+        assert(ar9287_first_tx_check(&r,1,1,&world)==AR_FIRST_OLPC0);
+        byte(&r,208,100);
+        r.regulatory[1]=0;assert(ar9287_first_tx_check(&r,1,1,&world)==AR_FIRST_REGION);
+        r.regulatory[1]=0x1f;
+        byte(&r,522,0x31);byte(&r,523,0x32);byte(&r,524,0x35);
         assert(!ar9287_first_tx_write_allowed(&first,0x832c,0,1));
         assert(!ar9287_first_tx_write_allowed(&first,0x993c,0,0x7f));
         ini_mock_seed(&m);m.regs[0x8048/4]=0x0200003e;m.regs[0xa398/4]=0x8000fc00;

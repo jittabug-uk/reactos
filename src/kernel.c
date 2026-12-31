@@ -773,8 +773,17 @@ static void shell_wifitx(char *args){
     }
     const struct ar9287_ap *ap=&wifi_results.aps[index-1];
     struct ar9287_first_tx_power power;
-    if(!ap->ssid_len||!ap->wpa2_psk_ccmp||!ar9287_first_tx_power(&wifi_cached_rom,ap->channel,1,&power)){
-        logstr("WIFITX REFUSED: SELECTED AP OR FACTORY/REGULATORY POWER PLAN\n");return;
+    if(!ap->ssid_len||!ap->wpa2_psk_ccmp){
+        logstr("WIFITX REFUSED: SELECTED AP NOT SUPPORTED WPA2 PSK/CCMP PROFILE\n");
+        field("AP SECURITY FLAGS: ",ap->security);return;
+    }
+    enum ar9287_first_tx_gate gate=ar9287_first_tx_check(&wifi_cached_rom,ap->channel,1,&power);
+    if(gate!=AR_FIRST_OK){
+        static const char *const reason[]={"OK","GB CHANNEL/BOARD DOMAIN","BOARD TX CHAIN",
+            "FACTORY OLPC CHAIN 0","FACTORY OLPC CHAIN 1","OLPC TEMPERATURE/GAIN",
+            "WORLD CTL OFDM","WORLD CTL CCK","WORLD CTL HT20","RATE TARGET OR POWER LIMIT"};
+        logstr("WIFITX REFUSED: ");logstr(reason[gate]);emit('\n');
+        field("POWER GATE: ",gate);return;
     }
     struct wpa2_join_peer peer={.ssid_len=ap->ssid_len,.channel=ap->channel};
     for(unsigned i=0;i<6;i++){peer.ap[i]=ap->bssid[i];peer.station[i]=wifi_cached_rom.mac[i];}
