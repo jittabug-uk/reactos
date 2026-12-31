@@ -246,3 +246,41 @@ continue filling real dependencies (socket/event loop, filesystem,
 threads, IPC, graphics, sandbox, clocks and C++ runtime). Keep the
 original Helium archive unchanged and the existing Ethernet/Wi-Fi paths
 untouched.
+
+## Prepared upstream tree — verified source integration
+
+The original user-supplied archive is pinned by SHA-256
+`5a7422a649e7d27fce7b18233bba90bb1c54f6330284f4311163e10fc6b36bb6`.
+The matching prepared Chromium download is
+`chromium-159.0.8154.107-base.tar.zst` (2,046,110,271 bytes), verified against
+upstream SHA-256
+`42ea0b80973b7d765ad4fadcfabd839cac55dd09f8be454f8ab1a88384957c5d`.
+In a disposable workspace with adequate disk space, extract the Helium ZIP
+and run these commands from its root, creating an empty source directory and
+download cache first:
+
+```sh
+python3 utils/downloads.py retrieve -i downloads.ini -c /path/to/cache
+python3 utils/downloads.py unpack -i downloads.ini -c /path/to/cache /path/to/source
+python3 utils/downloads.py retrieve -i deps.ini -c /path/to/cache
+python3 utils/downloads.py unpack -i deps.ini -c /path/to/cache /path/to/source
+python3 utils/patches.py apply --no-fuzz /path/to/source patches
+```
+
+The actual run verified the base and all three dependency hashes, extracted
+the full tree, mounted the original overlay and applied all 453 patches
+without fuzz. The prepared tree and upstream assets remain outside GitHub;
+respect the original licenses (including separately licensed nonfree assets).
+The earlier missing layout_constants.h and kHeliumBasePadding are now present.
+
+Run `python3 browser-source/ninja-port/probe-prepared-helium.py /path/to/source`
+against that disposable tree. This checks the precise Chromium version and
+only installs our platform header if the original Git blob matches or the
+adapted header is already present. Actual Helium headers pass with the
+Ninja platform flag without host headers. Original frame_corner_radius.cc
+also passes a hosted GCC 14 C++23 syntax diagnostic with the complete
+Chromium dependencies; compiling it freestanding still fails because
+hosted standard C++ facilities are needed. This is not an executable,
+native libc/stdlib implementation or a browser build. The GN Ninja-OS
+target, native C/C++ runtime, process/IPC, sockets, and graphics platform
+integration remain to be implemented and tested.
