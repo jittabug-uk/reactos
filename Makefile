@@ -58,9 +58,11 @@ HELIUM_SDK_FLAGS := -std=gnu++20 -m64 -mcmodel=large -ffreestanding -fno-pie -fn
 HELIUM_HEADERS := $(shell find $(HELIUM_PORT)/sdk/include $(HELIUM_PORT)/chromium-probe -name '*.h')
 $(BUILD)/helium-sdk.o: $(HELIUM_PORT)/sdk/file.cc $(HELIUM_HEADERS) src/user-abi.h Makefile | $(BUILD)
 	$(CXX) $(HELIUM_SDK_FLAGS) -c $< -o $@
+$(BUILD)/helium-memory.o: $(HELIUM_PORT)/sdk/memory.cc $(HELIUM_HEADERS) src/user-abi.h Makefile | $(BUILD)
+	$(CXX) $(HELIUM_SDK_FLAGS) -c $< -o $@
 $(BUILD)/helium-compat-probe.o: tests/helium-compat-probe.cc $(HELIUM_HEADERS) src/user-abi.h Makefile | $(BUILD)
 	$(CXX) $(HELIUM_SDK_FLAGS) -c $< -o $@
-$(BUILD)/user-probe.elf: $(BUILD)/user-probe-app.o $(BUILD)/helium-sdk.o $(BUILD)/helium-compat-probe.o tests/user-probe.ld
+$(BUILD)/user-probe.elf: $(BUILD)/user-probe-app.o $(BUILD)/helium-sdk.o $(BUILD)/helium-memory.o $(BUILD)/helium-compat-probe.o tests/user-probe.ld
 	$(LD) -m elf_x86_64 -nostdlib -z max-page-size=0x1000 -T tests/user-probe.ld -o $@ $(filter %.o,$^)
 $(BUILD)/user-probe.o: $(BUILD)/user-probe.elf
 $(BUILD)/user-transition-asm.o: src/user-transition.S | $(BUILD)

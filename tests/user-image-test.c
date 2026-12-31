@@ -52,6 +52,12 @@ int main(int argc,char **argv){
     reset(N);assert(user_image_stage(&image,f,n,&a));unsigned frames=image.count;
     assert(image.entry==USER_IMAGE_BASE&&image.stack_top==USER_IMAGE_LIMIT);
     assert(lookup(image.entry,5)[0]==0x90);
+    /* Additional SDK text must stay RX and never displace legacy data. */
+    const size_t sdk_ph=(size_t)rd(f+32,8)+4*56;
+    assert(rd(f+56,2)==5&&rd(f+sdk_ph,4)==1&&rd(f+sdk_ph+4,4)==5);
+    const uint64_t sdk_va=rd(f+sdk_ph+16,8);
+    assert(sdk_va>=USER_IMAGE_BASE+5*4096);
+    assert(lookup(sdk_va,5)[0]==f[rd(f+sdk_ph+8,8)]);
     assert(!memcmp(lookup(USER_IMAGE_BASE+4096,USER_IMAGE_PTE_NX|5),"NINJA-USER",10));
     const uint8_t *data=lookup(USER_IMAGE_BASE+8192,USER_IMAGE_PTE_NX|7);
     assert(rd(data,8)==UINT64_C(0x1122334455667788));for(unsigned i=8;i<4096;i++)assert(!data[i]);
@@ -315,7 +321,7 @@ int main(int argc,char **argv){
     BAD(ph+16,USER_IMAGE_HEAP_BASE,8); BAD(ph+16,USER_IMAGE_TLS_BASE,8);
     BAD(ph+16,USER_IMAGE_LIMIT-4096,8); BAD(ph+32,UINT64_MAX,8); BAD(ph+40,UINT64_MAX,8);
     BAD(ph+40,257*4096,8); BAD(ph+48,8192,8); BAD(ph+56+16,USER_IMAGE_BASE,8);
-    BAD(ph+3*56+4,7,4);
+    BAD(ph+3*56+4,7,4); BAD(sdk_ph+4,7,4);
     /* Truncation of initialized data is rejected before any physical allocation. */
     refused(f,(size_t)rd(f+ph+2*56+8,8)+7);
     free(f);free(bad);

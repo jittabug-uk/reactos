@@ -6,12 +6,18 @@ PHDRS {
   ro PT_LOAD FLAGS(4);
   data PT_LOAD FLAGS(6);
   stack PT_GNU_STACK FLAGS(6);
+  sdk_text PT_LOAD FLAGS(5);
 }
 SECTIONS {
   . = 0x0000100000000000;
-  .text : { *(.text*) } :text
+  /* Keep the legacy assembly fixture addresses stable as SDK text grows. */
+  .text : { *user-probe-app.o(.text*) } :text
+  ASSERT(SIZEOF(.text) <= 4096, "legacy fixture text exceeds one page")
   .rodata : ALIGN(4096) { *(.rodata*) } :ro
+  ASSERT(SIZEOF(.rodata) <= 4096, "legacy fixture rodata exceeds one page")
   .data : ALIGN(4096) { *(.data*) } :data
+  ASSERT(ADDR(.data) == 0x0000100000002000, "legacy fixture data address changed")
   .bss : { *(.bss*) } :data
+  .sdk_text : ALIGN(4096) { *(.text*) } :sdk_text
   /DISCARD/ : { *(.note*) *(.comment*) *(.eh_frame*) }
 }

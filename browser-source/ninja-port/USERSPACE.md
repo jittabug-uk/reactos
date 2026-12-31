@@ -284,3 +284,26 @@ hosted standard C++ facilities are needed. This is not an executable,
 native libc/stdlib implementation or a browser build. The GN Ninja-OS
 target, native C/C++ runtime, process/IPC, sockets, and graphics platform
 integration remain to be implemented and tested.
+
+## Build 130 — bounded native C memory runtime
+
+The native SDK now supplies malloc, calloc, realloc, free, memcpy,
+memmove, memset, memcmp and strlen. The allocator uses exact anonymous
+RW/NX page runs via the existing native ALLOC/FREE syscalls, with a
+process-local 16-entry allocation table, page alignment, checked size
+arithmetic and explicit ENOMEM on exhaustion. The trusted cooperative
+fixture has a 64 KiB total heap; allocations each consume at least one
+page. Realloc preserves data and the old pointer on ordinary allocation
+failure. Invalid non-null free/realloc inputs are rejected by the
+prototype. There is no heap expansion, general-purpose libc, preemptive
+thread safety, standard C++ library or native browser executable yet.
+
+The original assembly fixture retains its fixed RX/R/RW addresses; a
+new separate RX load segment holds the growing SDK and C++ probe.
+W^X and old fixture data/stack guard assertions remain intact. Host ELF
+regressions verify the extra segment, including rejection of W+X.
+The ring-3 boot probe now covers allocation alignment, calloc, overlapping
+memmove in both directions, realloc data preservation and failure,
+overflow, exhaustion, release and zeroed reuse. Local kernel linkage
+and ELF/syscall regressions passed; live execution is the CI boot gate.
+No Ethernet/Wi-Fi code or DMA safety gate is changed.
