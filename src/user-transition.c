@@ -239,7 +239,7 @@ int user_transition_boot_test(struct user_image *s,struct user_image *other){
                        probe_result.cr3==s->root&&tasks.current==0&&tasks.switches==4&&
                        tasks.next_tid==4&&tasks.task[0].state==TASK_EXITED&&
                        tasks.task[0].calls.exit_status==0x126&&tasks.task[1].state==TASK_EMPTY&&
-                       tasks.files.length==10&&tasks.files.next_id==3&&!tasks.files.handle[0].id;
+                       tasks.files.length==10&&tasks.files.next_id==4&&!tasks.files.handle[0].id;
                 }
             }
             s->invalidate=0;

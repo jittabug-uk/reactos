@@ -274,13 +274,16 @@ _start:
     ud2
 /* A trusted no-return worker trampoline, dynamically started twice. */
 .Llifecycle:
+    call helium_compat_probe
+    test %eax,%eax
+    jne .Llife_fail
     /* Open a process-private RAM file, then let the worker write it. */
     mov $NINJA_SYS_OPEN,%eax
     lea .Lram_path(%rip),%rdi
     mov $12,%esi
     mov $3,%edx
     int $0x80
-    cmp $2,%rax
+    cmp $3,%rax
     jne .Llife_fail
     mov %rax,probe_info+32(%rip)
     movq $99,%fs:0

@@ -100,6 +100,7 @@ int user_tasks_call(struct user_tasks *t,struct syscall_frame *f){
     if(p->state!=TASK_RUNNING||!frame_valid(p->calls.image,f,p->stack_top))return -1;
     if(f->rax==NINJA_SYS_GETPID){f->rax=p->pid;return 0;}
     if(f->rax==NINJA_SYS_GETTID){f->rax=p->tid;return 0;}
+    if(f->rax==NINJA_SYS_GETTLS){f->rax=p->tls_base?p->tls_base:(uint64_t)-NINJA_ENOSYS;return 0;}
     if(f->rax==NINJA_SYS_THREAD_START||f->rax==NINJA_SYS_THREAD_JOIN){
         if(!t->dynamic){f->rax=(uint64_t)-NINJA_ENOSYS;return 0;}
         if(f->rax==NINJA_SYS_THREAD_START){f->rax=start_thread(t,f);return 0;}

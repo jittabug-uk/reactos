@@ -69,7 +69,7 @@ static int64_t file_call(struct user_syscall_state *s,uint64_t nr,uint64_t a,uin
         else return -NINJA_ENOENT;
         if(!file&&(c&NINJA_OPEN_WRITE))return -NINJA_EACCES;
         for(unsigned i=0;i<USER_FILE_SLOTS;i++)if(!f->handle[i].id){
-            if(f->next_id>UINT32_MAX)return -NINJA_EMFILE;
+            if(f->next_id>INT32_MAX)return -NINJA_EMFILE;
             f->handle[i]=(struct user_file_handle){f->next_id++,file,(unsigned)c,0};
             return (int64_t)f->handle[i].id;
         }
@@ -82,9 +82,19 @@ static int64_t file_call(struct user_syscall_state *s,uint64_t nr,uint64_t a,uin
     case NINJA_SYS_CLOSE:
         if(b||c)return -NINJA_EINVAL;
         *h=(struct user_file_handle){0};return 0;
-    case NINJA_SYS_SEEK:
-        if(c||b>len)return -NINJA_EINVAL;
-        h->offset=(unsigned)b;return (int64_t)b;
+    case NINJA_SYS_SEEK:{
+        if(c>2)return -NINJA_EINVAL;
+        unsigned base=c==0?0:c==1?h->offset:len;
+        if(b>>63){
+            uint64_t magnitude=0-b;
+            if(magnitude>base)return -NINJA_EINVAL;
+            h->offset=base-(unsigned)magnitude;
+        }else{
+            if(b>len-base)return -NINJA_EINVAL;
+            h->offset=base+(unsigned)b;
+        }
+        return h->offset;
+    }
     case NINJA_SYS_FSTAT:{
         struct ninja_file_stat stat={len,h->access};
         if(c!=sizeof(stat))return -NINJA_EINVAL;

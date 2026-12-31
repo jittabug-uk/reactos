@@ -14,7 +14,7 @@ jobs:
       - name: Install build and ISO tooling
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc binutils make python3 libssl-dev grub-pc-bin grub-efi-amd64-bin grub-common grub2-common xorriso mtools ntfs-3g
+          sudo apt-get install -y gcc g++ binutils make python3 libssl-dev grub-pc-bin grub-efi-amd64-bin grub-common grub2-common xorriso mtools ntfs-3g
       - name: Compile independent AMD64 kernel and run unit tests
         run: make test
       - name: Generate BIOS and UEFI rescue ISOs

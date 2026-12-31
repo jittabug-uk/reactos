@@ -139,6 +139,13 @@ int main(int argc,char **argv){
     assert(!memcmp(lookup(cross+5,USER_IMAGE_PTE_NX|7),"-FILE",5));
     assert(FILECALL(NINJA_SYS_READ,fd,0,10)==0);
     assert(FILECALL(NINJA_SYS_SEEK,fd,11,0)==-NINJA_EINVAL);
+    assert(FILECALL(NINJA_SYS_SEEK,fd,(uint64_t)-4,2)==6);
+    assert(FILECALL(NINJA_SYS_SEEK,fd,(uint64_t)-2,1)==4);
+    assert(FILECALL(NINJA_SYS_SEEK,fd,2,1)==6);
+    assert(FILECALL(NINJA_SYS_SEEK,fd,UINT64_C(1)<<63,1)==-NINJA_EINVAL);
+    assert(FILECALL(NINJA_SYS_SEEK,fd,UINT64_MAX,0)==-NINJA_EINVAL);
+    assert(FILECALL(NINJA_SYS_SEEK,fd,0,3)==-NINJA_EINVAL);
+    assert(FILECALL(NINJA_SYS_SEEK,fd,0,1)==6);
     assert(FILECALL(NINJA_SYS_SEEK,fd,0,0)==0);
     assert(FILECALL(NINJA_SYS_FSTAT,fd,ro,NINJA_FILE_STAT_SIZE)==-NINJA_EFAULT);
     assert(FILECALL(NINJA_SYS_FSTAT,fd,rw+256,NINJA_FILE_STAT_SIZE)==16);
@@ -245,6 +252,7 @@ int main(int argc,char **argv){
     assert(user_thread_session_init(&t,&image));
     frame=t.task[0].frame;
     assert(t.task[1].state==TASK_EMPTY&&t.next_tid==2);
+    frame.rax=NINJA_SYS_GETTLS;assert(!user_tasks_call(&t,&frame)&&frame.rax==USER_IMAGE_TLS_BASE);
     frame.rax=NINJA_SYS_THREAD_JOIN;frame.rdi=2;frame.rsi=frame.rdx=0;
     assert(!user_tasks_call(&t,&frame)&&(int64_t)frame.rax==-NINJA_ESRCH);
     frame.rax=NINJA_SYS_THREAD_START;frame.rdi=rw;frame.rsi=987;

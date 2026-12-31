@@ -195,3 +195,54 @@ stats, seeks, reads and closes it. Both use the same process table.
 The native file ABI is a prerequisite for a real filesystem provider and
 Helium runtime, not yet disk-backed application I/O. No drivers, existing
 disk commands or physical boot paths are changed.
+
+## Build 128 — first C++ compatibility SDK against pinned Chromium
+
+The uploaded Helium 0.23.2 archive (commit
+3a97b388de678b2e0f4f818dbbeb4f477a46b93e) is a source overlay and patch set
+requiring Chromium 159.0.8154.107. The complete patched Chromium checkout
+and its generated GN/Ninja dependencies are not present in the workspace.
+This is a compatibility build against its real upstream platform code,
+not a build of the browser executable.
+
+The `chromium-probe` directory contains the original Chromium
+`base/posix/eintr_wrapper.h`, `build/buildflag.h`, and a minimally modified
+`build/build_config.h` from that exact tag, with the Chromium BSD license.
+The modification recognizes __ninja__ and IS_NINJA instead of identifying
+the target as Linux; the experimental configuration opts into POSIX-style
+code only for initial SDK testing. The complete GN platform target does
+not exist yet. Source blob IDs before modification:
+aad0534f30762abbfe34eaab6fa32b6d9fca062a (EINTR wrapper),
+634697986ceae78f0c9239e8824f40f551332b8c (buildflag),
+0e3bcb4558393b36ac8b5b62693ed1fcbdf13e6b (build_config).
+
+The separate freestanding C++ SDK supplies open/read/write/close/lseek
+and a minimal size-only fstat together with per-thread errno on the
+native INT 0x80 ABI. GETTLS returns the current user TLS VA; the prototype
+reserves offset 128 for errno. SEEK supports signed offsets relative to
+start/current/end, refuses underflow/overflow and holes. The descriptor ID
+range is capped at INT32_MAX for the C interface. Unsupported open flags
+are explicitly refused. Read/write may return a short transfer capped at
+256 bytes. The SDK is NOT a complete POSIX libc, does not expose disk
+creation or sockets and requires an active native TLS session.
+C++ exceptions, RTTI, TLS relocations, stdlib and dynamic linking remain
+unsupported.
+
+The embedded trusted ELF now links a C++ compatibility test without host
+libc or libstdc++. It exercises Chromium's actual HANDLE_EINTR/IGNORE_EINTR
+macros, the file wrappers, seek, EOF and error translation in ring 3.
+The host loader regression still verifies separate RX/R/RW segments; the
+boot marker requires the C++ test to finish before the worker/file tests.
+
+To reproduce the separate original Helium source check, run
+`python3 browser-source/ninja-port/check-helium-source.py <archive>`.
+The check compiled the uploaded archive's importer_constants.h and
+helium_services/pref_names.h against the Ninja platform flags. A real
+Helium frame_corner_radius.cc syntax build stopped at the missing
+chrome/browser/ui/layout_constants.h from the required patched Chromium
+tree. No stub was substituted. Next obtain the full matching prepared
+Chromium tree, apply Helium's patch series, configure GN for Ninja and
+continue filling real dependencies (socket/event loop, filesystem,
+threads, IPC, graphics, sandbox, clocks and C++ runtime). Keep the
+original Helium archive unchanged and the existing Ethernet/Wi-Fi paths
+untouched.

@@ -53,8 +53,15 @@ $(BUILD)/ninja-logo.rgb565: assets/ninja-logo.rgb565.zlib.b64 tests/logo_asset.p
 $(BUILD)/logo.o: $(BUILD)/ninja-logo.rgb565
 $(BUILD)/user-probe-app.o: tests/user-probe.S src/user-abi.h | $(BUILD)
 	$(CC) -m64 -c $< -o $@
-$(BUILD)/user-probe.elf: $(BUILD)/user-probe-app.o tests/user-probe.ld
-	$(LD) -m elf_x86_64 -nostdlib -z max-page-size=0x1000 -T tests/user-probe.ld -o $@ $<
+HELIUM_PORT := browser-source/ninja-port
+HELIUM_SDK_FLAGS := -std=gnu++20 -m64 -mcmodel=large -ffreestanding -fno-pie -fno-pic -fno-exceptions -fno-rtti -fno-stack-protector -mno-red-zone -mgeneral-regs-only -fno-asynchronous-unwind-tables -fno-unwind-tables -Wall -Wextra -Werror -O2 -D__ninja__ -nostdinc -isystem $(shell $(CXX) -print-file-name=include) -I$(HELIUM_PORT)/sdk/include -I$(HELIUM_PORT)/chromium-probe -Isrc
+HELIUM_HEADERS := $(shell find $(HELIUM_PORT)/sdk/include $(HELIUM_PORT)/chromium-probe -name '*.h')
+$(BUILD)/helium-sdk.o: $(HELIUM_PORT)/sdk/file.cc $(HELIUM_HEADERS) src/user-abi.h Makefile | $(BUILD)
+	$(CXX) $(HELIUM_SDK_FLAGS) -c $< -o $@
+$(BUILD)/helium-compat-probe.o: tests/helium-compat-probe.cc $(HELIUM_HEADERS) src/user-abi.h Makefile | $(BUILD)
+	$(CXX) $(HELIUM_SDK_FLAGS) -c $< -o $@
+$(BUILD)/user-probe.elf: $(BUILD)/user-probe-app.o $(BUILD)/helium-sdk.o $(BUILD)/helium-compat-probe.o tests/user-probe.ld
+	$(LD) -m elf_x86_64 -nostdlib -z max-page-size=0x1000 -T tests/user-probe.ld -o $@ $(filter %.o,$^)
 $(BUILD)/user-probe.o: $(BUILD)/user-probe.elf
 $(BUILD)/user-transition-asm.o: src/user-transition.S | $(BUILD)
 	$(CC) -m64 -march=x86-64 -mtune=generic -ffreestanding -fno-pie -c $< -o $@
