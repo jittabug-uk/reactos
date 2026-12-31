@@ -11,6 +11,10 @@
 #define USER_IMAGE_LIMIT (USER_IMAGE_BASE + UINT64_C(0x8000000000))
 #define USER_IMAGE_PAGE 4096u
 #define USER_IMAGE_STACK_PAGES 4u
+#define USER_IMAGE_STACK2_TOP (USER_IMAGE_LIMIT-5*USER_IMAGE_PAGE)
+#define USER_IMAGE_HEAP_BASE (USER_IMAGE_BASE+UINT64_C(0x100000))
+#define USER_IMAGE_HEAP_PAGES 16u
+#define USER_IMAGE_TLS_BASE (USER_IMAGE_HEAP_BASE+USER_IMAGE_HEAP_PAGES*USER_IMAGE_PAGE)
 #define USER_IMAGE_MAX_PAGES 256u
 #define USER_IMAGE_MAX_FRAMES 320u
 #define USER_IMAGE_PTE_PRESENT UINT64_C(1)
@@ -33,6 +37,9 @@ struct user_image {
     unsigned count;
     uint64_t root,entry,stack_top;
     int ready;
+    uint8_t heap_runs[USER_IMAGE_HEAP_PAGES];
+    int heap_failed;
+    void (*invalidate)(uint64_t va);
 };
 /* image must be zero-initialized, allocator returns distinct owned 4K pages
  * backed by normal RAM. Input file must remain immutable throughout staging.
@@ -42,6 +49,9 @@ int user_image_stage(struct user_image *image,const uint8_t *file,size_t length,
 int user_image_discard(struct user_image *image);
 int user_image_lookup(const struct user_image *image,uint64_t va,
                       uint64_t *pte,const uint8_t **bytes);
+/* Bounded anonymous RW/NX page allocator, exact-run release. */
+int64_t user_image_heap_alloc(struct user_image *image,uint64_t pages);
+int64_t user_image_heap_free(struct user_image *image,uint64_t va,uint64_t pages);
 /* QEMU-only PMM-backed staging and fixed privilege-transition self-test. */
 int user_image_boot_test(void);
 #endif

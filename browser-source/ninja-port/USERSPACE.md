@@ -120,3 +120,29 @@ This is a single-CPU cooperative test with maskable IRQs off, not a production
 scheduler: preemption, arbitrary process creation, shared-address-space
 threads, SIMD/FPU/TLS state, blocking/wake queues and per-process handles
 remain unimplemented. No driver or physical boot path changes.
+
+## Build 125 — cooperative threads, TLS/SIMD and anonymous pages
+
+The existing isolated-process fixture is retained. A second QEMU-only
+fixture runs two cooperative contexts in the same address space with one PID
+and distinct TIDs, separate guarded stacks and two dedicated TLS pages.
+On switching between these contexts the kernel saves/restores x87 and
+SSE state with FXSAVE64/FXRSTOR64 and sets IA32_FS_BASE to the next TLS page.
+The original kernel control registers, FS base and FPU state are restored.
+This test is restricted to legacy x87/SSE (no XSAVE/AVX) and IRQs off.
+
+The native ABI adds GETTID (7), ALLOC (8: page count) and FREE (9: exact
+address/page count). The test session advertises the available features.
+The reserved 16-page heap can allocate contiguous virtual ranges from
+zeroed owned RAM; separate roots remain isolated. Only RW/NX mappings
+are permitted. Allocation commits after all frames are obtained, frees
+invalidate the active TLB before scrubbing/release, and release failure
+quarantines an owned frame until image discard. ELF segments cannot
+overlap the reserved heap, TLS or stack area. Host regressions cover
+allocation, exact-run validation, OOM rollback, isolation and zero on reuse.
+The live fixture tests shared heap access, reallocation, separate stack
+and FS values and XMM preservation over five thread-context switches.
+
+This remains a controlled two-thread boot test, not general application
+thread creation, a preemptive scheduler, complete TLS ABI or production
+VM allocator. No physical driver or normal laptop boot path changed.

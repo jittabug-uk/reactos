@@ -6,7 +6,7 @@
 #include <string.h>
 #include <stdalign.h>
 
-#define N 64
+#define N 96
 struct pool {alignas(4096) uint8_t page[N][4096];unsigned live[N],calls,limit,release_fail;};
 static struct pool pool;
 static struct user_image image,other;
@@ -153,6 +153,47 @@ int main(int argc,char **argv){
     frame.rax=NINJA_SYS_EXIT;frame.rdi=45;
     assert(user_tasks_call(&t,&frame)==1&&t.task[1].calls.exit_status==45);
     assert(user_tasks_call(&t,&frame)==-1);
+    assert(user_threads_init(&t,&image));
+    frame=t.task[0].frame;
+    assert(t.task[0].pid==t.task[1].pid&&t.task[0].tid!=t.task[1].tid);
+    assert(t.task[0].stack_top!=t.task[1].stack_top&&t.task[0].tls_base!=t.task[1].tls_base);
+    frame.rax=NINJA_SYS_ALLOC;frame.rdi=2;frame.rsi=frame.rdx=0;
+    unsigned before=image.count;
+    assert(!user_tasks_call(&t,&frame)&&frame.rax==USER_IMAGE_HEAP_BASE);
+    assert(image.count==before+2);
+    const uint8_t *heap=lookup(USER_IMAGE_HEAP_BASE,USER_IMAGE_PTE_NX|7);
+    assert(!heap[0]);((uint8_t *)heap)[0]=42;
+    assert(!user_image_lookup(&other,USER_IMAGE_HEAP_BASE,&pte,&bytes));
+    frame.rax=NINJA_SYS_YIELD;
+    assert(!user_tasks_call(&t,&frame)&&t.current==1);
+    frame.rax=NINJA_SYS_GETPID;assert(!user_tasks_call(&t,&frame)&&frame.rax==1);
+    frame.rax=NINJA_SYS_GETTID;assert(!user_tasks_call(&t,&frame)&&frame.rax==2);
+    assert(t.task[1].calls.image==&image&&heap[0]==42);
+    badframe=frame;badframe.rsp=USER_IMAGE_LIMIT;assert(user_tasks_call(&t,&badframe)==-1);
+    assert(user_image_heap_free(&image,USER_IMAGE_HEAP_BASE+4096,1)==-NINJA_EINVAL);
+    assert(user_image_heap_free(&image,USER_IMAGE_HEAP_BASE,1)==-NINJA_EINVAL);
+    frame.rax=NINJA_SYS_FREE;frame.rdi=USER_IMAGE_HEAP_BASE;frame.rsi=2;frame.rdx=0;
+    assert(!user_tasks_call(&t,&frame)&&frame.rax==0&&image.count==before);
+    assert(!user_image_lookup(&image,USER_IMAGE_HEAP_BASE,&pte,&bytes));
+    assert(user_image_heap_free(&image,USER_IMAGE_HEAP_BASE,2)==-NINJA_EINVAL);
+    assert(user_image_heap_alloc(&image,2)==(int64_t)USER_IMAGE_HEAP_BASE);
+    assert(!lookup(USER_IMAGE_HEAP_BASE,USER_IMAGE_PTE_NX|7)[0]);
+    assert(user_image_heap_free(&image,USER_IMAGE_HEAP_BASE,2)==0);
+    unsigned limit=pool.limit;pool.limit=pool.calls+1;
+    assert(user_image_heap_alloc(&image,2)==-NINJA_ENOMEM&&image.count==before);
+    assert(!user_image_lookup(&image,USER_IMAGE_HEAP_BASE,&pte,&bytes));
+    pool.limit=limit;
+    assert(user_image_heap_alloc(&image,16)==(int64_t)USER_IMAGE_HEAP_BASE);
+    assert(user_image_heap_alloc(&image,1)==-NINJA_ENOMEM);
+    assert(user_image_heap_free(&image,USER_IMAGE_HEAP_BASE,16)==0);
+    assert(!user_image_lookup(&image,USER_IMAGE_STACK2_TOP-5*4096,&pte,&bytes));
+    assert(user_image_heap_alloc(&image,2)==(int64_t)USER_IMAGE_HEAP_BASE);
+    pool.release_fail=1;
+    assert(user_image_heap_free(&image,USER_IMAGE_HEAP_BASE,2)==-NINJA_EIO);
+    assert(image.heap_failed&&image.count==before+1);
+    assert(!user_image_lookup(&image,USER_IMAGE_HEAP_BASE,&pte,&bytes));
+    assert(user_image_heap_alloc(&image,1)==-NINJA_EIO);
+    puts("PASS: shared thread contexts, separate stacks/TLS, heap bounds, OOM rollback, zero on reuse, release quarantine");
     assert(user_image_discard(&other));
     puts("PASS: two isolated task contexts, PID, round robin yield, exit, saved GPRs and invalid frames");
     assert(user_image_discard(&image));reset(N);
@@ -167,6 +208,7 @@ int main(int argc,char **argv){
     BAD(24,USER_IMAGE_BASE+0x2000,8); BAD(32,UINT64_MAX,8); BAD(56,0xffff,2);
     BAD(ph,3,4); BAD(ph,2,4); BAD(ph,7,4); BAD(ph+4,7,4);
     BAD(ph+8,UINT64_MAX-4095,8); BAD(ph+16,0x100000,8); BAD(ph+16,USER_IMAGE_BASE+1,8);
+    BAD(ph+16,USER_IMAGE_HEAP_BASE,8); BAD(ph+16,USER_IMAGE_TLS_BASE,8);
     BAD(ph+16,USER_IMAGE_LIMIT-4096,8); BAD(ph+32,UINT64_MAX,8); BAD(ph+40,UINT64_MAX,8);
     BAD(ph+40,257*4096,8); BAD(ph+48,8192,8); BAD(ph+56+16,USER_IMAGE_BASE,8);
     BAD(ph+3*56+4,7,4);

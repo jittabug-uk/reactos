@@ -16,13 +16,17 @@ struct user_task {
     struct user_syscall_state calls;
     enum task_state state;
     unsigned yields;
+    uint64_t stack_top,pid,tid,tls_base;
+    _Alignas(16) uint8_t fx[512];
 };
 struct user_tasks {
     struct user_task task[USER_TASK_COUNT];
     unsigned current,switches;
+    int shared;
 };
 /* Only synchronous, kernel-owned, trusted fixture images. */
 int user_tasks_init(struct user_tasks *t,struct user_image *a,struct user_image *b);
+int user_threads_init(struct user_tasks *t,struct user_image *im);
 int user_task_frame_valid(const struct user_image *im,const struct syscall_frame *f);
 /* 0 resume (possibly another task), 1 all exited, -1 invalid context. */
 int user_tasks_call(struct user_tasks *t,struct syscall_frame *f);

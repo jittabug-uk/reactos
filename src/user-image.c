@@ -1,5 +1,6 @@
 #include "user-image.h"
 #include "memory.h"
+#include "user-abi.h"
 
 #define PT_LOAD 1u
 #define PT_GNU_STACK 0x6474e551u
@@ -10,7 +11,7 @@
 #define MAX_PHDR 32u
 #define MAX_FILE (16u*1024u*1024u)
 #define STACK_BASE (USER_IMAGE_LIMIT-USER_IMAGE_STACK_PAGES*USER_IMAGE_PAGE)
-#define GUARD_BASE (STACK_BASE-USER_IMAGE_PAGE)
+#define GUARD_BASE (USER_IMAGE_STACK2_TOP-5*USER_IMAGE_PAGE)
 
 struct load {uint64_t va,offset,filesz,memsz,end;unsigned flags;};
 struct plan {struct load load[MAX_PHDR];unsigned count;uint64_t entry;};
@@ -43,6 +44,7 @@ static int make_plan(const uint8_t *f,size_t n,struct plan *p){
            align!=USER_IMAGE_PAGE||off%USER_IMAGE_PAGE||va%USER_IMAGE_PAGE||
            va<USER_IMAGE_BASE||va>=GUARD_BASE||ms>GUARD_BASE-va)return 0;
         uint64_t end=(va+ms+USER_IMAGE_PAGE-1)&~(uint64_t)(USER_IMAGE_PAGE-1);
+        if(va<USER_IMAGE_TLS_BASE+2*USER_IMAGE_PAGE&&end>USER_IMAGE_HEAP_BASE)return 0;
         uint64_t add=(end-va)/USER_IMAGE_PAGE;
         if(add>USER_IMAGE_MAX_PAGES-pages)return 0;
         pages+=(unsigned)add;
@@ -73,22 +75,25 @@ static struct user_frame *new_frame(struct user_image *s){
     clear(f.bytes);
     s->frames[s->count]=f;return &s->frames[s->count++];
 }
-static int map_page(struct user_image *s,uint64_t va,unsigned flags,const uint8_t *src,unsigned bytes){
+static uint64_t *page_leaf(struct user_image *s,uint64_t va,int create){
     const struct user_frame *table=owned(s,s->root);
-    if(!table||va<USER_IMAGE_BASE||va>=USER_IMAGE_LIMIT||va%USER_IMAGE_PAGE||
-       bytes>USER_IMAGE_PAGE)return 0;
+    if(!table||va<USER_IMAGE_BASE||va>=USER_IMAGE_LIMIT||va%USER_IMAGE_PAGE)return 0;
     for(unsigned shift=39;shift>=21;shift-=9){
         uint64_t *e=&((uint64_t *)table->bytes)[(va>>shift)&511];
         if(!*e){
+            if(!create)return 0;
             struct user_frame *next=new_frame(s);
             if(!next)return 0;
             *e=next->phys|USER_IMAGE_PTE_PRESENT|USER_IMAGE_PTE_WRITE|USER_IMAGE_PTE_USER;
         }
-        if((*e&~PAGE_MASK)!=7)return 0;
+        if((*e&~(PAGE_MASK|UINT64_C(0x20)))!=7)return 0;
         table=owned(s,*e&PAGE_MASK);if(!table)return 0;
     }
-    uint64_t *leaf=&((uint64_t *)table->bytes)[(va>>12)&511];
-    if(*leaf)return 0;
+    return &((uint64_t *)table->bytes)[(va>>12)&511];
+}
+static int map_page(struct user_image *s,uint64_t va,unsigned flags,const uint8_t *src,unsigned bytes){
+    uint64_t *leaf=page_leaf(s,va,1);
+    if(!leaf||*leaf||bytes>USER_IMAGE_PAGE)return 0;
     struct user_frame *data=new_frame(s);if(!data)return 0;
     for(unsigned i=0;i<bytes;i++)data->bytes[i]=src[i];
     *leaf=data->phys|USER_IMAGE_PTE_PRESENT|USER_IMAGE_PTE_USER|
@@ -104,7 +109,7 @@ int user_image_discard(struct user_image *s){
         if(!s->allocator.release(s->allocator.ctx,f))return 0;
         s->frames[--s->count]=(struct user_frame){0,0};
     }
-    s->allocator=(struct user_allocator){0,0,0};return 1;
+    *s=(struct user_image){0};return 1;
 }
 int user_image_stage(struct user_image *s,const uint8_t *f,size_t n,const struct user_allocator *a){
     struct plan p;
@@ -123,6 +128,12 @@ int user_image_stage(struct user_image *s,const uint8_t *f,size_t n,const struct
     }
     for(uint64_t va=STACK_BASE;va<USER_IMAGE_LIMIT;va+=USER_IMAGE_PAGE)
         if(!map_page(s,va,PF_R|PF_W,0,0))goto fail;
+    for(uint64_t va=USER_IMAGE_STACK2_TOP-USER_IMAGE_STACK_PAGES*USER_IMAGE_PAGE;va<USER_IMAGE_STACK2_TOP;va+=USER_IMAGE_PAGE)
+        if(!map_page(s,va,PF_R|PF_W,0,0))goto fail;
+    for(unsigned i=0;i<USER_IMAGE_HEAP_PAGES;i++)
+        if(!page_leaf(s,USER_IMAGE_HEAP_BASE+i*USER_IMAGE_PAGE,1))goto fail;
+    for(unsigned i=0;i<2;i++)
+        if(!map_page(s,USER_IMAGE_TLS_BASE+i*USER_IMAGE_PAGE,PF_R|PF_W,0,0))goto fail;
     s->entry=p.entry;s->stack_top=USER_IMAGE_LIMIT;s->ready=1;return 1;
 fail:
     (void)user_image_discard(s);return 0;
@@ -141,4 +152,68 @@ int user_image_lookup(const struct user_image *s,uint64_t va,uint64_t *pte,const
     uint64_t e=((uint64_t *)table->bytes)[(va>>12)&511];
     if((e&5)!=5||!(table=owned(s,e&PAGE_MASK)))return 0;
     *pte=e;*bytes=table->bytes+(va&(USER_IMAGE_PAGE-1));return 1;
+}
+
+
+/* On release failure, keep ownership for final discard; refuse further heap
+ * operations rather than reusing potentially inconsistent allocator state. */
+static int drop_frame(struct user_image *s,uint64_t pa){
+    for(unsigned i=1;i<s->count;i++)if(s->frames[i].phys==pa){
+        struct user_frame f=s->frames[i];clear(f.bytes);
+        if(!s->allocator.release(s->allocator.ctx,f)){s->heap_failed=1;return 0;}
+        s->frames[i]=s->frames[--s->count];s->frames[s->count]=(struct user_frame){0,0};return 1;
+    }
+    s->heap_failed=1;return 0;
+}
+int64_t user_image_heap_alloc(struct user_image *s,uint64_t pages){
+    if(!s||!s->ready||!pages||pages>USER_IMAGE_HEAP_PAGES)return -NINJA_EINVAL;
+    if(s->heap_failed)return -NINJA_EIO;
+    unsigned start=0,n=(unsigned)pages;
+    for(;start+n<=USER_IMAGE_HEAP_PAGES;start++){
+        unsigned j=0;while(j<n&&!s->heap_runs[start+j])j++;
+        if(j==n)break;
+    }
+    if(start+n>USER_IMAGE_HEAP_PAGES)return -NINJA_ENOMEM;
+    uint64_t pa[USER_IMAGE_HEAP_PAGES],*leaf[USER_IMAGE_HEAP_PAGES];
+    uint64_t va=USER_IMAGE_HEAP_BASE+start*USER_IMAGE_PAGE;
+    for(unsigned i=0;i<n;i++){
+        leaf[i]=page_leaf(s,va+i*USER_IMAGE_PAGE,0);
+        if(!leaf[i]||*leaf[i])return -NINJA_EIO;
+    }
+    unsigned i=0;
+    for(;i<n;i++){
+        struct user_frame *f=new_frame(s);
+        if(!f)break;
+        pa[i]=f->phys;
+    }
+    if(i!=n){
+        while(i)drop_frame(s,pa[--i]);
+        return s->heap_failed?-NINJA_EIO:-NINJA_ENOMEM;
+    }
+    for(i=0;i<n;i++){
+        *leaf[i]=pa[i]|USER_IMAGE_PTE_PRESENT|USER_IMAGE_PTE_USER|USER_IMAGE_PTE_WRITE|USER_IMAGE_PTE_NX;
+        s->heap_runs[start+i]=i?255:n;
+        if(s->invalidate)s->invalidate(va+i*USER_IMAGE_PAGE);
+    }
+    return (int64_t)va;
+}
+int64_t user_image_heap_free(struct user_image *s,uint64_t va,uint64_t pages){
+    if(!s||!s->ready||va<USER_IMAGE_HEAP_BASE||va>=USER_IMAGE_TLS_BASE||
+       va%USER_IMAGE_PAGE||!pages||pages>USER_IMAGE_HEAP_PAGES)return -NINJA_EINVAL;
+    if(s->heap_failed)return -NINJA_EIO;
+    unsigned start=(unsigned)((va-USER_IMAGE_HEAP_BASE)/USER_IMAGE_PAGE),n=(unsigned)pages;
+    if(start+n>USER_IMAGE_HEAP_PAGES||s->heap_runs[start]!=n)return -NINJA_EINVAL;
+    uint64_t pa[USER_IMAGE_HEAP_PAGES],*leaf[USER_IMAGE_HEAP_PAGES];
+    for(unsigned i=0;i<n;i++){
+        leaf[i]=page_leaf(s,va+i*USER_IMAGE_PAGE,0);
+        if(!leaf[i]||(*leaf[i]&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7)||
+           !owned(s,*leaf[i]&PAGE_MASK)||(i&&s->heap_runs[start+i]!=255))return -NINJA_EIO;
+        pa[i]=*leaf[i]&PAGE_MASK;
+    }
+    for(unsigned i=0;i<n;i++){
+        *leaf[i]=0;s->heap_runs[start+i]=0;
+        if(s->invalidate)s->invalidate(va+i*USER_IMAGE_PAGE);
+    }
+    for(unsigned i=0;i<n;i++)drop_frame(s,pa[i]);
+    return s->heap_failed?-NINJA_EIO:0;
 }

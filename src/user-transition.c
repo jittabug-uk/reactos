@@ -28,16 +28,34 @@ static struct user_syscall_state syscall_state;
 static struct user_tasks tasks;
 static int tasks_active;
 static uint64_t cr3(void);
+static _Alignas(16) uint8_t kernel_fx[512];
+static uint64_t read_fs(void){
+    uint32_t a,d;__asm__ volatile("rdmsr":"=a"(a),"=d"(d):"c"(0xc0000100));
+    return ((uint64_t)d<<32)|a;
+}
+static void write_fs(uint64_t v){
+    __asm__ volatile("wrmsr"::"c"(0xc0000100),"a"((uint32_t)v),"d"((uint32_t)(v>>32)):"memory");
+}
+static void save_fx(uint8_t *p){__asm__ volatile("fxsave64 (%0)"::"r"(p):"memory");}
+static void restore_fx(const uint8_t *p){__asm__ volatile("fxrstor64 (%0)"::"r"(p):"memory");}
+static void invalidate(uint64_t va){__asm__ volatile("invlpg (%0)"::"r"(va):"memory");}
+
 /* Called only on the dedicated ring-0 entry stack with IF=0. A terminal
  * return preserves the original syscall registers for probe diagnostics. */
 int user_probe_syscall(struct syscall_frame *f){
     if(tasks_active){
         if(!probe_active||tasks.current>=USER_TASK_COUNT||
            cr3()!=tasks.task[tasks.current].calls.image->root)return 1;
+        unsigned prior=tasks.current;
+        if(tasks.shared)save_fx(tasks.task[prior].fx);
         int action=user_tasks_call(&tasks,f);
         if(action)return 1;
         uint64_t next=tasks.task[tasks.current].calls.image->root;
         if(cr3()!=next)__asm__ volatile("mov %0,%%cr3"::"r"(next):"memory");
+        if(tasks.shared&&prior!=tasks.current){
+            write_fs(tasks.task[tasks.current].tls_base);
+            restore_fx(tasks.task[tasks.current].fx);
+        }
         return 0;
     }
     if(!probe_active||!syscall_state.image||f->vector!=128||f->error||
@@ -178,6 +196,38 @@ int user_transition_boot_test(struct user_image *s,struct user_image *other){
                p->calls.written!=1||p->calls.consumed!=1||p->calls.stream[0]!=i+1||
                !user_image_lookup(p->calls.image,USER_IMAGE_BASE+8192,&pte,&bytes)||
                bytes[0]!=i+1)ok=0;
+        }
+    }
+    if(ok){
+        stage=7;mode_attempt=8;
+        cpuid(1,&a,&b,&c,&d);
+        if((d&((1u<<24)|(1u<<25)|(1u<<26)))!=((1u<<24)|(1u<<25)|(1u<<26))||
+           (c4&(1u<<18))||!user_threads_init(&tasks,s))ok=0;
+        else{
+            /* Single CPU, IRQs off; temporarily enable legacy x87/SSE only.
+             * Save/restore original FS base and kernel FPU/control state. */
+            uint64_t fs=read_fs(),test0=(c0&~UINT64_C(12))|2,test4=c4|(3u<<9);
+            __asm__ volatile("mov %0,%%cr0; mov %1,%%cr4"::"r"(test0),"r"(test4):"memory");
+            save_fx(kernel_fx);restore_fx(tasks.task[0].fx);
+            write_fs(tasks.task[0].tls_base);s->invalidate=invalidate;
+            tasks_active=1;
+            user_probe_enter(s->root,s->entry,s->stack_top,8);
+            if(cr3()!=old)return 0;
+            tasks_active=0;s->invalidate=0;
+            write_fs(fs);restore_fx(kernel_fx);
+            __asm__ volatile("mov %0,%%cr4; mov %1,%%cr0"::"r"(c4),"r"(c0):"memory");
+            ok=!probe_active&&probe_result.vector==128&&!probe_result.error&&
+               probe_result.cr3==s->root&&tasks.current==1&&tasks.switches==5;
+            for(unsigned i=0;i<USER_TASK_COUNT;i++){
+                struct user_task *p=&tasks.task[i];uint64_t pte;const uint8_t *bytes;
+                if(p->state!=TASK_EXITED||p->yields!=2||!p->calls.exited||
+                   p->calls.exit_status!=i+1||
+                   !user_image_lookup(s,p->tls_base,&pte,&bytes)||bytes[0]!=i+1)ok=0;
+            }
+            uint64_t pte;const uint8_t *bytes;
+            if(user_image_lookup(s,USER_IMAGE_HEAP_BASE,&pte,&bytes)||
+               !user_image_lookup(s,USER_IMAGE_BASE+8192,&pte,&bytes)||bytes[0]!=3||
+               s->heap_failed)ok=0;
         }
     }
     tasks=(struct user_tasks){0};

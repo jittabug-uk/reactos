@@ -42,6 +42,14 @@ int64_t user_syscall_dispatch(struct user_syscall_state *s,uint64_t nr,
     switch(nr){
     case NINJA_SYS_EXIT:
         s->exit_status=a;s->exited=1;return 0;
+    case NINJA_SYS_ALLOC:
+        if(!(s->features&NINJA_FEATURE_HEAP))return -NINJA_ENOSYS;
+        if(b||c)return -NINJA_EINVAL;
+        return user_image_heap_alloc(s->image,a);
+    case NINJA_SYS_FREE:
+        if(!(s->features&NINJA_FEATURE_HEAP))return -NINJA_ENOSYS;
+        if(c)return -NINJA_EINVAL;
+        return user_image_heap_free(s->image,a,b);
     case NINJA_SYS_VERSION:return NINJA_ABI_VERSION;
     case NINJA_SYS_INFO:{
         struct ninja_abi_info info={NINJA_ABI_VERSION,NINJA_IO_LIMIT,s->features};

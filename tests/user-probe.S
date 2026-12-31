@@ -20,6 +20,8 @@ _start:
     je 7f
     cmp $7,%rdi
     je .Ltask
+    cmp $8,%rdi
+    je .Lthread
     ud2
 1:  movabs $0x1122334455667788,%rax
     cmp %rax,probe_data(%rip)
@@ -165,6 +167,104 @@ _start:
     cmp $1,%rax
     jne 8b
     cmp %r12b,probe_info(%rip)
+    jne 8b
+    mov %r12,%rdi
+    mov $NINJA_SYS_EXIT,%eax
+    int $0x80
+    ud2
+/* Same process, distinct thread stack, FS base and XMM register.
+ * The first thread allocates two pages; the second uses the same mapping. */
+.Lthread:
+    mov $NINJA_SYS_GETPID,%eax
+    int $0x80
+    cmp $1,%rax
+    jne 8b
+    mov $NINJA_SYS_GETTID,%eax
+    int $0x80
+    cmp $1,%rax
+    jb 8b
+    cmp $2,%rax
+    ja 8b
+    mov %rax,%r12
+    mov %rax,%fs:0
+    movq %rax,%xmm0
+    push %rax
+    movabs $0x0000100000100000,%r14
+    cmp $1,%r12
+    jne .Lthread2
+    mov $NINJA_SYS_ALLOC,%eax
+    mov $2,%edi
+    xor %esi,%esi
+    xor %edx,%edx
+    int $0x80
+    cmp %r14,%rax
+    jne 8b
+    cmpq $0,(%r14)
+    jne 8b
+    cmpq $0,4096(%r14)
+    jne 8b
+    movq $123,(%r14)
+    movb $2,probe_data(%rip)
+    jmp .Lthread_yields
+.Lthread2:
+    cmpq $123,(%r14)
+    jne 8b
+    cmpb $2,probe_data(%rip)
+    jne 8b
+    movq $456,4096(%r14)
+    movb $3,probe_data(%rip)
+.Lthread_yields:
+    mov $2,%r13d
+.Lthread_loop:
+    mov $NINJA_SYS_YIELD,%eax
+    int $0x80
+    test %rax,%rax
+    jne 8b
+    cmp %r12,(%rsp)
+    jne 8b
+    cmp %r12,%fs:0
+    jne 8b
+    movq %xmm0,%rax
+    cmp %r12,%rax
+    jne 8b
+    cmpb $3,probe_data(%rip)
+    jne 8b
+    dec %r13
+    jnz .Lthread_loop
+    pop %rax
+    cmp $1,%r12
+    jne .Lthread_realloc
+    cmpq $456,4096(%r14)
+    jne 8b
+    jmp .Lthread_free
+.Lthread_realloc:
+    /* The first thread exited after freeing. A checked syscall must refuse
+     * the old address, and reuse must expose zeroed pages. */
+    mov $NINJA_SYS_WRITE,%eax
+    mov $1,%edi
+    mov %r14,%rsi
+    mov $1,%edx
+    int $0x80
+    cmp $-NINJA_EFAULT,%rax
+    jne 8b
+    mov $NINJA_SYS_ALLOC,%eax
+    mov $2,%edi
+    xor %esi,%esi
+    xor %edx,%edx
+    int $0x80
+    cmp %r14,%rax
+    jne 8b
+    cmpq $0,(%r14)
+    jne 8b
+    cmpq $0,4096(%r14)
+    jne 8b
+.Lthread_free:
+    mov $NINJA_SYS_FREE,%eax
+    mov %r14,%rdi
+    mov $2,%esi
+    xor %edx,%edx
+    int $0x80
+    test %rax,%rax
     jne 8b
     mov %r12,%rdi
     mov $NINJA_SYS_EXIT,%eax
