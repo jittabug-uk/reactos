@@ -382,6 +382,15 @@ static void olpc_stage(void){
         assert(!ar9287_olpc_temp(&p,(109u<<1)|1,0,&v));
         assert(!ar9287_olpc_temp(&p,(200u<<1)|1,1,&v));
         assert(!ar9287_olpc_temp(&p,UINT32_MAX,1,&v));
+        assert(ar9287_olpc_after_tx(&p,0,219,1,1,&v)&&v==4u<<10);
+        assert(ar9287_olpc_after_tx(&p,219,183,1,1,&v)&&v==60u<<10);
+        assert(!ar9287_olpc_after_tx(&p,219,219|0x10000,1,1,&v));
+        assert(!ar9287_olpc_after_tx(&p,0,219,0,1,&v));
+        assert(!ar9287_olpc_after_tx(&p,0,219,1,0,&v));
+        assert(!ar9287_olpc_after_tx(&p,UINT32_MAX,219,1,1,&v));
+        assert(!ar9287_olpc_after_tx(&p,0,UINT32_MAX,1,1,&v));
+        assert(!ar9287_olpc_after_tx(&p,0,218,1,1,&v));
+        assert(v==60u<<10);
     }
     puts("PASS: inactive OLPC gain/reference staging, guard loss and signed temperature fields");
 }

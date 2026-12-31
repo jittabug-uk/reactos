@@ -49,8 +49,9 @@ static int begin(void *ctx,const char *host,const struct https_io *io){
     uint32_t days,seconds;uint8_t seed[48];
     if(tls.active||!io||!io->send||!io->recv||!https_target_valid(host,"/")||
        !root_count||!current_time(&days,&seconds))return 0;
-    wipe(&tls,sizeof(tls));tls.active=1;
+    wipe(&tls,sizeof(tls));
     if(!ninja_entropy_fill(seed,sizeof(seed))){wipe(seed,sizeof(seed));return 0;}
+    tls.active=1;
     tls.wire=*io;
     br_ssl_client_context *c=&tls.client; br_ssl_engine_context *e=&c->eng;
     static const uint16_t suites[]={BR_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
@@ -82,7 +83,8 @@ static int begin(void *ctx,const char *host,const struct https_io *io){
     br_ssl_engine_set_x509(e,&tls.x509.vtable);
     br_ssl_engine_set_buffer(e,tls.buf,sizeof(tls.buf),1);
     br_ssl_engine_inject_entropy(e,seed,sizeof(seed));wipe(seed,sizeof(seed));
-    return br_ssl_client_reset(c,host,0);
+    if(!br_ssl_client_reset(c,host,0)){wipe(&tls,sizeof(tls));return 0;}
+    return 1;
 }
 /* Perform at most 8 record I/O steps per poll; raw EOF is NEVER TLS EOF. */
 static int pump(void){

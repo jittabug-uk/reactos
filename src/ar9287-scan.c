@@ -937,6 +937,16 @@ int ar9287_olpc_temp(const struct ar9287_olpc_reference *r,uint32_t detector,
     *field=((unsigned)delta&63u)<<10;return 1;
 }
 
+/* ath9k AR_PHY_TX_PWRCTRL4 (0xa264): PD_AVG_VALID bit 0,
+ * PD_AVG_OUT bits 1..8. Ignore unrelated register bits for freshness.
+ * This only derives a candidate; a later session must revalidate power. */
+int ar9287_olpc_after_tx(const struct ar9287_olpc_reference *r,uint32_t before,
+    uint32_t after,unsigned completed,unsigned isolated,uint32_t *field){
+    if(completed!=1||isolated!=1||before==UINT32_MAX||
+       (before&0x1ffu)==(after&0x1ffu))return 0;
+    return ar9287_olpc_temp(r,after,1,field);
+}
+
 /* OpenBSD ar5008/athn: AR9287 has 11 GPIOs. The input bit is in
  * GPIO_IN_OUT[11 + pin], with polarity specified by EEPROM rfSilent.
  * Do not change GPIO direction (or radio state) merely to inspect it. */

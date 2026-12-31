@@ -182,6 +182,10 @@ int ar9287_first_tx_write_allowed(const struct ar9287_first_tx_power *,
  * The caller must establish sample freshness. Does not write hardware. */
 int ar9287_olpc_temp(const struct ar9287_olpc_reference *,uint32_t detector,
                      unsigned fresh,uint32_t *field);
+/* A changed valid detector field after verified TX and isolation is required.
+ * Unchanged samples cannot establish freshness, even if in range. */
+int ar9287_olpc_after_tx(const struct ar9287_olpc_reference *,uint32_t before,
+    uint32_t after,unsigned completed,unsigned isolated,uint32_t *field);
 
 /* Physical backend access allowlist for inactive staging only. */
 int ar9287_ini_write_allowed(const struct ar9287_board *,unsigned);

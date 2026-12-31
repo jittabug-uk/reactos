@@ -803,6 +803,12 @@ static void shell_wifitx(char *args){
     field("TX PHASE: ",tx.phase);field("TX REG: ",tx.reg);field("TX OBSERVED: ",tx.observed);
     field("TX STATUS1: ",tx.status1);field("TX STATUS9: ",tx.status9);
     field("TX ISOLATED: ",tx.isolated);field("RF QUIET: ",tx.rf_quiet);
+    field("TX DETECTOR SAMPLED: ",tx.detector_sampled);
+    if(tx.detector_sampled){
+        field("TX PDADC BEFORE: ",tx.detector_before);field("TX PDADC AFTER: ",tx.detector_after);
+        field("TX TEMP CANDIDATE: ",tx.temp_ready);
+        if(tx.temp_ready)field("TX TEMP FIELD: ",tx.temp_field);
+    }
     if(result==AR_TX_ACKED)logstr("PHYSICAL AUTH FRAME ACKED; NOT ASSOCIATED\n");
     else if(result==AR_TX_NO_ACK)logstr("PHYSICAL AUTH FRAME COMPLETED WITHOUT ACK\n");
     else logstr("WIFITX REFUSED; NO CONNECTION VERIFIED\n");

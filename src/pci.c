@@ -1122,6 +1122,9 @@ struct wifi_tx_context {
     struct ar9287_tx_trace *trace;
     enum ar9287_tx_result result;
     unsigned armed;
+    struct ar9287_olpc_reference detector_ref;
+    uint32_t detector_before,detector_after;
+    unsigned detector_sampled;
     uint64_t phys;
     unsigned pin,active_low,cacheline,master,synced,started,quiet;
 };
@@ -1266,6 +1269,12 @@ static int wifi_tx_sync(void *arg,unsigned to){
         __asm__ volatile("clflush (%0)"::"r"((uintptr_t)(x->phys+i)):"memory");
     __asm__ volatile("mfence":::"memory");
     if(!wifi_tx_canaries(x))return 0;
+    /* Sample while PHY is still active, but only after BME removal,
+     * queue cleanup, DMA drain and coherent canary validation. */
+    if(!to&&x->started&&wifi_tx_guard(x,&x->plan,0)){
+        x->detector_after=wifi_reg(&x->c,0xa264);
+        x->detector_sampled=x->detector_before!=UINT32_MAX&&x->detector_after!=UINT32_MAX;
+    }
     x->synced=to;return 1;
 }
 static int wifi_tx_wait(void *arg){
@@ -1339,6 +1348,7 @@ static int wifi_first_tx_action(void *arg,const struct ar9287_phy_result *cal){
        (chain&7u)||wifi_reg(c,0x000c)||wifi_reg(c,0x803c)||
        (wifi_reg(c,0x0008)&4u)||(wifi_reg(c,0x0840)&0x3ffu))return 0;
     for(unsigned i=0;i<10;i++)if(wifi_reg(c,0x800+4*i)||(wifi_reg(c,0xa00+4*i)&3u))return 0;
+    x->detector_before=wifi_reg(c,0xa264);
     /* Allow PCU to hear our ACK, while leaving autonomous ACK/CTS,
      * hardware crypto and host RX DMA disabled. No queue is armed. */
     *(volatile uint32_t *)(c->mmio+0x8048)=(diag&~0x327000ffu)|0x1eu;
@@ -1355,7 +1365,14 @@ static int wifi_first_tx_action(void *arg,const struct ar9287_phy_result *cal){
         wifi_tx_master,wifi_tx_drained,wifi_tx_sync,wifi_tx_wait,wifi_tx_isolate};
     x->result=ar9287_tx_run(&x->plan,(struct ar9287_tx_desc *)mem,mem+4096,&io,x->trace);
     x->armed=0;
-    if(x->result!=AR_TX_REFUSED&&x->trace->isolated&&x->trace->rf_quiet)return 1;
+    if(x->result!=AR_TX_REFUSED&&x->trace->isolated&&x->trace->rf_quiet){
+        x->trace->detector_before=x->detector_before;
+        x->trace->detector_after=x->detector_after;
+        x->trace->detector_sampled=x->detector_sampled;
+        if(x->detector_sampled)x->trace->temp_ready=ar9287_olpc_after_tx(
+            &x->detector_ref,x->detector_before,x->detector_after,1,1,&x->trace->temp_field);
+        return 1;
+    }
 fail:
     x->armed=0;
     if(!x->trace->isolated){
@@ -1383,7 +1400,8 @@ enum ar9287_tx_result ar9287_pci_tx_auth(const struct ar9287_rom *rom,
        !ar9287_first_tx_power(rom,fresh->peer.channel,gb,&x.power)||
        !ar9287_board_decode(rom,&x.board)||!wifi_rx_cacheline(&x.cacheline))return AR_TX_REFUSED;
     unsigned ch=fresh->peer.channel;
-    if(!ar9287_channel_plan(rom,ch,&x.channel)||
+    if(!ar9287_olpc_reference(rom,ch,x.power.chain,&x.detector_ref)||
+       !ar9287_channel_plan(rom,ch,&x.channel)||
        !wifi_tx_equal(rom->mac,fresh->peer.station,6))return AR_TX_REFUSED;
     unsigned b=d->bus,s=d->slot,f=d->function;
     uint32_t cmd=config(b,s,f,4),bar=config(b,s,f,0x10),hi=config(b,s,f,0x14);

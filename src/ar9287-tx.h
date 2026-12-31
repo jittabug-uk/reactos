@@ -39,6 +39,8 @@ enum ar9287_tx_result { AR_TX_REFUSED=0, AR_TX_ACKED=1, AR_TX_NO_ACK=2 };
 struct ar9287_tx_trace {
     unsigned phase,reg,polls,quarantine,isolated,rf_quiet;
     uint32_t observed,status1,status9;
+    uint32_t detector_before,detector_after,temp_field;
+    unsigned detector_sampled,temp_ready;
 };
 /* The backend must enforce its own independent physical authorization.
  * guard independently certifies precise silicon, ownership, awake PHY,

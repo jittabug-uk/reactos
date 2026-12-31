@@ -112,6 +112,13 @@ static void run(unsigned fault,int rsa){
     BIO *rb=BIO_new(BIO_s_mem()),*wb=BIO_new(BIO_s_mem());assert(rb&&wb);
     BIO_set_mem_eof_return(rb,-1);BIO_set_mem_eof_return(wb,-1);SSL_set_bio(f.server,rb,wb);SSL_set_accept_state(f.server);
     const struct https_io io={&f,wire_send,wire_recv};
+    /* A failed begin must release the singleton before its caller can retry. */
+    if(fault==9){
+        assert(!p->begin(p->context,"ninja.test",&io));
+        assert(ninja_tls_provider()==p);
+        no_entropy=0;assert(p->begin(p->context,"ninja.test",&io));
+        p->end(p->context);no_entropy=1;
+    }
     struct https_session s={0};uint32_t now=0;
     int started=https_start(&s,p,&io,fault==1?"wrong.test":"ninja.test","/CaseSensitive",now,12000);
     if(fault==9)assert(!started);else assert(started);
