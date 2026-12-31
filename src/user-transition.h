@@ -1,0 +1,9 @@
+#ifndef NINJA_USER_TRANSITION_H
+#define NINJA_USER_TRANSITION_H
+#include "user-image.h"
+/* QEMU-only synchronous regression with the one embedded trusted fixture.
+ * NOT an API for arbitrary applications. IRQs remain disabled throughout. */
+int user_transition_boot_test(struct user_image *image);
+struct user_transition_diag {unsigned stage,mode;uint64_t vector,error,rip,cs,cr2;};
+struct user_transition_diag user_transition_diagnostic(void);
+#endif

@@ -43,3 +43,31 @@ boundary, context switching with SIMD/TLS and scheduling, then runtime,
 PIE/relocations and sockets. Do not install a staged root as CR3 before these
 are implemented and tested. Preserve Ethernet/Wi-Fi and existing native
 browser functionality throughout.
+
+## Build 122 — fixed ring-3 transition regression
+
+The loader's staged tables are still not accepted from arbitrary callers.
+The QEMU-only boot regression now temporarily borrows the existing supervisor
+PML4 identity branch, checks AMD64 NX and CR0.WP, enables EFER.NXE and enters
+the single embedded static test image through IRETQ. It installs a static
+TSS with RSP0, a GDT with DPL3 selectors and no I/O permissions, and opens
+only a temporary DPL3 INT 0x80 gate. No hardware or driver is presented
+to the application. Maskable IRQs are disabled: the fixture is known,
+finite and not a general process scheduler. No browser code runs here.
+
+The regression requires a successful token return, a supervisor read fault,
+a read-only code write fault, an NX instruction-fetch fault, a guard-page
+fault, a denied CLI instruction, and receipt of an unsupported service
+number without servicing it. Fault gates only capture CPL3 faults during
+the active probe; all CPL0 faults go to existing exception handlers.
+Each return restores the prior CR3 and privileged stack. The test removes
+the temporary gates and supervisor root entry, restores EFER, scrubs and
+frees owned pages, and verifies PMM balance. If CR3 is not restored it does
+not free the active root. The new valid GDT/TSS remains for the QEMU
+kernel; the physical laptop path never installs it at this stage.
+
+This is not a general syscall ABI or production sandbox. Arbitrary code,
+preemption, concurrent tasks, process handles, dynamic linking, SIMD/FPU
+context saving, user-copy validation, actual application sockets, and
+graphics remain disabled/unimplemented until reviewed. The original
+Helium and Chromium tree is retained.

@@ -65,6 +65,9 @@ int main(int argc,char **argv){
     assert(!user_image_lookup(&image,UINT64_C(0xffff800000000000),&pte,&bytes));
     uint64_t *root=(uint64_t *)image.frames[0].bytes;
     for(unsigned i=0;i<512;i++)assert((i==32)==!!root[i]);
+    /* Hardware may set the accessed bit on a branch. Inspection still works. */
+    root[32]|=0x20;
+    assert(lookup(image.entry,5)[0]==0x90);
     assert(!user_image_stage(&image,f,n,&a));
     assert(user_image_discard(&image));reset(N);
     for(unsigned i=0;i<frames;i++){reset(i);assert(!user_image_stage(&image,f,n,&a));assert(!image.root&&!image.count);}

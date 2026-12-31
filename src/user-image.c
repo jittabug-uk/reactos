@@ -133,7 +133,8 @@ int user_image_lookup(const struct user_image *s,uint64_t va,uint64_t *pte,const
     for(unsigned shift=39;shift>=21;shift-=9){
         if(!table)return 0;
         uint64_t e=((uint64_t *)table->bytes)[(va>>shift)&511];
-        if((e&~PAGE_MASK)!=7)return 0;
+        /* CPU may have set Accessed during a reviewed activation. */
+        if((e&~(PAGE_MASK|UINT64_C(0x20)))!=7)return 0;
         table=owned(s,e&PAGE_MASK);
     }
     if(!table)return 0;

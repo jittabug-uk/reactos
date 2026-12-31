@@ -4,6 +4,7 @@
 #include "console.h"
 #include "memory.h"
 #include "user-image.h"
+#include "user-transition.h"
 #include "devices.h"
 #include "pci.h"
 #include "ata.h"
@@ -2152,8 +2153,14 @@ static void initialize_memory(const uint8_t *mbi,uint32_t total,const uint8_t *m
     if(!vm_test()||pmm_free_count()!=before)panic("VIRTUAL PAGE ALIAS SELF TEST FAILED");
     logstr("[OK] VIRTUAL PAGE MAPPING SELF TEST\n");
     if(qemu_debugcon){
-        if(!user_image_boot_test())panic("USER ELF STAGING SELF TEST FAILED");
-        logstr("[OK] USER ELF STAGING SELF TEST (NO EXECUTION)\n");
+        if(!user_image_boot_test()){
+            struct user_transition_diag d=user_transition_diagnostic();
+            field("USER PROBE STAGE ",d.stage);field("USER PROBE MODE ",d.mode);
+            field("USER PROBE VECTOR ",d.vector);field("USER PROBE ERROR ",d.error);
+            field("USER PROBE RIP ",d.rip);field("USER PROBE CS ",d.cs);field("USER PROBE CR2 ",d.cr2);
+            panic("USER ELF RING 3 SELF TEST FAILED");
+        }
+        logstr("[OK] USER ELF RING 3 EXIT AND PROTECTION SELF TEST\n");
         if(!vm_mmio_slots_test())panic("MMIO SLOT ISOLATION SELF TEST FAILED");
         logstr("[OK] MMIO SLOT ISOLATION SELF TEST\n");
     }

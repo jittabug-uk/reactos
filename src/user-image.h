@@ -5,7 +5,8 @@
 
 /* A first, intentionally restricted AMD64 SysV image format. The staging
  * range has its own PML4 slot, away from the kernel's physical identity map.
- * These page tables are NEVER activated; execution needs a separate review. */
+ * Staging itself never activates these page tables. Only a fixed QEMU
+ * fixture is allowed through the separate transition self-test. */
 #define USER_IMAGE_BASE UINT64_C(0x0000100000000000)
 #define USER_IMAGE_LIMIT (USER_IMAGE_BASE + UINT64_C(0x8000000000))
 #define USER_IMAGE_PAGE 4096u
@@ -35,12 +36,12 @@ struct user_image {
 };
 /* image must be zero-initialized, allocator returns distinct owned 4K pages
  * backed by normal RAM. Input file must remain immutable throughout staging.
- * The root is for inspection only: no kernel mappings, no CR3 switch. */
+ * The root is initially for inspection only: no kernel mappings or CR3 switch. */
 int user_image_stage(struct user_image *image,const uint8_t *file,size_t length,
                      const struct user_allocator *allocator);
 int user_image_discard(struct user_image *image);
 int user_image_lookup(const struct user_image *image,uint64_t va,
                       uint64_t *pte,const uint8_t **bytes);
-/* QEMU-only PMM-backed self-test; no address-space activation. */
+/* QEMU-only PMM-backed staging and fixed privilege-transition self-test. */
 int user_image_boot_test(void);
 #endif

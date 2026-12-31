@@ -1,5 +1,6 @@
 #include "user-image.h"
 #include "memory.h"
+#include "user-transition.h"
 extern const uint8_t user_probe_start[],user_probe_end[];
 static struct user_image image;
 static int allocate(void *ctx,struct user_frame *out){
@@ -10,8 +11,8 @@ static int allocate(void *ctx,struct user_frame *out){
 static int release(void *ctx,struct user_frame f){
     (void)ctx;return pmm_free(f.phys);
 }
-/* Actual PMM-backed staging test. CR3 is never changed. All page-table
- * frames and image data are scrubbed and released before device init. */
+/* Actual PMM-backed staging and fixed ring-3 test. The original CR3 is
+ * restored and all owned frames scrubbed/released before device init. */
 int user_image_boot_test(void){
     uint32_t before=pmm_free_count();
     uint64_t old_cr3,new_cr3,pte;const uint8_t *bytes=0;
@@ -26,7 +27,9 @@ int user_image_boot_test(void){
         (pte&(USER_IMAGE_PTE_NX|7))==(USER_IMAGE_PTE_NX|7)&&!*bytes&&
         !user_image_lookup(&image,USER_IMAGE_LIMIT-5*4096,&pte,&bytes)&&
         !user_image_lookup(&image,old_cr3,&pte,&bytes);
-    if(!user_image_discard(&image))good=0;
+    if(good&&!user_transition_boot_test(&image))good=0;
     __asm__ volatile("mov %%cr3,%0":"=r"(new_cr3));
+    if(old_cr3!=new_cr3)return 0; /* quarantine rather than freeing active tables */
+    if(!user_image_discard(&image))good=0;
     return good&&old_cr3==new_cr3&&pmm_free_count()==before;
 }
