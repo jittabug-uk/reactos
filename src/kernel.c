@@ -2249,6 +2249,7 @@ static void initialize_memory(const uint8_t *mbi,uint32_t total,const uint8_t *m
         logstr("[OK] WINDOWS SYS IRP_MJ_CREATE DISPATCH COMPLETION AND UNLOAD\n");
         logstr("[OK] WINDOWS SYS IRP_MJ_DEVICE_CONTROL BUFFERED IOCTL COMPLETION\n");
         logstr("[OK] WINDOWS SYS TAGGED NONPAGED POOL ALLOC FREE\n");
+        logstr("[OK] WINDOWS SYS NAMED DEVICE SYMBOLIC LINK LIFECYCLE\n");
         logstr("[OK] WINDOWS SYS IRP_MJ_CLOSE DISPATCH COMPLETION AND UNLOAD\n");
         if(!vm_mmio_slots_test())panic("MMIO SLOT ISOLATION SELF TEST FAILED");
         logstr("[OK] MMIO SLOT ISOLATION SELF TEST\n");

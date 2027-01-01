@@ -53,3 +53,14 @@ ExFreePoolWithTag:
     mov $NINJA_SYS_NT_POOL_FREE,%eax
     int $0x80
     ret
+
+.global IoCreateSymbolicLink
+IoCreateSymbolicLink:
+    mov $NINJA_SYS_NT_LINK_CREATE,%eax
+    int $0x80
+    ret
+.global IoDeleteSymbolicLink
+IoDeleteSymbolicLink:
+    mov $NINJA_SYS_NT_LINK_DELETE,%eax
+    int $0x80
+    ret

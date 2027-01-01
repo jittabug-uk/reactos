@@ -451,6 +451,33 @@ static int nt_irp_completed(const uint8_t *irp,unsigned major){
     }
     return !stack_arg(irp+0x38)&&!stack_arg(irp+0x10)&&!stack_arg(irp+0x18);
 }
+/* Read a counted AMD64 UNICODE_STRING into a canonical, kernel-owned
+ * ASCII namespace key. This accepts a single leaf, never traverses paths
+ * or trusts a caller's buffer after the syscall returns. */
+static int nt_driver_name(struct user_image *im,uint64_t ptr,const char *prefix,char out[USER_IMAGE_DRIVER_NAME_MAX]){
+    uint8_t desc[16],str[2*(USER_IMAGE_DRIVER_NAME_MAX-1)];
+    if(!ptr||!user_copy(im,ptr,desc,sizeof(desc),0))return 0;
+    unsigned len=(unsigned)desc[0]|(unsigned)desc[1]<<8,max=(unsigned)desc[2]|(unsigned)desc[3]<<8;
+    if(!len||(len&1)||(max&1)||len>max||len>sizeof(str)||max>2*USER_IMAGE_DRIVER_NAME_MAX||
+       !user_copy(im,stack_arg(desc+8),str,len,0))return 0;
+    unsigned prefix_len=0;while(prefix[prefix_len])prefix_len++;
+    if(len/2<=prefix_len)return 0;
+    for(unsigned i=0;i<len/2;i++){
+        unsigned c=str[2*i];if(str[2*i+1]||!c)return 0;
+        if(c>='A'&&c<='Z')c+='a'-'A';
+        if(i<prefix_len){if(c!=(unsigned char)prefix[i])return 0;}
+        else if(!((c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='_'||c=='-'||c=='.'))return 0;
+        out[i]=(char)c;
+    }
+    out[len/2]=0;return 1;
+}
+static int nt_name_equal(const char *a,const char *b){
+    for(unsigned i=0;i<USER_IMAGE_DRIVER_NAME_MAX;i++){
+        if(a[i]!=b[i])return 0;
+        if(!a[i])return 1;
+    }
+    return 0;
+}
 uint64_t user_nt_device_call(struct user_image *im,uint64_t nr,uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t sp){
     const uint64_t invalid=UINT64_C(0xc000000d),resource=UINT64_C(0xc000009a);
     if(!im||!im->ready||!im->driver_probe||!im->driver_environment||im->winapi)return nr==NINJA_SYS_NT_POOL_ALLOC?0:invalid;
@@ -480,9 +507,26 @@ uint64_t user_nt_device_call(struct user_image *im,uint64_t nr,uint64_t a,uint64
         for(unsigned j=0;j<USER_IMAGE_DRIVER_POOL_SLOT;j++)((uint8_t *)pool)[i*USER_IMAGE_DRIVER_POOL_SLOT+j]=0;
         im->driver_pool_tag[i]=0;return 0;
     }
+    if(nr==NINJA_SYS_NT_LINK_CREATE||nr==NINJA_SYS_NT_LINK_DELETE){
+        char link[USER_IMAGE_DRIVER_NAME_MAX]={0},target[USER_IMAGE_DRIVER_NAME_MAX]={0};
+        const uint64_t not_found=UINT64_C(0xc0000034),collision=UINT64_C(0xc0000035);
+        if(!nt_driver_name(im,a,"\\dosdevices\\",link))return invalid;
+        if(nr==NINJA_SYS_NT_LINK_CREATE){
+            if(!nt_driver_name(im,b,"\\device\\",target))return invalid;
+            if(!im->driver_device_live||!im->driver_device_name[0]||!nt_name_equal(target,im->driver_device_name))return not_found;
+            if(im->driver_link_name[0])return nt_name_equal(link,im->driver_link_name)?collision:resource;
+            for(unsigned i=0;i<USER_IMAGE_DRIVER_NAME_MAX;i++)im->driver_link_name[i]=link[i];
+            return 0;
+        }
+        if(!im->driver_link_name[0]||!nt_name_equal(link,im->driver_link_name))return not_found;
+        for(unsigned i=0;i<USER_IMAGE_DRIVER_NAME_MAX;i++)im->driver_link_name[i]=0;
+        return 0;
+    }
     if(nr==NINJA_SYS_NT_DEVICE_CREATE){
         uint8_t args[24],value[8];
-        if(a!=USER_IMAGE_DRIVER_OBJECT||b>64||c||d!=0x22||
+        char name[USER_IMAGE_DRIVER_NAME_MAX]={0};
+        if(a!=USER_IMAGE_DRIVER_OBJECT||b>64||d!=0x22||
+           (c&&!nt_driver_name(im,c,"\\device\\",name))||
            sp<im->stack_top-USER_IMAGE_STACK_PAGES*USER_IMAGE_PAGE||sp>im->stack_top-64||
            !user_copy(im,sp+40,args,24,0)||stack_arg(args)||stack_arg(args+8))return invalid;
         uint64_t out=stack_arg(args+16);
@@ -504,6 +548,7 @@ uint64_t user_nt_device_call(struct user_image *im,uint64_t nr,uint64_t a,uint64
             return invalid;
         }
         nt_put(page+8,USER_IMAGE_DRIVER_DEVICE,8);
+        for(unsigned i=0;i<USER_IMAGE_DRIVER_NAME_MAX;i++)im->driver_device_name[i]=name[i];
         im->driver_device_live=1;return 0;
     }
     if(nr==NINJA_SYS_NT_IRP_COMPLETE){
@@ -516,9 +561,11 @@ uint64_t user_nt_device_call(struct user_image *im,uint64_t nr,uint64_t a,uint64
         im->driver_irp_state++;return 0;
     }
     if(nr==NINJA_SYS_NT_DEVICE_DELETE&&a==USER_IMAGE_DRIVER_DEVICE&&im->driver_device_live&&
-       (im->driver_irp_state==0||im->driver_irp_state==9)){
+       !im->driver_link_name[0]&&(im->driver_irp_state==0||im->driver_irp_state==9)){
         for(unsigned i=0x500;i<0x740;i++)page[i]=0;
-        nt_put(page+8,0,8);im->driver_device_live=0;return 0;
+        nt_put(page+8,0,8);
+        for(unsigned i=0;i<USER_IMAGE_DRIVER_NAME_MAX;i++)im->driver_device_name[i]=0;
+        im->driver_device_live=0;return 0;
     }
     return invalid;
 }

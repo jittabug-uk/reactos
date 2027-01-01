@@ -705,8 +705,8 @@ int user_image_stage_winapi_dual(struct user_image *s,const uint8_t *exe,size_t 
  * no device or IRQ access, and no route to native/user task activation. */
 int user_image_stage_ntdriver_pair(struct user_image *s,const uint8_t *exe,size_t en,
         const uint8_t *dll,size_t dn,const struct user_allocator *a){
-    static const char *const symbols[]={"RtlInitUnicodeString","IoCreateDevice","IoDeleteDevice","IofCompleteRequest","ExAllocatePool2","ExFreePoolWithTag"};
-    if(!stage_pe_named_pair(s,exe,en,dll,dn,a,"ntoskrnl.exe",symbols,6,1,1))return 0;
+    static const char *const symbols[]={"RtlInitUnicodeString","IoCreateDevice","IoDeleteDevice","IofCompleteRequest","ExAllocatePool2","ExFreePoolWithTag","IoCreateSymbolicLink","IoDeleteSymbolicLink"};
+    if(!stage_pe_named_pair(s,exe,en,dll,dn,a,"ntoskrnl.exe",symbols,8,1,1))return 0;
     if(!map_page(s,USER_IMAGE_DRIVER_POOL,PF_R|PF_W,0,0)){(void)user_image_discard(s);return 0;}
     s->driver_probe=1;return 1;
 }

@@ -4,7 +4,7 @@
 .global DriverEntry
 DriverEntry:
 .Ldriver_entry:
-    sub $88,%rsp
+    sub $104,%rsp
     test %rcx,%rcx
     jz bad
     test %rdx,%rdx
@@ -44,10 +44,15 @@ DriverEntry:
     jne bad
     cmpw $0,10(%rax)
     jne bad
+    movl $0,76(%rsp)
+    movw $(.Ldevice_end-.Ldevice_name-2),72(%rsp)
+    movw $(.Ldevice_end-.Ldevice_name),74(%rsp)
+    lea .Ldevice_name(%rip),%rax
+    mov %rax,80(%rsp)
     movq $0,56(%rsp)
     mov 64(%rsp),%rcx
     mov $32,%edx
-    xor %r8d,%r8d
+    lea 72(%rsp),%r8
     mov $0x22,%r9d
     movq $0,32(%rsp)
     movq $0,40(%rsp)
@@ -101,6 +106,18 @@ DriverEntry:
     mov 8(%rcx),%r9
     mov 0x40(%r9),%r9
     mov %rax,8(%r9)
+    movl $0,92(%rsp)
+    movw $(.Llink_end-.Llink_name-2),88(%rsp)
+    movw $(.Llink_end-.Llink_name),90(%rsp)
+    lea .Llink_name(%rip),%rax
+    mov %rax,96(%rsp)
+    lea 88(%rsp),%rcx
+    lea 72(%rsp),%rdx
+    movabs $__imp_IoCreateSymbolicLink,%rax
+    call *(%rax)
+    test %eax,%eax
+    jne bad
+    mov 64(%rsp),%rcx
     lea .Ldispatch_create(%rip),%rax
     mov %rax,0x70(%rcx)
     lea .Ldispatch_close(%rip),%rax
@@ -110,11 +127,11 @@ DriverEntry:
     lea .Lunload(%rip),%rax
     mov %rax,0x68(%rcx)
     xor %eax,%eax
-    add $88,%rsp
+    add $104,%rsp
     ret
 bad:
     mov $0xc000000d,%eax
-    add $88,%rsp
+    add $104,%rsp
     ret
 .Ldispatch_create:
     xor %r8d,%r8d
@@ -202,21 +219,40 @@ bad_dispatch:
     add $40,%rsp
     ret
 .Lunload:
-    sub $40,%rsp
-    mov %rcx,32(%rsp)
+    sub $56,%rsp
+    mov %rcx,48(%rsp)
+    movl $0,36(%rsp)
+    movw $(.Llink_end-.Llink_name-2),32(%rsp)
+    movw $(.Llink_end-.Llink_name),34(%rsp)
+    lea .Llink_name(%rip),%rax
+    mov %rax,40(%rsp)
+    lea 32(%rsp),%rcx
+    movabs $__imp_IoDeleteSymbolicLink,%rax
+    call *(%rax)
+    test %eax,%eax
+    jne .Lunload_done
+    mov 48(%rsp),%rcx
     mov 8(%rcx),%rcx
     mov 0x40(%rcx),%rcx
     mov 8(%rcx),%rcx
     mov $NINJA_NT_POOL_TEST_TAG,%edx
     movabs $__imp_ExFreePoolWithTag,%rax
     call *(%rax)
-    mov 32(%rsp),%rcx
+    mov 48(%rsp),%rcx
     mov 8(%rcx),%rcx
     movabs $__imp_IoDeleteDevice,%rax
     call *(%rax)
     xor %eax,%eax
-    add $40,%rsp
+.Lunload_done:
+    add $56,%rsp
     ret
 .global registry_name
 registry_name:
 .short 78,105,110,106,97,0
+
+.Ldevice_name:
+.short 92,68,101,118,105,99,101,92,78,105,110,106,97,80,114,111,98,101,0
+.Ldevice_end:
+.Llink_name:
+.short 92,68,111,115,68,101,118,105,99,101,115,92,78,105,110,106,97,80,114,111,98,101,0
+.Llink_end:

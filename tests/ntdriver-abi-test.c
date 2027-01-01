@@ -49,16 +49,32 @@ static void MS host_pool_free(void *p,uint32_t tag){
 }
 void *(MS *__imp_ExAllocatePool2)(uint64_t,uint64_t,uint32_t)=host_pool_alloc;
 void (MS *__imp_ExFreePoolWithTag)(void *,uint32_t)=host_pool_free;
+static int link_live;
+static void check_name(const struct unicode_string *name,const char *expected){
+    assert(name&&name->buffer&&name->length==2*strlen(expected)&&name->maximum==name->length+2);
+    for(unsigned i=0;i<name->length/2;i++)assert(name->buffer[i]==(unsigned char)expected[i]);
+}
+static uint32_t MS host_link_create(const struct unicode_string *link,const struct unicode_string *target){
+    assert(owner&&!link_live);
+    check_name(link,"\\DosDevices\\NinjaProbe");check_name(target,"\\Device\\NinjaProbe");
+    link_live=1;return 0;
+}
+static uint32_t MS host_link_delete(const struct unicode_string *link){
+    assert(owner&&link_live);check_name(link,"\\DosDevices\\NinjaProbe");link_live=0;return 0;
+}
+uint32_t (MS *__imp_IoCreateSymbolicLink)(const struct unicode_string *,const struct unicode_string *)=host_link_create;
+uint32_t (MS *__imp_IoDeleteSymbolicLink)(const struct unicode_string *)=host_link_delete;
 static uint32_t MS host_create(struct driver_object *d,uint32_t bytes,const void *name,uint32_t type,uint32_t chars,uint8_t exclusive,void **out){
-    assert(d&&bytes==32&&!name&&type==0x22&&!chars&&!exclusive&&out);
+    assert(d&&bytes==32&&type==0x22&&!chars&&!exclusive&&out);
     if(owner)return UINT32_C(0xc000009a);
+    check_name(name,"\\Device\\NinjaProbe");
     memset(device,0,sizeof(device));memset(extension,0,sizeof(extension));
     device[0]=3;device[0x48]=0x22;
     memcpy(device+8,&d,8);void *ext=extension;memcpy(device+0x40,&ext,8);
     owner=d;d->device=device;*out=device;return 0;
 }
 static void MS host_delete(void *p){
-    assert(owner&&p==device&&extension[0]==0x5b);
+    assert(owner&&p==device&&extension[0]==0x5b&&!link_live);
     owner->device=0;owner=0;memset(device,0,sizeof(device));memset(extension,0,sizeof(extension));
 }
 uint32_t (MS *__imp_IoCreateDevice)(struct driver_object *,uint32_t,const void *,uint32_t,uint32_t,uint8_t,void **)=host_create;
@@ -81,7 +97,7 @@ int main(void){
     assert(test.length==70&&test.maximum==72&&test.buffer==path);
     RtlInitUnicodeString(&test,0);
     assert(!test.length&&!test.maximum&&!test.buffer);
-    assert(DriverEntry(&d,&u)==0&&d.unload&&d.major[0]&&d.major[2]&&d.major[14]&&d.device==device);
+    assert(DriverEntry(&d,&u)==0&&d.unload&&d.major[0]&&d.major[2]&&d.major[14]&&d.device==device&&link_live);
     irp[0]=6;irp[2]=0xd0;irp[0x30]=3;irp[0x31]=1;
     void *stack=irp+0x200,*dev=device;
     memcpy(irp+0xb8,&stack,8);memcpy(irp+0x228,&dev,8);
@@ -107,7 +123,7 @@ int main(void){
     dispatch=(uint32_t (MS *)(void *,void *))d.major[2];
     assert(dispatch(device,irp)==0&&completed==3&&extension[0]==0x5b);
     void (MS *unload)(struct driver_object *)=(void (MS *)(struct driver_object *))d.unload;
-    unload(&d);assert(!d.device&&!owner&&!pool_live&&!pool_bytes[0]&&!pool_bytes[63]);
+    unload(&d);assert(!d.device&&!owner&&!link_live&&!pool_live&&!pool_bytes[0]&&!pool_bytes[63]);
     assert(DriverEntry(&d,&u)==UINT32_C(0xc000000d)); /* already initialized */
     d.unload=0;d.type=3;
     assert(DriverEntry(&d,&u)==UINT32_C(0xc000000d)&&!d.unload);

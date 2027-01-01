@@ -488,23 +488,23 @@ static int test_windows_driver(uint8_t *f,uint8_t *bad,size_t n,const char *dllp
     reset(N);assert(user_image_stage_ntdriver_pair(&image,f,n,dll,dn,&a));
     unsigned frames=image.count;
     assert(image.driver_probe&&!image.winapi&&image.entry==USER_IMAGE_BASE+4096);
-    const char *imports[]={"ExAllocatePool2","ExFreePoolWithTag","IoCreateDevice","IoDeleteDevice","IofCompleteRequest","RtlInitUnicodeString"};
-    for(unsigned i=0;i<6;i++)assert(rd(lookup(USER_IMAGE_BASE+iat+8*i,USER_IMAGE_PTE_NX|5),8)==
+    const char *imports[]={"ExAllocatePool2","ExFreePoolWithTag","IoCreateDevice","IoCreateSymbolicLink","IoDeleteDevice","IoDeleteSymbolicLink","IofCompleteRequest","RtlInitUnicodeString"};
+    for(unsigned i=0;i<8;i++)assert(rd(lookup(USER_IMAGE_BASE+iat+8*i,USER_IMAGE_PTE_NX|5),8)==
            USER_IMAGE_WIN_DLL+fixture_export(dll,exp,imports[i]));
     uint64_t tab=file_rva(f,rd(f+eo+152,4));
     unsigned block_bytes=(unsigned)rd(f+tab+4,4);
-    assert(block_bytes==24);
+    assert(block_bytes==28);
     uint64_t page=rd(f+tab,4),rva=page+(rd(f+tab+8,2)&4095);
     uint64_t value=rd(lookup(USER_IMAGE_BASE+rva,5),8);
     assert(rd(lookup(value,5),2)=='N');
-    unsigned refs[6]={0};
-    for(unsigned j=1;j<8;j++){
+    unsigned refs[8]={0};
+    for(unsigned j=1;j<10;j++){
         rva=page+(rd(f+tab+8+2*j,2)&4095);
         uint64_t v=rd(lookup(USER_IMAGE_BASE+rva,5),8);
-        assert(v>=USER_IMAGE_BASE+iat&&v<USER_IMAGE_BASE+iat+48&&(v-USER_IMAGE_BASE-iat)%8==0);
+        assert(v>=USER_IMAGE_BASE+iat&&v<USER_IMAGE_BASE+iat+64&&(v-USER_IMAGE_BASE-iat)%8==0);
         refs[(v-USER_IMAGE_BASE-iat)/8]++;
     }
-    assert(refs[0]==1&&refs[1]==1&&refs[2]==2&&refs[3]==1&&refs[4]==1&&refs[5]==1);
+    for(unsigned i=0;i<8;i++)assert(refs[i]==(i==2?2u:1u));
     assert(user_image_driver_environment(&image)&&!user_image_driver_environment(&image));
     uint8_t *pool_page=(uint8_t *)lookup(USER_IMAGE_DRIVER_POOL,USER_IMAGE_PTE_NX|7);
 #define PA(flags,size,tag) user_nt_device_call(&image,NINJA_SYS_NT_POOL_ALLOC,(flags),(size),(tag),0,0)
@@ -548,7 +548,44 @@ static int test_windows_driver(uint8_t *f,uint8_t *bad,size_t n,const char *dllp
     wr(stack+40,0,8);
     assert(user_nt_device_call(&image,NINJA_SYS_NT_DEVICE_CREATE,USER_IMAGE_DRIVER_OBJECT,65,0,0x22,sp)==0xc000000d);
     assert(!image.driver_device_live&&!rd(obj+8,8));
-    assert(user_nt_device_call(&image,NINJA_SYS_NT_DEVICE_CREATE,USER_IMAGE_DRIVER_OBJECT,32,0,0x22,sp)==0);
+    /* Counted names are copied, normalized and compared in kernel-owned
+     * storage. Build descriptors in private memory, no host pointers. */
+    uint64_t name_va=USER_IMAGE_DRIVER_OBJECT+0x800,link_va=name_va+0x20;
+    uint8_t *name_desc=(uint8_t *)lookup(name_va,USER_IMAGE_PTE_NX|7),*link_desc=(uint8_t *)lookup(link_va,USER_IMAGE_PTE_NX|7);
+    const char *device_name="\\Device\\NinjaProbe",*link_name="\\DosDevices\\NinjaProbe";
+    uint8_t *name_buf=(uint8_t *)lookup(name_va+0x100,USER_IMAGE_PTE_NX|7),*link_buf=(uint8_t *)lookup(link_va+0x180,USER_IMAGE_PTE_NX|7);
+    wr(name_desc,2*strlen(device_name),2);wr(name_desc+2,2*strlen(device_name),2);wr(name_desc+8,name_va+0x100,8);
+    wr(link_desc,2*strlen(link_name),2);wr(link_desc+2,2*strlen(link_name),2);wr(link_desc+8,link_va+0x180,8);
+    for(unsigned i=0;device_name[i];i++)name_buf[2*i]=(uint8_t)device_name[i];
+    for(unsigned i=0;link_name[i];i++)link_buf[2*i]=(uint8_t)link_name[i];
+#define LC(l,t) user_nt_device_call(&image,NINJA_SYS_NT_LINK_CREATE,(l),(t),0,0,0)
+#define LD(l) user_nt_device_call(&image,NINJA_SYS_NT_LINK_DELETE,(l),0,0,0,0)
+    assert(LC(link_va,name_va)==0xc0000034);
+    assert(LC(link_va,1)==0xc000000d&&LC(1,name_va)==0xc000000d);
+    wr(link_desc+2,1,2);assert(LC(link_va,name_va)==0xc000000d);wr(link_desc+2,2*strlen(link_name),2);
+    link_buf[1]=1;assert(LC(link_va,name_va)==0xc000000d);link_buf[1]=0;
+    link_buf[2*strlen(link_name)-2]='\\';assert(LC(link_va,name_va)==0xc000000d);link_buf[2*strlen(link_name)-2]='e';
+    uint64_t buf_ptr=rd(link_desc+8,8);wr(link_desc+8,UINT64_MAX-1,8);
+    assert(LC(link_va,name_va)==0xc000000d);wr(link_desc+8,buf_ptr,8);
+    assert(user_nt_device_call(&image,NINJA_SYS_NT_DEVICE_CREATE,USER_IMAGE_DRIVER_OBJECT,32,1,0x22,sp)==0xc000000d);
+    wr(name_desc,35,2);
+    assert(user_nt_device_call(&image,NINJA_SYS_NT_DEVICE_CREATE,USER_IMAGE_DRIVER_OBJECT,32,name_va,0x22,sp)==0xc000000d);
+    wr(name_desc,2*strlen(device_name),2);
+    assert(user_nt_device_call(&image,NINJA_SYS_NT_DEVICE_CREATE,USER_IMAGE_DRIVER_OBJECT,32,name_va,0x22,sp)==0);
+    assert(!strcmp(image.driver_device_name,"\\device\\ninjaprobe"));
+    name_buf[2*(strlen(device_name)-1)]='X';
+    assert(LC(link_va,name_va)==0xc0000034);
+    name_buf[2*(strlen(device_name)-1)]='E';
+    assert(!LC(link_va,name_va)&&!strcmp(image.driver_link_name,"\\dosdevices\\ninjaprobe"));
+    assert(LC(link_va,name_va)==0xc0000035);
+    assert(user_nt_device_call(&image,NINJA_SYS_NT_DEVICE_DELETE,USER_IMAGE_DRIVER_DEVICE,0,0,0,0)==0xc000000d);
+    link_buf[2*(strlen(link_name)-1)]='X';assert(LD(link_va)==0xc0000034);
+    assert(image.driver_link_name[0]);
+    link_buf[2*(strlen(link_name)-1)]='E';
+    assert(!LD(link_va)&&LD(link_va)==0xc0000034);
+    link_buf[0]='X';assert(LC(link_va,name_va)==0xc000000d);
+    link_buf[0]='\\';assert(!LC(link_va,name_va));
+
     assert(image.driver_device_live&&rd(obj+8,8)==USER_IMAGE_DRIVER_DEVICE&&rd(stack+112,8)==USER_IMAGE_DRIVER_DEVICE);
     assert(rd(obj+0x500,2)==3&&rd(obj+0x508,8)==USER_IMAGE_DRIVER_OBJECT&&rd(obj+0x540,8)==USER_IMAGE_DRIVER_EXTENSION);
     assert(user_nt_device_call(&image,NINJA_SYS_NT_DEVICE_CREATE,USER_IMAGE_DRIVER_OBJECT,32,0,0x22,sp)==0xc000009a);
@@ -601,8 +638,11 @@ static int test_windows_driver(uint8_t *f,uint8_t *bad,size_t n,const char *dllp
     assert(user_nt_irp_finish(&image)&&!user_nt_irp_begin_close(&image)&&!user_nt_irp_begin(&image));
     for(unsigned j=0;j<USER_IMAGE_PAGE;j++)assert(!irp[j]);
     ((uint8_t *)obj)[0x700]=0x5b;
+    assert(!LD(link_va));
+#undef LC
+#undef LD
     assert(!user_nt_device_call(&image,NINJA_SYS_NT_DEVICE_DELETE,USER_IMAGE_DRIVER_DEVICE,0,0,0,0));
-    assert(!image.driver_device_live&&!rd(obj+8,8));
+    assert(!image.driver_device_live&&!rd(obj+8,8)&&!image.driver_device_name[0]&&!image.driver_link_name[0]);
     for(unsigned j=0x500;j<0x740;j++)assert(!obj[j]);
     struct user_tasks t;assert(!user_threads_init(&t,&image)&&!user_thread_session_init(&t,&image));
     assert(user_image_stage_ntdriver_pair(&other,f,n,dll,dn,&a));
@@ -618,7 +658,7 @@ static int test_windows_driver(uint8_t *f,uint8_t *bad,size_t n,const char *dllp
     assert(!user_image_stage_ntdriver_pair(&image,bad,n,dll,dn,&a)&&!pool.calls);
     memcpy(bad,f,n);wr(bad+tab+8,0x300b,2);reset(N);
     assert(!user_image_stage_ntdriver_pair(&image,bad,n,dll,dn,&a)&&!pool.calls);
-    free(dll);puts("PASS: native x64 SYS staging, NT imports, tagged nonpaged pool, buffered IOCTL completion, relocation, rollback and task refusal");
+    free(dll);puts("PASS: native x64 SYS staging, NT imports, named device/link lifecycle, tagged nonpaged pool, buffered IOCTL completion, relocation, rollback and task refusal");
     return 0;
 }
 static uint8_t *read_fixture(const char *path,size_t *n){

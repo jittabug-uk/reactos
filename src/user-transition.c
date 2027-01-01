@@ -56,7 +56,7 @@ static void invalidate(uint64_t va){__asm__ volatile("invlpg (%0)"::"r"(va):"mem
  * return preserves the original syscall registers for probe diagnostics. */
 int user_probe_syscall(struct syscall_frame *f){
     if(driver_active){
-        static const uint64_t seq[]={NINJA_SYS_NT_DEVICE_CREATE,NINJA_SYS_NT_DEVICE_CREATE,NINJA_SYS_NT_POOL_ALLOC,NINJA_SYS_NT_IRP_COMPLETE,NINJA_SYS_NT_IRP_COMPLETE,NINJA_SYS_NT_IRP_COMPLETE,NINJA_SYS_NT_POOL_FREE,NINJA_SYS_NT_DEVICE_DELETE};
+        static const uint64_t seq[]={NINJA_SYS_NT_DEVICE_CREATE,NINJA_SYS_NT_DEVICE_CREATE,NINJA_SYS_NT_POOL_ALLOC,NINJA_SYS_NT_LINK_CREATE,NINJA_SYS_NT_IRP_COMPLETE,NINJA_SYS_NT_IRP_COMPLETE,NINJA_SYS_NT_IRP_COMPLETE,NINJA_SYS_NT_LINK_DELETE,NINJA_SYS_NT_POOL_FREE,NINJA_SYS_NT_DEVICE_DELETE};
         if(!probe_active||cr3()!=driver_active->root||f->vector!=128||f->error||
            f->cs!=0x1b||f->ss!=0x23||f->flags&((3u<<12)|(1u<<9)|(1u<<14))||
            driver_requests>=sizeof(seq)/sizeof(seq[0])||f->rax!=seq[driver_requests])return 1;
@@ -495,35 +495,35 @@ int user_transition_driver_test(struct user_image *pe){
     user_syscall_init(&syscall_state,0);
     __asm__ volatile("":::"memory");
     driver_requests=0;
-    int good=driver_callback(pe,old,pe->entry,USER_IMAGE_DRIVER_OBJECT,USER_IMAGE_DRIVER_REGISTRY,3);
+    int good=driver_callback(pe,old,pe->entry,USER_IMAGE_DRIVER_OBJECT,USER_IMAGE_DRIVER_REGISTRY,4);
     if(cr3()!=old)return 0;
     uint64_t unload=driver_u64(object+0x68),dispatch=driver_u64(object+0x70),close=driver_u64(object+0x80),ioctl=driver_u64(object+0xe0);
     if(good){
         good=unload&&dispatch&&close&&ioctl&&unload!=dispatch&&close!=dispatch&&close!=unload&&
-            ioctl!=unload&&ioctl!=dispatch&&ioctl!=close&&pe->driver_device_live&&
+            ioctl!=unload&&ioctl!=dispatch&&ioctl!=close&&pe->driver_device_live&&pe->driver_device_name[0]&&pe->driver_link_name[0]&&
             driver_u64(object+8)==USER_IMAGE_DRIVER_DEVICE&&!(object[0x530]&0x80)&&user_nt_irp_begin(pe);
     }
     if(good){
         mode_attempt=18;
-        good=driver_callback(pe,old,dispatch,USER_IMAGE_DRIVER_DEVICE,USER_IMAGE_DRIVER_IRP,4);
+        good=driver_callback(pe,old,dispatch,USER_IMAGE_DRIVER_DEVICE,USER_IMAGE_DRIVER_IRP,5);
         if(cr3()!=old)return 0;
         if(good)good=user_nt_irp_finish(pe)&&object[0x700]==0x5c&&user_nt_irp_begin_ioctl(pe);
     }
     if(good){
         mode_attempt=24;
-        good=driver_callback(pe,old,ioctl,USER_IMAGE_DRIVER_DEVICE,USER_IMAGE_DRIVER_IRP,5);
+        good=driver_callback(pe,old,ioctl,USER_IMAGE_DRIVER_DEVICE,USER_IMAGE_DRIVER_IRP,6);
         if(cr3()!=old)return 0;
         if(good)good=user_nt_irp_finish(pe)&&object[0x700]==0x5d&&user_nt_irp_begin_close(pe);
     }
     if(good){
         mode_attempt=21;
-        good=driver_callback(pe,old,close,USER_IMAGE_DRIVER_DEVICE,USER_IMAGE_DRIVER_IRP,6);
+        good=driver_callback(pe,old,close,USER_IMAGE_DRIVER_DEVICE,USER_IMAGE_DRIVER_IRP,7);
         if(cr3()!=old)return 0;
         if(good)good=user_nt_irp_finish(pe)&&object[0x700]==0x5b;
     }
     if(good){
         mode_attempt=19;
-        good=driver_callback(pe,old,unload,USER_IMAGE_DRIVER_OBJECT,0,8);
+        good=driver_callback(pe,old,unload,USER_IMAGE_DRIVER_OBJECT,0,10);
         if(cr3()!=old)return 0;
     }
     idt[128]=old_int;idt[14]=old_pf;idt[13]=old_gp;root[0]=0;
@@ -535,7 +535,8 @@ int user_transition_driver_test(struct user_image *pe){
     if(!user_image_lookup(pe,USER_IMAGE_DRIVER_POOL,&pte,&pool)||(pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7))return 0;
     for(unsigned i=0;i<USER_IMAGE_PAGE;i++)if(pool[i])return 0;
     for(unsigned i=0;i<USER_IMAGE_DRIVER_POOL_COUNT;i++)if(pe->driver_pool_tag[i])return 0;
-    return good&&!probe_active&&driver_requests==8&&!pe->driver_device_live&&pe->driver_irp_state==9&&
+    for(unsigned i=0;i<USER_IMAGE_DRIVER_NAME_MAX;i++)if(pe->driver_device_name[i]||pe->driver_link_name[i])return 0;
+    return good&&!probe_active&&driver_requests==10&&!pe->driver_device_live&&pe->driver_irp_state==9&&
         read_efer()==efer&&cr3()==old;
 
 }

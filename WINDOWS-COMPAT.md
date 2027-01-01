@@ -807,3 +807,28 @@ isolation, and real fixture instructions under Microsoft x64 ABI.
 This is a bounded CPL3 test contract, not support for arbitrary kernel
 drivers. No executable pool, general-purpose allocator, IRQL, paged pool,
 PnP/power, DMA or hardware access is provided by this change.
+
+## NT named device and symbolic-link lifecycle
+
+The controlled NT driver profile now accepts a counted x64 UNICODE_STRING
+device name in IoCreateDevice, together with the actual IoCreateSymbolicLink
+and IoDeleteSymbolicLink exports. Each image has one kernel-owned device
+name and one DOS-device alias. The bridge validates the descriptor and
+bounded UTF-16 buffer before copying a canonical case-insensitive ASCII
+key. It accepts a single leaf under the Device or DosDevices prefix,
+rejects invalid lengths, pointers, non-ASCII characters and nested paths,
+and supports only a target matching the actual live device. Duplicate
+aliases are rejected; deletion requires the matching link; device deletion
+is refused while the alias remains live. No global namespace is exposed.
+
+DriverEntry creates the named device, allocates the previously tested
+pool block, and creates its DOS alias. The existing CREATE, buffered
+IOCTL and CLOSE lifecycle remains unchanged; unload deletes the alias
+before freeing the pool block and deleting the device. The QEMU gate
+requires all ten bridge requests and empty device/link/pool metadata.
+Host tests exercise invalid descriptors, case folding, wrong targets,
+duplicate and stale names, mutation of caller buffers and teardown order.
+
+This is a per-image test namespace, not the Windows Object Manager or
+an externally addressable Win32 device path. It does not provide
+arbitrary driver access, PnP, or I/O from third-party Windows programs.

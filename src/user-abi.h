@@ -52,6 +52,8 @@
 #define NINJA_SYS_WIN_THREAD_EXIT 40
 #define NINJA_SYS_NT_POOL_ALLOC 41
 #define NINJA_SYS_NT_POOL_FREE 42
+#define NINJA_SYS_NT_LINK_CREATE 43
+#define NINJA_SYS_NT_LINK_DELETE 44
 #define NINJA_NT_POOL_NONPAGED 0x40
 #define NINJA_NT_POOL_TEST_TAG 0x616a694e
 /* Reviewed private METHOD_BUFFERED control request, not hardware I/O. */
