@@ -18,6 +18,7 @@ extern uint64_t pml4[512];
 extern volatile struct probe_return probe_result;
 extern volatile uint64_t probe_active;
 extern void user_probe_enter(uint64_t root,uint64_t entry,uint64_t stack,uint64_t mode);
+extern void user_probe_enter_ms(uint64_t root,uint64_t entry,uint64_t stack,uint64_t arg1,uint64_t arg2);
 extern void user_probe_int(void),user_probe_gp(void),user_probe_pf(void);
 static uint64_t gdt[7] __attribute__((aligned(16)));
 static struct tss64 tss;
@@ -415,6 +416,58 @@ int user_transition_boot_test(struct user_image *s,struct user_image *other,stru
     __asm__ volatile("mov %0,%%cr2"::"r"(c2):"memory");
     if(ok&&!probe_active&&cr3()==old&&read_efer()==efer){stage=5;return 1;}
     return 0;
+}
+
+/* Second isolated transition, only from the embedded driver boot test.
+ * The ordinary driver task guards remain enabled; no native syscalls
+ * or kernel driver callbacks are available during this CPL3 execution. */
+int user_transition_driver_test(struct user_image *pe){
+    uint64_t old=cr3(),flags,c2,pte;
+    const uint8_t *stack,*object,*code;
+    const uint64_t sentinel=USER_IMAGE_LIMIT-5*USER_IMAGE_PAGE;
+    stage=15;mode_attempt=17;
+    __asm__ volatile("pushfq; popq %0":"=r"(flags));
+    __asm__ volatile("mov %%cr2,%0":"=r"(c2));
+    if(!installed||probe_active||tasks_active||(flags&(1u<<9))||old!=(uintptr_t)pml4||
+       !pe||!pe->ready||!pe->driver_probe||!pe->driver_environment||pe->winapi||
+       !pe->count||pe->root==old||pe->frames[0].phys!=pe->root||
+       pe->stack_top!=USER_IMAGE_LIMIT||pe->entry!=USER_IMAGE_BASE+USER_IMAGE_PAGE||
+       !user_image_lookup(pe,pe->entry,&pte,&code)||(pte&(USER_IMAGE_PTE_NX|7))!=5||
+       user_image_lookup(pe,sentinel,&pte,&code)||
+       !user_image_lookup(pe,pe->stack_top-40,&pte,&stack)||(pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7)||
+       !user_image_lookup(pe,USER_IMAGE_DRIVER_OBJECT,&pte,&object)||(pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7))return 0;
+    for(unsigned i=0;i<40;i++)if(stack[i])return 0;
+    for(unsigned i=0;i<8;i++)if(object[0x68+i])return 0;
+    uint64_t *root=(uint64_t *)pe->frames[0].bytes;
+    for(unsigned i=0;i<512;i++)if((i==32)!=!!root[i])return 0;
+    if((root[32]&7)!=7||(pml4[0]&7)!=3)return 0;
+    struct gdtr id;__asm__ volatile("sidt %0":"=m"(id));
+    if(id.limit<sizeof(struct gate)*129-1||id.base>=PMM_LOW_LIMIT)return 0;
+    struct gate *idt=(struct gate *)(uintptr_t)id.base;
+    if(!gate_empty(idt[128])||idt[13].attr!=0x8e||idt[14].attr!=0x8e||
+       idt[13].sel!=8||idt[14].sel!=8)return 0;
+    struct gate old_gp=idt[13],old_pf=idt[14],old_int=idt[128];
+    uint64_t efer=read_efer();write_efer(efer|(1u<<11));
+    if(!(read_efer()&(1u<<11))){write_efer(efer);return 0;}
+    for(unsigned i=0;i<8;i++)((uint8_t *)stack)[i]=(uint8_t)(sentinel>>(8*i));
+    root[0]=pml4[0]&~USER_IMAGE_PTE_USER;
+    idt[13]=make_gate(user_probe_gp,0x8e);idt[14]=make_gate(user_probe_pf,0x8e);
+    idt[128]=make_gate(user_probe_int,0xee);
+    user_syscall_init(&syscall_state,0);
+    __asm__ volatile("":::"memory");
+    user_probe_enter_ms(pe->root,pe->entry,pe->stack_top-40,USER_IMAGE_DRIVER_OBJECT,USER_IMAGE_DRIVER_REGISTRY);
+    if(cr3()!=old)return 0;
+    idt[128]=old_int;idt[14]=old_pf;idt[13]=old_gp;root[0]=0;
+    __asm__ volatile("":::"memory");
+    write_efer(efer);__asm__ volatile("mov %0,%%cr2"::"r"(c2):"memory");
+    uint64_t unload=0;for(unsigned i=0;i<8;i++)unload|=(uint64_t)object[0x68+i]<<(8*i);
+    return !probe_active&&read_efer()==efer&&cr3()==old&&
+        probe_result.cr3==pe->root&&probe_result.vector==14&&probe_result.error==20&&
+        probe_result.rip==sentinel&&probe_result.cr2==sentinel&&probe_result.cs==0x1b&&
+        probe_result.rsp==pe->stack_top-32&&probe_result.rax==0&&
+        !(probe_result.flags&((3u<<12)|(1u<<9)|(1u<<14)))&&
+        unload>=pe->entry&&unload<USER_IMAGE_WIN_DLL&&user_image_lookup(pe,unload,&pte,&code)&&
+        (pte&(USER_IMAGE_PTE_NX|7))==5&&*code==0xc3;
 }
 
 /* Separate synchronous, trusted PE fixture after storage discovery. The

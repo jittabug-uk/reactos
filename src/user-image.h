@@ -19,6 +19,8 @@
 #define USER_IMAGE_TLS_BASE (USER_IMAGE_HEAP_END+USER_IMAGE_PAGE)
 #define USER_IMAGE_WIN_TEB USER_IMAGE_TLS_BASE
 #define USER_IMAGE_WIN_PEB (USER_IMAGE_TLS_BASE+USER_IMAGE_PAGE)
+#define USER_IMAGE_DRIVER_OBJECT USER_IMAGE_TLS_BASE
+#define USER_IMAGE_DRIVER_REGISTRY (USER_IMAGE_TLS_BASE+0x200)
 #define USER_IMAGE_WIN_DLL (USER_IMAGE_BASE+UINT64_C(0x80000))
 #define USER_IMAGE_WIN_EXPORTS 14u
 #define USER_IMAGE_HEAP_CONT UINT16_MAX
@@ -44,7 +46,7 @@ struct user_image {
     unsigned count;
     uint64_t root,entry,stack_top;
     int ready;
-    int winapi,win_environment,driver_probe;
+    int winapi,win_environment,driver_probe,driver_environment;
     uint64_t win_exports[USER_IMAGE_WIN_EXPORTS];
     uint16_t heap_runs[USER_IMAGE_HEAP_PAGES];
     int heap_failed;
@@ -71,6 +73,7 @@ int user_image_stage_winapi_pair(struct user_image *image,const uint8_t *exe,siz
 /* Dormant native-subsystem test driver; never permitted as a runnable task. */
 int user_image_stage_ntdriver_pair(struct user_image *image,const uint8_t *exe,size_t exe_length,
                                  const uint8_t *dll,size_t dll_length,const struct user_allocator *allocator);
+int user_image_driver_environment(struct user_image *image);
 uint64_t user_image_win_export(const struct user_image *image,const char *name);
 /* Initialize the limited x64 TEB/PEB prefix for a dormant, single-thread Win32 fixture. */
 int user_image_win_environment(struct user_image *image,uint64_t pid,uint64_t tid,

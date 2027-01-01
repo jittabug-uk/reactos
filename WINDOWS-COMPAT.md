@@ -366,3 +366,23 @@ and libc++ kernel fixture builds carry the driver resources.
 This is a first driver-loader format checkpoint only: DriverEntry is not
 called; no WDM/KMDF, NT kernel object, IRQ, DMA, PnP, or actual third-party
 Windows driver execution is provided.
+
+## Controlled DriverEntry ABI execution
+
+The original native-subsystem driver fixture now validates a synthetic
+x64 DRIVER_OBJECT (Type, Size, DriverStart, DriverInit and initially
+null DriverUnload) and its UNICODE_STRING registry argument. It calls
+its resolved RtlInitUnicodeString import, checks actual length and
+buffer contents, installs a fixture-local unload pointer, and returns
+STATUS_SUCCESS. Only the boot-embedded fixture may be entered from the
+QEMU-only regression path: it receives its two Microsoft x64 arguments
+in RCX/RDX and 32 bytes of caller shadow space at CPL3, with no native
+syscalls, driver tasks, IRQs or device capabilities available. The
+return must hit the non-present guard sentinel with exact fault
+geometry and NTSTATUS zero; the unload pointer must resolve to an RX
+byte of the staged driver. The test restores CR3, EFER, CR2 and IDT
+and discards the owned pages. The unload routine is not executed.
+An ordinary host executable runs the original assembly under the
+Microsoft x64 ABI (including error cases) independently of the
+PE-staging test. This tests the first DriverEntry ABI, not ring-0
+third-party driver execution, PnP, WDM or KMDF.

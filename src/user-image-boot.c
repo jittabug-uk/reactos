@@ -62,6 +62,15 @@ int user_image_boot_test(void){
     __asm__ volatile("mov %%cr3,%0":"=r"(new_cr3));
     if(old_cr3!=new_cr3)return 0; /* quarantine rather than freeing active tables */
     if(!user_image_discard(&reloc))good=0;
+    if(good){
+        good=user_image_stage_ntdriver_pair(&reloc,windows_driver_start,
+            (size_t)((uintptr_t)windows_driver_end-(uintptr_t)windows_driver_start),
+            windows_ntkernel_start,(size_t)((uintptr_t)windows_ntkernel_end-(uintptr_t)windows_ntkernel_start),&a)&&
+            user_image_driver_environment(&reloc)&&user_transition_driver_test(&reloc);
+        __asm__ volatile("mov %%cr3,%0":"=r"(new_cr3));
+        if(old_cr3!=new_cr3)return 0;
+        if(!user_image_discard(&reloc))good=0;
+    }
     if(!user_image_discard(&lifecycle))good=0;
     for(unsigned i=0;i<2;i++)if(!user_image_discard(&api[i]))good=0;
     if(!user_image_discard(&linked))good=0;

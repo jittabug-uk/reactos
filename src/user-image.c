@@ -546,6 +546,34 @@ static void win_list_link(uint8_t *page,unsigned entry,unsigned next,unsigned pr
     put64(page+entry,USER_IMAGE_WIN_PEB+next);
     put64(page+entry+8,USER_IMAGE_WIN_PEB+prev);
 }
+/* Synthetic DRIVER_OBJECT and UNICODE_STRING only, in the private
+ * fixture page. No kernel pointers or device capabilities are exposed. */
+int user_image_driver_environment(struct user_image *s){
+    if(!s||!s->ready||!s->driver_probe||s->driver_environment||s->winapi)return 0;
+    uint64_t pte;const uint8_t *page,*header;
+    if(!user_image_lookup(s,USER_IMAGE_DRIVER_OBJECT,&pte,&page)||
+       (pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7)||
+       !user_image_lookup(s,USER_IMAGE_BASE,&pte,&header)||(pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|5))return 0;
+    unsigned pe=(unsigned)le(header+60,4);
+    if(pe>USER_IMAGE_PAGE-24-64)return 0;
+    unsigned image_size=(unsigned)le(header+pe+24+56,4);
+    if(!image_size||image_size>USER_IMAGE_WIN_DLL-USER_IMAGE_BASE)return 0;
+    for(unsigned i=0;i<USER_IMAGE_PAGE;i++)if(page[i])return 0;
+    uint8_t *b=(uint8_t *)page;
+    b[0]=4; /* IO_TYPE_DRIVER */
+    b[2]=0x50;b[3]=1; /* x64 DRIVER_OBJECT size 0x150 */
+    put64(b+0x18,USER_IMAGE_BASE);
+    for(unsigned i=0;i<4;i++)b[0x20+i]=(uint8_t)(image_size>>(8*i));
+    put64(b+0x58,s->entry);
+    static const char name[]="\\Driver\\NinjaProbe";
+    static const char registry[]="\\Registry\\Machine\\System\\NinjaProbe";
+    unsigned n=sizeof(name)-1,r=sizeof(registry)-1;
+    b[0x38]=2*n;b[0x3a]=2*(n+1);put64(b+0x40,USER_IMAGE_DRIVER_OBJECT+0x300);
+    b[0x200]=2*r;b[0x202]=2*(r+1);put64(b+0x208,USER_IMAGE_DRIVER_OBJECT+0x400);
+    for(unsigned i=0;i<n;i++)b[0x300+2*i]=(uint8_t)name[i];
+    for(unsigned i=0;i<r;i++)b[0x400+2*i]=(uint8_t)registry[i];
+    s->driver_environment=1;return 1;
+}
 int user_image_win_environment(struct user_image *s,uint64_t pid,uint64_t tid,
                                const char *path,const char *command_line){
     if(!s||!s->ready||!s->winapi||s->win_environment||!pid||!tid||

@@ -40,6 +40,44 @@ user_probe_enter:
     iretq
 .size user_probe_enter,.-user_probe_enter
 
+.global user_probe_enter_ms
+.type user_probe_enter_ms,@function
+/* rdi = private CR3, rsi = entry, rdx = user stack, rcx = first MS x64 argument, r8 = second. */
+user_probe_enter_ms:
+    cli
+    pushq %rbx
+    pushq %rbp
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+    movq %rsp,probe_kernel_rsp(%rip)
+    movq %cr3,%rax
+    movq %rax,probe_kernel_cr3(%rip)
+    movq $1,probe_active(%rip)
+    movq %rdi,%cr3
+    pushq $0x23
+    pushq %rdx
+    pushq $2                 /* IF=0, IOPL=0, no kernel flags exposed */
+    pushq $0x1b
+    pushq %rsi
+    movq %r8,%rdx
+    xor %edi,%edi
+    xor %eax,%eax
+    xor %ebx,%ebx
+    xor %esi,%esi
+    xor %ebp,%ebp
+    xor %r8d,%r8d
+    xor %r9d,%r9d
+    xor %r10d,%r10d
+    xor %r11d,%r11d
+    xor %r12d,%r12d
+    xor %r13d,%r13d
+    xor %r14d,%r14d
+    xor %r15d,%r15d
+    iretq
+.size user_probe_enter_ms,.-user_probe_enter_ms
+
 .global user_probe_int
 user_probe_int:
     /* An interrupt from ring 3 has RIP,CS,RFLAGS,RSP,SS, no error. */

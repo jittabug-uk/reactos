@@ -497,6 +497,11 @@ static int test_windows_driver(uint8_t *f,uint8_t *bad,size_t n,const char *dllp
     assert(rd(lookup(value,5),2)=='N');
     rva=page+(rd(f+tab+10,2)&4095);
     assert(rd(lookup(USER_IMAGE_BASE+rva,5),8)==USER_IMAGE_BASE+iat);
+    assert(user_image_driver_environment(&image)&&!user_image_driver_environment(&image));
+    const uint8_t *obj=lookup(USER_IMAGE_DRIVER_OBJECT,USER_IMAGE_PTE_NX|7);
+    assert(rd(obj,2)==4&&rd(obj+2,2)==0x150&&rd(obj+0x18,8)==USER_IMAGE_BASE&&rd(obj+0x58,8)==image.entry);
+    assert(!rd(obj+0x68,8)&&rd(obj+0x200,2)==70&&rd(obj+0x202,2)==72&&rd(obj+0x208,8)==USER_IMAGE_DRIVER_OBJECT+0x400);
+    assert(rd(obj+0x400,2)==92&&!rd(obj+0x400+70,2));
     struct user_tasks t;assert(!user_threads_init(&t,&image)&&!user_thread_session_init(&t,&image));
     assert(user_image_stage_ntdriver_pair(&other,f,n,dll,dn,&a));
     assert(!user_tasks_init(&t,&image,&other));
