@@ -28,8 +28,8 @@ extern "C" int helium_stream_probe(){
     f=fopen("/tmp/runtime","ab");
     if(!f||ftell(f)!=302||fseek(f,0,SEEK_SET)||fputc(92,f)!=92||
        ftell(f)!=303||fgetc(f)!=EOF||!ferror(f)||fclose(f))return 22;
-    if(fopen("/tmp/missing","w")||errno!=ENOENT||
-       fopen("/tmp/runtime","wx")||errno!=EINVAL)return 23;
+    if(fopen("/tmp/missing","r")||errno!=ENOENT||
+       fopen("/tmp/runtime","wx")||errno!=EEXIST)return 23;
     f=fopen("/tmp/runtime","wb+");
     if(!f||ftell(f)!=0||fgetc(f)!=EOF||!feof(f)||fseek(f,0,SEEK_SET))return 16;
     if(fseek(f,299,SEEK_SET)||fputc(43,f)!=43||fseek(f,0,SEEK_SET))return 17;
@@ -38,5 +38,15 @@ extern "C" int helium_stream_probe(){
     if(b[299]!=43||fseek(f,0,SEEK_SET))return 20;
     for(unsigned i=0;i<300;++i)b[i]=static_cast<unsigned char>(i);
     if(fwrite(b,1,300,f)!=300||fclose(f))return 21;
+    // Unlink an open object, recreate its name, and prove both handles
+    // still refer to separate objects. Neither can alter /tmp/runtime.
+    f=fopen("/tmp/helium-probe","w+b");
+    if(!f||fputc('A',f)!='A'||fseek(f,0,SEEK_SET))return 24;
+    if(remove("/tmp/helium-probe")||fopen("/tmp/helium-probe","rb")||errno!=ENOENT)return 25;
+    FILE *g=fopen("/tmp/helium-probe","w+x");
+    if(!g||fputc('B',g)!='B'||fseek(g,0,SEEK_SET))return 26;
+    if(fgetc(f)!='A'||fgetc(g)!='B'||fclose(f)||fclose(g))return 27;
+    if(remove("/tmp/helium-probe")||remove("/tmp/helium-probe")!=-1||errno!=ENOENT)return 28;
+    if(remove("/tmp/runtime")!=-1||errno!=EACCES)return 29;
     return 0;
 }

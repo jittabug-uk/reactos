@@ -226,8 +226,73 @@ int main(int argc,char **argv){
     user_syscall_init(&sc,&image);
     user_files_init(&files,&image);
     assert(!files.length&&!files.handle[0].id);
+    assert(user_syscall_bind_files(&sc,&files));
+    #define SETPATH(s) memcpy((void *)lookup(path,USER_IMAGE_PTE_NX|7),(s),sizeof(s)-1)
+    SETPATH("/tmp/test");
+    assert(FILECALL(NINJA_SYS_OPEN,path,9,3)==-NINJA_ENOENT);
+    assert(FILECALL(NINJA_SYS_OPEN,path,9,3|NINJA_OPEN_EXCL)==-NINJA_EINVAL);
+    assert(FILECALL(NINJA_SYS_OPEN,path,9,3|NINJA_OPEN_CREATE|NINJA_OPEN_EXCL)==2);
+    assert(FILECALL(NINJA_SYS_WRITE,2,ro,10)==10);
+    assert(FILECALL(NINJA_SYS_OPEN,path,9,3|NINJA_OPEN_CREATE|NINJA_OPEN_TRUNC|NINJA_OPEN_EXCL)==-NINJA_EEXIST);
+    assert(FILECALL(NINJA_SYS_SEEK,2,0,2)==10);
+    assert(FILECALL(NINJA_SYS_SEEK,2,0,0)==0);
+    /* The other process uses its own checked user pages and private table. */
+    uint64_t peer_pte;const uint8_t *peer_bytes;
+    assert(user_image_lookup(&other,path,&peer_pte,&peer_bytes));
+    memcpy((void *)peer_bytes,"/tmp/test",9);
+    assert(user_syscall_dispatch(&peer,NINJA_SYS_OPEN,path,9,1)==-NINJA_ENOENT);
+    assert(FILECALL(NINJA_SYS_UNLINK,path,9,1)==-NINJA_EINVAL);
+    assert(FILECALL(NINJA_SYS_UNLINK,USER_IMAGE_LIMIT-1,9,0)==-NINJA_EFAULT);
+    assert(FILECALL(NINJA_SYS_UNLINK,path,9,0)==0);
+    assert(FILECALL(NINJA_SYS_OPEN,path,9,1)==-NINJA_ENOENT);
+    assert(FILECALL(NINJA_SYS_OPEN,path,9,3|NINJA_OPEN_CREATE)==3);
+    assert(FILECALL(NINJA_SYS_READ,3,rw,1)==0);
+    assert(FILECALL(NINJA_SYS_WRITE,3,ro+1,1)==1);
+    assert(FILECALL(NINJA_SYS_READ,2,rw+128,10)==10);
+    assert(!memcmp(lookup(rw+128,USER_IMAGE_PTE_NX|7),"NINJA-USER",10));
+    assert(FILECALL(NINJA_SYS_SEEK,3,0,0)==0);
+    assert(FILECALL(NINJA_SYS_READ,3,rw+128,1)==1);
+    assert(*lookup(rw+128,USER_IMAGE_PTE_NX|7)=='I');
+    assert(FILECALL(NINJA_SYS_CLOSE,2,0,0)==0);
+    assert(!files.named[0].name_len&&!files.named[0].length);
+    for(unsigned i=0;i<USER_FILE_CAPACITY;i++)assert(!files.named[0].ram[i]);
+    assert(FILECALL(NINJA_SYS_CLOSE,3,0,0)==0);
+    assert(FILECALL(NINJA_SYS_UNLINK,path,9,0)==0);
+    assert(FILECALL(NINJA_SYS_UNLINK,path,9,0)==-NINJA_ENOENT);
+    SETPATH("/tmp/../x");
+    assert(FILECALL(NINJA_SYS_OPEN,path,9,3|NINJA_OPEN_CREATE)==-NINJA_ENOENT);
+    SETPATH("/tmp/..");
+    assert(FILECALL(NINJA_SYS_OPEN,path,7,3|NINJA_OPEN_CREATE)==-NINJA_ENOENT);
+    SETPATH("/boot/abi");
+    assert(FILECALL(NINJA_SYS_UNLINK,path,9,0)==-NINJA_EACCES);
+    SETPATH("/tmp/runtime");
+    assert(FILECALL(NINJA_SYS_UNLINK,path,12,0)==-NINJA_EACCES);
+    for(unsigned i=0;i<USER_NAMED_FILES;i++){
+        SETPATH("/tmp/a");
+        *(uint8_t *)lookup(path+5,USER_IMAGE_PTE_NX|7)=(uint8_t)('a'+i);
+        int64_t h=FILECALL(NINJA_SYS_OPEN,path,6,3|NINJA_OPEN_CREATE);
+        assert(h>=2&&FILECALL(NINJA_SYS_CLOSE,h,0,0)==0);
+    }
+    SETPATH("/tmp/z");
+    assert(FILECALL(NINJA_SYS_OPEN,path,6,3|NINJA_OPEN_CREATE)==-NINJA_ENOSPC);
+    SETPATH("/tmp/a");
+    assert(FILECALL(NINJA_SYS_UNLINK,path,6,0)==0);
+    SETPATH("/tmp/runtime");
+    int64_t hold[USER_FILE_SLOTS];
+    for(unsigned i=0;i<USER_FILE_SLOTS;i++){
+        hold[i]=FILECALL(NINJA_SYS_OPEN,path,12,1);assert(hold[i]>=2);
+    }
+    SETPATH("/tmp/z");
+    assert(FILECALL(NINJA_SYS_OPEN,path,6,3|NINJA_OPEN_CREATE)==-NINJA_EMFILE);
+    assert(FILECALL(NINJA_SYS_OPEN,path,6,1)==-NINJA_ENOENT);
+    for(unsigned i=0;i<USER_FILE_SLOTS;i++)assert(FILECALL(NINJA_SYS_CLOSE,hold[i],0,0)==0);
+    int64_t fresh=FILECALL(NINJA_SYS_OPEN,path,6,3|NINJA_OPEN_CREATE);
+    assert(fresh>=2&&FILECALL(NINJA_SYS_READ,fresh,rw,1)==0);
+    assert(FILECALL(NINJA_SYS_CLOSE,fresh,0,0)==0);
+    assert(FILECALL(NINJA_SYS_UNLINK,path,6,0)==0);
+    #undef SETPATH
     #undef FILECALL
-    puts("PASS: process file handles, path and rights checks, EOF, independent offsets, bounds, descriptor exhaustion, stale handles, truncate/append and sparse gaps");
+    puts("PASS: process file handles, path and rights checks, EOF, independent offsets, bounds, descriptor exhaustion, stale handles, truncate/append, sparse gaps, named create/unlink and isolation");
     struct user_tasks t;
     assert(!user_tasks_init(&t,&image,&image));
     uint64_t save=other.frames[1].phys;

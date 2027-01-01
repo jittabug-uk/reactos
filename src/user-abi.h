@@ -20,19 +20,23 @@
 #define NINJA_SYS_SEEK 14
 #define NINJA_SYS_FSTAT 15
 #define NINJA_SYS_GETTLS 16
+#define NINJA_SYS_UNLINK 17
 /* Anonymous RW/NX heap geometry for ABI v1. */
 #define NINJA_ABI_PAGE_SIZE 4096u
 #define NINJA_HEAP_MAX_PAGES 1024u
 #define NINJA_OPEN_READ 1
 #define NINJA_OPEN_WRITE 2
-/* Optional flags for fixed, writable RAM objects only. */
+/* Optional flags for writable RAM objects. */
 #define NINJA_OPEN_TRUNC 0x10
 #define NINJA_OPEN_APPEND 0x20
+#define NINJA_OPEN_CREATE 0x40
+#define NINJA_OPEN_EXCL 0x80
 #define NINJA_FILE_STAT_SIZE 16
 #define NINJA_ENOENT 2
 #define NINJA_EACCES 13
 #define NINJA_EMFILE 24
 #define NINJA_EBUSY 16
+#define NINJA_EEXIST 17
 #define NINJA_ESRCH 3
 #define NINJA_EIO 5
 #define NINJA_ENOMEM 12

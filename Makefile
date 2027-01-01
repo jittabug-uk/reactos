@@ -74,7 +74,7 @@ $(BUILD)/helium-thread-test: tests/helium-thread-test.cc $(BUILD)/helium-thread-
 	$(CXX) -std=c++20 -O2 -Wall -Wextra -Werror -no-pie -pthread -fsanitize=undefined,bounds -fno-sanitize-recover=all -Isrc $(filter %.cc %.o,$^) -o $@
 $(BUILD)/helium-thread-probe.o: tests/helium-thread-probe.cc $(HELIUM_HEADERS) src/user-abi.h Makefile | $(BUILD)
 	$(CXX) $(HELIUM_SDK_FLAGS) -c $< -o $@
-HELIUM_STREAM_HOST_FLAGS := -Dfopen=ninja_stream_fopen -Dfclose=ninja_stream_fclose -Dfread=ninja_stream_fread -Dfwrite=ninja_stream_fwrite -Dfflush=ninja_stream_fflush -Dfseek=ninja_stream_fseek -Dftell=ninja_stream_ftell -Dfeof=ninja_stream_feof -Dferror=ninja_stream_ferror -Dclearerr=ninja_stream_clearerr -Dfgetc=ninja_stream_fgetc -Dfputc=ninja_stream_fputc -Dopen=ninja_stream_open -Dread=ninja_stream_read -Dwrite=ninja_stream_write -Dlseek=ninja_stream_lseek -Dclose=ninja_stream_close
+HELIUM_STREAM_HOST_FLAGS := -Dfopen=ninja_stream_fopen -Dfclose=ninja_stream_fclose -Dfread=ninja_stream_fread -Dfwrite=ninja_stream_fwrite -Dfflush=ninja_stream_fflush -Dfseek=ninja_stream_fseek -Dftell=ninja_stream_ftell -Dfeof=ninja_stream_feof -Dferror=ninja_stream_ferror -Dclearerr=ninja_stream_clearerr -Dfgetc=ninja_stream_fgetc -Dfputc=ninja_stream_fputc -Dopen=ninja_stream_open -Dread=ninja_stream_read -Dwrite=ninja_stream_write -Dlseek=ninja_stream_lseek -Dclose=ninja_stream_close -Dremove=ninja_stream_remove
 $(BUILD)/helium-stream-host.o: $(HELIUM_PORT)/sdk/stream.cc $(HELIUM_HEADERS) Makefile | $(BUILD)
 	$(CXX) $(HELIUM_SDK_FLAGS) $(HELIUM_STREAM_HOST_FLAGS) -fsanitize=undefined,bounds -fno-sanitize-recover=all -c $< -o $@
 $(BUILD)/helium-stream-host-probe.o: tests/helium-stream-probe.cc $(HELIUM_HEADERS) Makefile | $(BUILD)

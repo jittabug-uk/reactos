@@ -408,7 +408,7 @@ This is a partial freestanding library bring-up, not a full hosted C++
 standard library: std::string's out-of-line implementation needs numeric
 conversion and formatting APIs, and threading, time, filesystem, random
 device, localization, wide-character conversion, exceptions/RTTI and
-unwinding remain unavailable. The SDK remove() explicitly returns ENOSYS.
+unwinding remain unavailable. At that stage the SDK remove() explicitly returned ENOSYS.
 No networking/DMA code changed. Do not mark Helium or the hosted library
 complete until its actual dependencies link and native execution passes.
 
@@ -469,3 +469,27 @@ old offsets, zero-fill, append after seek, and stream-level round trips.
 This extends the existing sandbox object only: O_CREAT, arbitrary file
 names, directories, persistent storage and C++ filesystem/iostream
 remain unimplemented. It does not provide a general POSIX filesystem.
+
+## Private named RAM files
+
+The native file service now has four additional 512-byte named objects
+per dynamic process, shared only by that process's cooperating threads.
+O_CREAT and O_EXCL, the unlink syscall, SDK unlink/remove and exclusive
+stdio write modes are implemented. Names are flat, case-sensitive ASCII
+leaves in /tmp (letters, digits, dot, underscore, hyphen; no dot/dot-dot,
+slashes, traversal or arbitrary paths). The immutable boot object and
+the original runtime object cannot be removed. Creation and truncation
+require a free descriptor; exhausted slots do not change existing data.
+Unlink removes the name immediately, but an open handle retains its
+original object until close; recreating a name allocates a different
+object. The last close of an unlinked object clears its data and slot.
+All mappings and user copies remain checked and bounded.
+
+Host regression runs the native syscall implementation and the actual
+SDK stream adapter independently, including capacity, namespace isolation,
+failed creation, exclusive creation, unlink-while-open and name reuse.
+The ring-3 boot fixture exercises the SDK path and checks that all
+temporary bytes and descriptors have been reclaimed. This is a private
+volatile RAM namespace, not an on-disk filesystem, directory API or
+full C++ filesystem/iostream port. File permissions are process-private,
+not a general POSIX mode/ownership implementation.

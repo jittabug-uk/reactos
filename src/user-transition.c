@@ -239,11 +239,16 @@ int user_transition_boot_test(struct user_image *s,struct user_image *other){
                        probe_result.cr3==s->root&&tasks.current==0&&tasks.switches==8&&
                        tasks.next_tid==5&&tasks.task[0].state==TASK_EXITED&&
                        tasks.task[0].calls.exit_status==0x126&&tasks.task[1].state==TASK_EMPTY&&
-                       tasks.files.length==300&&tasks.files.next_id==9;
+                       tasks.files.length==300&&tasks.files.next_id==11;
                     for(unsigned i=0;i<USER_FILE_SLOTS;i++)
                         if(tasks.files.handle[i].id)ok=0;
                     for(unsigned i=0;i<300;i++)
                         if(tasks.files.ram[i]!=(uint8_t)i)ok=0;
+                    for(unsigned i=0;i<USER_NAMED_FILES;i++){
+                        if(tasks.files.named[i].name_len||tasks.files.named[i].length)ok=0;
+                        for(unsigned j=0;j<USER_FILE_CAPACITY;j++)
+                            if(tasks.files.named[i].ram[j])ok=0;
+                    }
                 }
             }
             s->invalidate=0;

@@ -29,7 +29,7 @@ extern "C" int helium_compat_probe(){
     if(fstat(fd,&st)||st.st_size!=10)return 6;
     if(write(fd,b,1)!=-1||errno!=EACCES)return 7;
     if(IGNORE_EINTR(close(fd))||read(fd,b,1)!=-1||errno!=EBADF)return 8;
-    if(open("/tmp/runtime",O_CREAT|O_RDWR)!=-1||errno!=ENOSYS)return 9;
+    if(open("/tmp/runtime",O_CLOEXEC|O_RDWR)!=-1||errno!=ENOSYS)return 9;
     // errno must be independent of the native ABI result register, and TLS
     // must not overlap the existing test token stored at FS:0.
     errno=EINTR;int tries=0;

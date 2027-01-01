@@ -3,9 +3,16 @@
 #include "user-image.h"
 #include "user-abi.h"
 /* Kernel-owned, bounded process file namespace. No disks or network access.
- * Two fixed names: read-only boot data and a writable process-local RAM file. */
+ * Two fixed names plus four private named /tmp objects. */
 #define USER_FILE_SLOTS 4
 #define USER_FILE_CAPACITY 512
+#define USER_NAMED_FILES 4
+#define USER_FILE_PATH 32
+struct user_named_file {
+    char path[USER_FILE_PATH];
+    unsigned name_len,length;
+    uint8_t ram[USER_FILE_CAPACITY];
+};
 struct user_file_handle { uint64_t id; unsigned file,access,offset; };
 struct user_files {
     struct user_image *owner;
@@ -13,6 +20,7 @@ struct user_files {
     struct user_file_handle handle[USER_FILE_SLOTS];
     uint8_t ram[USER_FILE_CAPACITY];
     unsigned length;
+    struct user_named_file named[USER_NAMED_FILES];
 };
 /* The fd 0/1 stream remains a test mailbox. File handles live in the
  * kernel-owned process table, shared by threads in that same image. */

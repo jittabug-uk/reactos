@@ -54,44 +54,101 @@ static int path_equal(const uint8_t *path,size_t n,const char *name,size_t len){
     for(size_t i=0;i<n;i++)if(path[i]!=(uint8_t)name[i])return 0;
     return 1;
 }
-static unsigned file_length(const struct user_files *f,const struct user_file_handle *h){
-    return h->file?f->length:sizeof(boot_file)-1;
+/* IDs 0/1 are permanent boot/runtime objects; 2..5 are named slots.
+ * An unlinked slot remains reserved until its last handle is closed. */
+static int file_referenced(const struct user_files *f,unsigned file){
+    for(unsigned i=0;i<USER_FILE_SLOTS;i++)
+        if(f->handle[i].id&&f->handle[i].file==file)return 1;
+    return 0;
+}
+static int valid_tmp_path(const uint8_t *path,size_t n){
+    if(n<=5||n>USER_FILE_PATH||!path_equal(path,5,"/tmp/",5))return 0;
+    if((n==6&&path[5]=='.')||(n==7&&path[5]=='.'&&path[6]=='.'))return 0;
+    for(size_t i=5;i<n;i++){
+        uint8_t c=path[i];
+        if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||
+             (c>='0'&&c<='9')||c=='.'||c=='_'||c=='-'))return 0;
+    }
+    return 1;
+}
+static int lookup_file(const struct user_files *f,const uint8_t *path,size_t n){
+    if(path_equal(path,n,"/boot/abi",9))return 0;
+    if(path_equal(path,n,"/tmp/runtime",12))return 1;
+    for(unsigned i=0;i<USER_NAMED_FILES;i++)
+        if(f->named[i].name_len&&path_equal(path,n,f->named[i].path,f->named[i].name_len))return (int)i+2;
+    return -1;
+}
+static unsigned *writable_length(struct user_files *f,unsigned file){
+    return file==1?&f->length:&f->named[file-2].length;
+}
+static uint8_t *writable_data(struct user_files *f,unsigned file){
+    return file==1?f->ram:f->named[file-2].ram;
+}
+static void clear_named_if_unused(struct user_files *f,unsigned file){
+    if(file>=2&&!f->named[file-2].name_len&&!file_referenced(f,file))
+        f->named[file-2]=(struct user_named_file){0};
 }
 static int64_t file_call(struct user_syscall_state *s,uint64_t nr,uint64_t a,uint64_t b,uint64_t c){
     struct user_files *f=s->files;
     if(!f||f->owner!=s->image||!(s->features&NINJA_FEATURE_FILES))return -NINJA_ENOSYS;
-    if(nr==NINJA_SYS_OPEN){
-        uint8_t path[32];unsigned file;
+    if(nr==NINJA_SYS_OPEN||nr==NINJA_SYS_UNLINK){
+        uint8_t path[USER_FILE_PATH];
         const uint64_t rights=NINJA_OPEN_READ|NINJA_OPEN_WRITE;
-        const uint64_t options=NINJA_OPEN_TRUNC|NINJA_OPEN_APPEND;
-        if(!b||b>sizeof(path)||!(c&rights)||(c&~(rights|options))||
-           ((c&options)&&!(c&NINJA_OPEN_WRITE)))return -NINJA_EINVAL;
+        const uint64_t update=NINJA_OPEN_TRUNC|NINJA_OPEN_APPEND;
+        const uint64_t options=update|NINJA_OPEN_CREATE|NINJA_OPEN_EXCL;
+        if(!b||b>sizeof(path))return -NINJA_EINVAL;
+        if(nr==NINJA_SYS_OPEN){
+            if(!(c&rights)||(c&~(rights|options))||
+               ((c&update)&&!(c&NINJA_OPEN_WRITE))||
+               ((c&NINJA_OPEN_EXCL)&&!(c&NINJA_OPEN_CREATE)))return -NINJA_EINVAL;
+        }else if(c)return -NINJA_EINVAL;
         if(!user_copy(s->image,a,path,(size_t)b,0))return -NINJA_EFAULT;
-        if(path_equal(path,b,"/boot/abi",9))file=0;
-        else if(path_equal(path,b,"/tmp/runtime",12))file=1;
-        else return -NINJA_ENOENT;
-        if(!file&&(c&NINJA_OPEN_WRITE))return -NINJA_EACCES;
-        for(unsigned i=0;i<USER_FILE_SLOTS;i++)if(!f->handle[i].id){
-            if(f->next_id>INT32_MAX)return -NINJA_EMFILE;
-            /* No mutation until a valid path, rights and free descriptor are proven.
-             * Other open descriptors keep their independent offsets. */
-            if(c&NINJA_OPEN_TRUNC){
-                for(unsigned j=0;j<USER_FILE_CAPACITY;j++)f->ram[j]=0;
-                f->length=0;
-            }
-            f->handle[i]=(struct user_file_handle){f->next_id++,file,
-                (unsigned)(c&~NINJA_OPEN_TRUNC),0};
-            return (int64_t)f->handle[i].id;
+        int file=lookup_file(f,path,(size_t)b);
+        if(nr==NINJA_SYS_UNLINK){
+            if(file<0)return -NINJA_ENOENT;
+            if(file<2)return -NINJA_EACCES;
+            f->named[file-2].name_len=0;
+            for(unsigned j=0;j<USER_FILE_PATH;j++)f->named[file-2].path[j]=0;
+            clear_named_if_unused(f,(unsigned)file);
+            return 0;
         }
-        return -NINJA_EMFILE;
+        if(file==0&&(c&NINJA_OPEN_WRITE))return -NINJA_EACCES;
+        if(file>=0&&(c&NINJA_OPEN_EXCL))return -NINJA_EEXIST;
+        if(file<0&&(!(c&NINJA_OPEN_CREATE)||!valid_tmp_path(path,(size_t)b)))return -NINJA_ENOENT;
+        // Prove descriptor availability before creating or truncating anything.
+        unsigned i=0;
+        while(i<USER_FILE_SLOTS&&f->handle[i].id)i++;
+        if(i==USER_FILE_SLOTS||f->next_id>INT32_MAX)return -NINJA_EMFILE;
+        if(file<0){
+            unsigned slot=0;
+            while(slot<USER_NAMED_FILES&&(f->named[slot].name_len||file_referenced(f,slot+2)))slot++;
+            if(slot==USER_NAMED_FILES)return -NINJA_ENOSPC;
+            f->named[slot]=(struct user_named_file){0};
+            for(unsigned j=0;j<b;j++)f->named[slot].path[j]=(char)path[j];
+            f->named[slot].name_len=(unsigned)b;
+            file=(int)slot+2;
+        }
+        if(c&NINJA_OPEN_TRUNC){
+            uint8_t *ram=writable_data(f,(unsigned)file);
+            for(unsigned j=0;j<USER_FILE_CAPACITY;j++)ram[j]=0;
+            *writable_length(f,(unsigned)file)=0;
+        }
+        f->handle[i]=(struct user_file_handle){f->next_id++,(unsigned)file,
+            (unsigned)(c&(rights|NINJA_OPEN_APPEND)),0};
+        return (int64_t)f->handle[i].id;
     }
     struct user_file_handle *h=find_handle(f,a);
     if(!h)return -NINJA_EBADF;
-    unsigned len=file_length(f,h);
+    if(h->file>=USER_NAMED_FILES+2)return -NINJA_EIO;
+    unsigned len=h->file?*writable_length(f,h->file):sizeof(boot_file)-1;
     switch(nr){
-    case NINJA_SYS_CLOSE:
+    case NINJA_SYS_CLOSE:{
         if(b||c)return -NINJA_EINVAL;
-        *h=(struct user_file_handle){0};return 0;
+        unsigned file=h->file;
+        *h=(struct user_file_handle){0};
+        clear_named_if_unused(f,file);
+        return 0;
+    }
     case NINJA_SYS_SEEK:{
         if(c>2)return -NINJA_EINVAL;
         unsigned base=c==0?0:c==1?h->offset:len;
@@ -116,7 +173,7 @@ static int64_t file_call(struct user_syscall_state *s,uint64_t nr,uint64_t a,uin
         if(!(h->access&NINJA_OPEN_READ))return -NINJA_EACCES;
         if(c>NINJA_IO_LIMIT)return -NINJA_EINVAL;
         size_t n=h->offset<len?len-h->offset:0;if(n>c)n=(size_t)c;
-        const uint8_t *data=h->file?f->ram:boot_file;
+        const uint8_t *data=h->file?writable_data(f,h->file):boot_file;
         if(n&&!user_copy(s->image,b,(uint8_t *)(data+h->offset),n,1))return -NINJA_EFAULT;
         h->offset+=(unsigned)n;return (int64_t)n;
     }
@@ -126,11 +183,12 @@ static int64_t file_call(struct user_syscall_state *s,uint64_t nr,uint64_t a,uin
         if(!c)return 0; // zero-length writes never change length or offset
         unsigned offset=(h->access&NINJA_OPEN_APPEND)?len:h->offset;
         if(offset>USER_FILE_CAPACITY||c>USER_FILE_CAPACITY-offset)return -NINJA_ENOSPC;
-        if(!user_copy(s->image,b,f->ram+offset,(size_t)c,0))return -NINJA_EFAULT;
+        uint8_t *ram=writable_data(f,h->file);
+        if(!user_copy(s->image,b,ram+offset,(size_t)c,0))return -NINJA_EFAULT;
         // Successful write only: fill a bounded sparse gap without exposing stale data.
-        for(unsigned j=len;j<offset;j++)f->ram[j]=0;
+        for(unsigned j=len;j<offset;j++)ram[j]=0;
         h->offset=offset+(unsigned)c;
-        if(h->offset>f->length)f->length=h->offset;
+        if(h->offset>len)*writable_length(f,h->file)=h->offset;
         return (int64_t)c;
     }
     default:return -NINJA_ENOSYS;
@@ -157,7 +215,7 @@ int64_t user_syscall_dispatch(struct user_syscall_state *s,uint64_t nr,
         if(b!=sizeof(info))return -NINJA_EINVAL;
         return user_copy(s->image,a,(uint8_t *)&info,sizeof(info),1)?(int64_t)sizeof(info):-NINJA_EFAULT;
     }
-    case NINJA_SYS_OPEN:case NINJA_SYS_CLOSE:case NINJA_SYS_SEEK:case NINJA_SYS_FSTAT:
+    case NINJA_SYS_OPEN:case NINJA_SYS_CLOSE:case NINJA_SYS_SEEK:case NINJA_SYS_FSTAT:case NINJA_SYS_UNLINK:
         return file_call(s,nr,a,b,c);
     case NINJA_SYS_WRITE:
         if(a>=2)return s->files?file_call(s,nr,a,b,c):-NINJA_EBADF;

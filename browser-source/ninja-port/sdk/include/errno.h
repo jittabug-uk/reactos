@@ -19,6 +19,7 @@ int *ninja_errno_location(void);
 #define EACCES 13
 #define EFAULT 14
 #define EBUSY 16
+#define EEXIST 17
 #define EINVAL 22
 #define EMFILE 24
 #define ENOSPC 28
