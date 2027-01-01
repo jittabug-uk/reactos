@@ -57,7 +57,7 @@ static int make_plan(const uint8_t *f,size_t n,struct plan *p){
 }
 /* Restricted fixed-base and relocatable PE32+ profiles. The paired fixture admits one
  * no-entry DLL and bounded named imports; unsupported directories remain refused. */
-#define PE_DLL_BASE (USER_IMAGE_BASE+UINT64_C(0x80000))
+#define PE_DLL_BASE USER_IMAGE_WIN_DLL
 enum pe_kind { PE_STATIC, PE_IMPORT, PE_DLL, PE_RELOC, PE_IMPORT_RELOC };
 struct pe_dirs {uint64_t rva[16],size[16],preferred;};
 static int make_pe_plan(const uint8_t *f,size_t n,struct plan *p,
@@ -160,7 +160,7 @@ static int pe_name(const uint8_t *f,const struct plan *p,uint64_t base,
     return 0;
 }
 #define PE_MAX_IMPORTS 16u
-struct pe_bindings {unsigned count;uint64_t iat[PE_MAX_IMPORTS],target[PE_MAX_IMPORTS];};
+struct pe_bindings {unsigned count;uint64_t iat[PE_MAX_IMPORTS],target[PE_MAX_IMPORTS],exports[PE_MAX_IMPORTS];};
 static int pe_allowed_name(const uint8_t *f,const struct plan *p,uint64_t base,uint64_t rva,
                            const char *const *allowed,unsigned count){
     for(unsigned i=0;i<count;i++)if(pe_name(f,p,base,rva,allowed[i]))return (int)i;
@@ -222,6 +222,7 @@ static int pe_bind_named(const uint8_t *exe,const struct plan *ep,const struct p
         bind->iat[i]=USER_IMAGE_BASE+ir+8*i;
         bind->target[i]=exports[name];
     }
+    for(unsigned i=0;i<count;i++)bind->exports[i]=exports[i];
     bind->count=imports;return 1;
 }
 static void clear(uint8_t *p){
@@ -395,6 +396,7 @@ static int stage_pe_named_pair(struct user_image *s,const uint8_t *exe,size_t en
      * No writable user alias is created. */
     for(unsigned j=0;j<bind.count;j++)for(unsigned i=0;i<8;i++)
         ((uint8_t *)alias[j])[i]=(uint8_t)(bind.target[j]>>(8*i));
+    if(allow_reloc)for(unsigned i=0;i<count;i++)s->win_exports[i]=bind.exports[i];
     return 1;
 }
 int user_image_stage_pe_pair(struct user_image *s,const uint8_t *exe,size_t en,
@@ -402,11 +404,21 @@ int user_image_stage_pe_pair(struct user_image *s,const uint8_t *exe,size_t en,
     static const char *const symbols[]={"NinjaProbeAdd"};
     return stage_pe_named_pair(s,exe,en,dll,dn,a,"ninjaprobe.dll",symbols,1,0);
 }
+static const char *const win_symbols[]={"GetCurrentProcessId","GetCurrentThreadId","ExitProcess","VirtualAlloc","VirtualFree","GetLastError","CreateFileW","ReadFile","WriteFile","CloseHandle","GetModuleHandleW","GetProcAddress","GetCommandLineW","SetLastError"};
+_Static_assert(sizeof(win_symbols)/sizeof(*win_symbols)==USER_IMAGE_WIN_EXPORTS,"export count");
 int user_image_stage_winapi_pair(struct user_image *s,const uint8_t *exe,size_t en,
         const uint8_t *dll,size_t dn,const struct user_allocator *a){
-    static const char *const symbols[]={"GetCurrentProcessId","GetCurrentThreadId","ExitProcess","VirtualAlloc","VirtualFree","GetLastError","CreateFileW","ReadFile","WriteFile","CloseHandle"};
-    if(!stage_pe_named_pair(s,exe,en,dll,dn,a,"kernel32.dll",symbols,10,1))return 0;
+    if(!stage_pe_named_pair(s,exe,en,dll,dn,a,"kernel32.dll",win_symbols,USER_IMAGE_WIN_EXPORTS,1))return 0;
     s->winapi=1;return 1;
+}
+uint64_t user_image_win_export(const struct user_image *s,const char *name){
+    if(!s||!s->ready||!s->win_environment||!name)return 0;
+    for(unsigned i=0;i<USER_IMAGE_WIN_EXPORTS;i++){
+        unsigned j=0;
+        while(name[j]&&name[j]==win_symbols[i][j])j++;
+        if(!name[j]&&!win_symbols[i][j])return s->win_exports[i];
+    }
+    return 0;
 }
 /* Windows x64 TEB/PEB prefixes only, not complete Windows structures.
  * Reuse the two reserved RW/NX pages exclusively in a private Win32 image.

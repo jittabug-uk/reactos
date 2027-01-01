@@ -77,3 +77,24 @@ CloseHandle:
     mov $NINJA_SYS_WIN_CLOSE,%eax
     int $0x80
     ret
+
+.global GetModuleHandleW
+GetModuleHandleW:
+    mov $NINJA_SYS_WIN_MODULE,%eax
+    int $0x80
+    ret
+.global GetProcAddress
+GetProcAddress:
+    mov $NINJA_SYS_WIN_PROC,%eax
+    int $0x80
+    ret
+.global GetCommandLineW
+GetCommandLineW:
+    mov %gs:0x60,%rax
+    mov 0x20(%rax),%rax
+    mov 0x78(%rax),%rax
+    ret
+.global SetLastError
+SetLastError:
+    mov %ecx,%gs:0x68
+    ret

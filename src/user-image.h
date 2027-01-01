@@ -19,6 +19,8 @@
 #define USER_IMAGE_TLS_BASE (USER_IMAGE_HEAP_END+USER_IMAGE_PAGE)
 #define USER_IMAGE_WIN_TEB USER_IMAGE_TLS_BASE
 #define USER_IMAGE_WIN_PEB (USER_IMAGE_TLS_BASE+USER_IMAGE_PAGE)
+#define USER_IMAGE_WIN_DLL (USER_IMAGE_BASE+UINT64_C(0x80000))
+#define USER_IMAGE_WIN_EXPORTS 14u
 #define USER_IMAGE_HEAP_CONT UINT16_MAX
 #define USER_IMAGE_MAX_PAGES 256u
 #define USER_IMAGE_MAX_FRAMES (320u + USER_IMAGE_HEAP_PAGES + 8u)
@@ -43,6 +45,7 @@ struct user_image {
     uint64_t root,entry,stack_top;
     int ready;
     int winapi,win_environment;
+    uint64_t win_exports[USER_IMAGE_WIN_EXPORTS];
     uint16_t heap_runs[USER_IMAGE_HEAP_PAGES];
     int heap_failed;
     void (*invalidate)(uint64_t va);
@@ -65,6 +68,7 @@ int user_image_stage_pe_pair(struct user_image *image,const uint8_t *exe,size_t 
 /* Whitelisted test Win32 imports from our narrow Kernel32 process bridge. */
 int user_image_stage_winapi_pair(struct user_image *image,const uint8_t *exe,size_t exe_length,
                                  const uint8_t *dll,size_t dll_length,const struct user_allocator *allocator);
+uint64_t user_image_win_export(const struct user_image *image,const char *name);
 /* Initialize the limited x64 TEB/PEB prefix for a dormant, single-thread Win32 fixture. */
 int user_image_win_environment(struct user_image *image,uint64_t pid,uint64_t tid,
                                const char *path,const char *command_line);

@@ -340,3 +340,44 @@ uint64_t user_win_file_call(struct user_syscall_state *s,uint64_t nr,uint64_t a,
     for(unsigned i=0;i<4;i++)((uint8_t *)teb)[0x68+i]=(uint8_t)(error>>(8*i));
     return failure;
 }
+
+/* Narrow process-local module discovery. Never trust user-writable PEB
+ * module entries or caller-provided export tables for a callable address. */
+uint64_t user_win_module_call(struct user_syscall_state *s,uint64_t nr,uint64_t a,uint64_t b){
+    if(!s||!s->image||!s->image->win_environment)return 0;
+    struct user_image *im=s->image;
+    uint64_t pte;const uint8_t *teb;
+    if(!user_image_lookup(im,USER_IMAGE_WIN_TEB,&pte,&teb)||!(pte&USER_IMAGE_PTE_WRITE))return 0;
+    unsigned error=126; /* ERROR_MOD_NOT_FOUND */
+    if(nr==NINJA_SYS_WIN_MODULE){
+        if(!a)return USER_IMAGE_BASE;
+        static const char name[]="kernel32.dll";
+        unsigned i;
+        for(i=0;i<sizeof(name);i++){
+            uint8_t w[2];
+            if(a>UINT64_MAX-2*i||!user_copy(im,a+2*i,w,2,0)){error=998;break;}
+            unsigned c=w[0];if(c>='A'&&c<='Z')c+=32;
+            if(w[1]||c!=(uint8_t)name[i])break;
+        }
+        if(i==sizeof(name))return USER_IMAGE_WIN_DLL;
+    }else if(nr==NINJA_SYS_WIN_PROC&&a==USER_IMAGE_WIN_DLL){
+        error=127; /* ERROR_PROC_NOT_FOUND: including unsupported ordinal lookups */
+        if(b>65535){
+            char name[64];unsigned i;
+            for(i=0;i<sizeof(name);i++){
+                uint8_t c;
+                if(b>UINT64_MAX-i||!user_copy(im,b+i,&c,1,0)){error=998;break;}
+                name[i]=(char)c;
+                if(!c){
+                    uint64_t address=user_image_win_export(im,name);
+                    const uint8_t *code;
+                    if(address&&user_image_lookup(im,address,&pte,&code)&&
+                       (pte&(USER_IMAGE_PTE_NX|7))==5)return address;
+                    break;
+                }
+            }
+        }
+    }
+    for(unsigned i=0;i<4;i++)((uint8_t *)teb)[0x68+i]=(uint8_t)(error>>(8*i));
+    return 0;
+}

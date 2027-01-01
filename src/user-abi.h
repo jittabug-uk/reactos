@@ -28,6 +28,8 @@
 #define NINJA_SYS_WIN_READ 21
 #define NINJA_SYS_WIN_WRITE 22
 #define NINJA_SYS_WIN_CLOSE 23
+#define NINJA_SYS_WIN_MODULE 24
+#define NINJA_SYS_WIN_PROC 25
 /* Anonymous RW/NX heap geometry for ABI v1. */
 #define NINJA_ABI_PAGE_SIZE 4096u
 #define NINJA_HEAP_MAX_PAGES 1024u

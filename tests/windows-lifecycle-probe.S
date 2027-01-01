@@ -68,6 +68,46 @@ windows_lifecycle_entry:
     cmp %gs:0x10,%rsp
     jb bad_env
     sub $40,%rsp
+    call *__imp_GetCommandLineW(%rip)
+    cmpw $'w',(%rax)
+    jne bad_env
+    cmpw $0,78(%rax)
+    jne bad_env
+    xor %ecx,%ecx
+    call *__imp_GetModuleHandleW(%rip)
+    cmpw $0x5a4d,(%rax)
+    jne bad_env
+    mov %rax,%r12
+    lea module_name(%rip),%rcx
+    call *__imp_GetModuleHandleW(%rip)
+    sub %r12,%rax
+    cmp $0x80000,%rax
+    jne bad_env
+    add %r12,%rax
+    mov %rax,%r12
+    mov %r12,%rcx
+    lea dynamic_name(%rip),%rdx
+    call *__imp_GetProcAddress(%rip)
+    test %rax,%rax
+    jz bad_env
+    cmp __imp_GetCurrentProcessId(%rip),%rax
+    jne bad_env
+    call *%rax
+    cmp %gs:0x40,%eax
+    jne bad_env
+    mov $1234,%ecx
+    call *__imp_SetLastError(%rip)
+    call *__imp_GetLastError(%rip)
+    cmp $1234,%eax
+    jne bad_env
+    mov %r12,%rcx
+    lea unknown_name(%rip),%rdx
+    call *__imp_GetProcAddress(%rip)
+    test %rax,%rax
+    jnz bad_env
+    call *__imp_GetLastError(%rip)
+    cmp $127,%eax
+    jne bad_env
     call *__imp_GetCurrentProcessId(%rip)
     cmp %gs:0x40,%eax
     jne bad_env
@@ -219,3 +259,9 @@ bad_env:
 .balign 2
 file_path:
 .short 67,58,92,78,105,110,106,97,92,119,105,110,112,114,111,98,101,46,116,120,116,0
+
+.balign 2
+module_name:
+.short 75,69,82,78,69,76,51,50,46,68,76,76,0
+dynamic_name: .asciz "GetCurrentProcessId"
+unknown_name: .asciz "NotAnExport"

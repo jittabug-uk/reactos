@@ -123,6 +123,9 @@ int user_tasks_call(struct user_tasks *t,struct syscall_frame *f){
     if(!t||t->current>=USER_TASK_COUNT)return -1;
     struct user_task *p=&t->task[t->current];
     if(p->state!=TASK_RUNNING||!frame_valid(p->calls.image,f,p->stack_top))return -1;
+    if(f->rax==NINJA_SYS_WIN_MODULE||f->rax==NINJA_SYS_WIN_PROC){
+        f->rax=user_win_module_call(&p->calls,f->rax,f->rcx,f->rdx);return 0;
+    }
     if(f->rax>=NINJA_SYS_WIN_CREATE&&f->rax<=NINJA_SYS_WIN_CLOSE){
         f->rax=user_win_file_call(&p->calls,f->rax,f->rcx,f->rdx,f->r8,f->r9,f->rsp);return 0;
     }

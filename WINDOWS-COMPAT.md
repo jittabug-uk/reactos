@@ -292,3 +292,20 @@ and allocation rollback. Existing disk execution and persistence QEMU
 gates now exercise this same relocated writer fixture. This is still a
 restricted one-module, reviewed-fixture profile, not general ASLR or
 arbitrary third-party Windows application execution.
+
+## Runtime module and API discovery
+
+The original kernel32 bridge exports 14 functions. GetModuleHandleW
+supports NULL (main executable) or the case-insensitive kernel32.dll
+basename. GetProcAddress resolves supported case-sensitive named exports
+from the already validated kernel32 export table, retained in the
+kernel-owned image object; it never trusts a user-writable PEB module
+list or caller-controlled export table. Unsupported modules and ordinals
+fail, malformed user pointers are checked, and returned addresses must
+still be user RX. GetCommandLineW returns the private process parameter
+string, and SetLastError updates the calling TEB. The genuine lifecycle
+EXE imports all fourteen, dynamically calls a resolved function, checks
+the command line, and verifies error handling. Host tests exercise
+module/ordinal/name/pointer errors and a corrupted PEB module pointer.
+This is initial runtime discovery, not LoadLibrary, ordinal exports,
+a full loader, or general third-party application execution.

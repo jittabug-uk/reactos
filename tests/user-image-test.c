@@ -154,7 +154,7 @@ static int test_windows_pair(uint8_t *f,uint8_t *bad,size_t n,const char *dllpat
     size_t exp=file_rva(dll,rd(dll+doff+112,4)),eat=file_rva(dll,rd(dll+exp+28,4));
     uint64_t fn=fixture_export(dll,exp,api?"GetCurrentProcessId":"NinjaProbeAdd"),module=USER_IMAGE_BASE+0x80000;
     unsigned imports=(unsigned)(rd(f+eo+116+12*8,4)/8-1);
-    assert(imports==(api==2?10u:api==3?4u:1u));
+    assert(imports==(api==2?14u:api==3?4u:1u));
     reset(N);assert(!user_image_stage_pe(&image,f,n,&a)&&!pool.calls);
     reset(N);assert(!wrong(&image,f,n,dll,dn,&a)&&!pool.calls);
     reset(N);assert(stage(&image,f,n,dll,dn,&a));
@@ -253,6 +253,36 @@ static int test_windows_pair(uint8_t *f,uint8_t *bad,size_t n,const char *dllpat
                 struct user_image *im=i?&other:&image;
                 uint64_t pte;const uint8_t *b,*teb;
                 assert(user_image_lookup(im,USER_IMAGE_WIN_TEB,&pte,&teb));
+                /* Module discovery is checked against kernel-owned export addresses. */
+                frame.rax=NINJA_SYS_WIN_MODULE;frame.rcx=0;
+                assert(!user_tasks_call(&t,&frame)&&frame.rax==USER_IMAGE_BASE);
+                uint64_t scratch=USER_IMAGE_WIN_PEB+0xa00;
+                const uint8_t *w;assert(user_image_lookup(im,scratch,&pte,&w)&&(pte&(USER_IMAGE_PTE_NX|7))==(USER_IMAGE_PTE_NX|7));
+                const char *name="KERNEL32.DLL";
+                for(unsigned j=0;j<=strlen(name);j++){((uint8_t *)w)[2*j]=name[j];((uint8_t *)w)[2*j+1]=0;}
+                frame.rax=NINJA_SYS_WIN_MODULE;frame.rcx=scratch;
+                assert(!user_tasks_call(&t,&frame)&&frame.rax==module);
+                frame.rax=NINJA_SYS_WIN_MODULE;frame.rcx=USER_IMAGE_LIMIT-1;
+                assert(!user_tasks_call(&t,&frame)&&!frame.rax&&rd(teb+0x68,4)==998);
+                frame.rax=NINJA_SYS_WIN_PROC;frame.rcx=module;frame.rdx=scratch;
+                memcpy((uint8_t *)w,"SetLastError",13);
+                assert(!user_tasks_call(&t,&frame)&&frame.rax==module+fixture_export(dll,exp,"SetLastError"));
+                /* User-writable PEB module address cannot redirect the resolver. */
+                const uint8_t *slot;assert(user_image_lookup(im,USER_IMAGE_WIN_PEB+0x330,&pte,&slot));
+                uint8_t *module_slot=(uint8_t *)slot;
+                wr(module_slot,USER_IMAGE_HEAP_BASE,8);
+                frame.rax=NINJA_SYS_WIN_PROC;
+                assert(!user_tasks_call(&t,&frame)&&frame.rax==module+fixture_export(dll,exp,"SetLastError"));
+                wr(module_slot,module,8);
+                frame.rax=NINJA_SYS_WIN_PROC;frame.rcx=USER_IMAGE_BASE;
+                assert(!user_tasks_call(&t,&frame)&&!frame.rax&&rd(teb+0x68,4)==126);
+                frame.rax=NINJA_SYS_WIN_PROC;frame.rcx=module;frame.rdx=1;
+                assert(!user_tasks_call(&t,&frame)&&!frame.rax&&rd(teb+0x68,4)==127);
+                frame.rax=NINJA_SYS_WIN_PROC;frame.rdx=scratch;
+                memcpy((uint8_t *)w,"setLastError",13);
+                assert(!user_tasks_call(&t,&frame)&&!frame.rax&&rd(teb+0x68,4)==127);
+                frame.rax=NINJA_SYS_WIN_PROC;frame.rdx=USER_IMAGE_LIMIT;
+                assert(!user_tasks_call(&t,&frame)&&!frame.rax&&rd(teb+0x68,4)==998);
                 frame.rax=NINJA_SYS_WIN_ALLOC;frame.rdi=0;frame.rsi=4097;frame.rdx=0x3000;frame.r10=0x40;
                 assert(!user_tasks_call(&t,&frame)&&!frame.rax&&rd(teb+0x68,4)==87);
                 frame.rax=NINJA_SYS_WIN_ALLOC;frame.r10=4;frame.rsi=UINT64_MAX;
@@ -393,7 +423,7 @@ static int test_windows_pair(uint8_t *f,uint8_t *bad,size_t n,const char *dllpat
     }
 #undef BADPAIR
     free(dll);free(dbad);
-    puts(api==3?"PASS: genuine disk fixture four Win32 imports, image geometry, protected IAT and rollback":api==2?"PASS: ten genuine Win32 imports, PID/TID, guarded memory allocation/release and process exit":api?"PASS: genuine Kernel32 GetCurrentProcessId import, two process contexts, RO/NX IAT and negative cases":
+    puts(api==3?"PASS: genuine disk fixture four Win32 imports, image geometry, protected IAT and rollback":api==2?"PASS: 14 genuine Win32 imports, PID/TID, guarded memory allocation/release and process exit":api?"PASS: genuine Kernel32 GetCurrentProcessId import, two process contexts, RO/NX IAT and negative cases":
              "PASS: genuine PE32+ DLL named import bound to RX export; IAT RO/NX, malformed tables and allocation rollback");
     return 0;
 }
