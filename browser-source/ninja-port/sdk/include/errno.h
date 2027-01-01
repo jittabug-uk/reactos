@@ -9,6 +9,7 @@ int *ninja_errno_location(void);
 }
 #endif
 #define errno (*ninja_errno_location())
+#define EPERM 1
 #define ENOENT 2
 #define ESRCH 3
 #define EINTR 4
@@ -21,5 +22,6 @@ int *ninja_errno_location(void);
 #define EINVAL 22
 #define EMFILE 24
 #define ENOSPC 28
+#define EDEADLK 35
 #define ENOSYS 38
 #endif

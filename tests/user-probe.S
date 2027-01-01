@@ -386,6 +386,9 @@ _start:
     movq %xmm0,%rax
     cmp $99,%rax
     jne .Llife_fail
+    call helium_thread_probe
+    test %eax,%eax
+    jne .Llife_fail
     mov $0x126,%edi
     mov $NINJA_SYS_EXIT,%eax
     int $0x80

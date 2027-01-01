@@ -411,3 +411,25 @@ device, localization, wide-character conversion, exceptions/RTTI and
 unwinding remain unavailable. The SDK remove() explicitly returns ENOSYS.
 No networking/DMA code changed. Do not mark Helium or the hosted library
 complete until its actual dependencies link and native execution passes.
+
+## Native cooperative C++ threading adapter
+
+The SDK now exposes native thread start/join, identity and yield,
+an acquire/release owner-checked mutex, and a single-waiter condition
+variable. The AMD64 entry trampoline adjusts the kernel's fresh-stack
+convention to the SysV C++ call ABI. The parent keeps its thread object
+alive until join; the child stores a pointer result and explicitly exits
+through the native syscall. The native boot fixture adds a third worker
+after the existing two lifecycle checks: it contends on the parent's
+mutex, verifies wrong-owner rejection, waits cooperatively, signals the
+parent's condition, returns its argument and joins. The kernel verifies
+the exact eight context switches, five next-thread ID and final state.
+
+A host test executes the same synchronization code across real host
+threads for 100 contended wait/notify cycles; only gettid/yield are
+adapted. The trusted ring-3 ELF and existing loader/allocator tests
+are independent regression gates. The ring-3 test is not claimed
+executed until the QEMU boot jobs pass. This is a cooperative, one-child
+thread API, not POSIX pthread nor full std::thread/std::mutex support.
+Timed waits, TLS destructors, preemptive/SMP operation, additional
+threads, and libc++ integration remain outstanding.
