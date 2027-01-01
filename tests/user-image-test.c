@@ -191,11 +191,43 @@ int main(int argc,char **argv){
     assert(FILECALL(NINJA_SYS_CLOSE,fd,0,0)==0);
     assert(FILECALL(NINJA_SYS_OPEN,path,12,3)==7);
     assert(FILECALL(NINJA_SYS_SEEK,fd,0,0)==-NINJA_EBADF);
+    /* No truncation on invalid rights or exhausted handle table. */
+    assert(FILECALL(NINJA_SYS_OPEN,path,12,NINJA_OPEN_READ|NINJA_OPEN_TRUNC)==-NINJA_EINVAL);
+    assert(FILECALL(NINJA_SYS_OPEN,path,12,NINJA_OPEN_WRITE|NINJA_OPEN_TRUNC)==-NINJA_EMFILE);
+    assert(files.length==512);
+    assert(FILECALL(NINJA_SYS_SEEK,7,400,0)==400);
+    assert(FILECALL(NINJA_SYS_CLOSE,5,0,0)==0);
+    assert(FILECALL(NINJA_SYS_CLOSE,6,0,0)==0);
+    assert(FILECALL(NINJA_SYS_OPEN,path,12,3|NINJA_OPEN_TRUNC)==8);
+    assert(!files.length);
+    for(unsigned i=0;i<USER_FILE_CAPACITY;i++)assert(!files.ram[i]);
+    /* A descriptor beyond the new end stays there, observes EOF, and can
+       create a zero-filled gap; failed and zero-length writes do not extend. */
+    assert(FILECALL(NINJA_SYS_SEEK,7,0,1)==400);
+    assert(FILECALL(NINJA_SYS_READ,7,rw,1)==0);
+    assert(FILECALL(NINJA_SYS_WRITE,7,0,0)==0&&!files.length);
+    assert(FILECALL(NINJA_SYS_WRITE,7,USER_IMAGE_LIMIT-1,2)==-NINJA_EFAULT&&!files.length);
+    assert(FILECALL(NINJA_SYS_WRITE,7,ro,1)==1&&files.length==401);
+    for(unsigned i=0;i<400;i++)assert(!files.ram[i]);
+    assert(files.ram[400]=='N');
+    assert(FILECALL(NINJA_SYS_OPEN,path,12,3|NINJA_OPEN_APPEND)==9);
+    assert(FILECALL(NINJA_SYS_SEEK,9,0,0)==0);
+    assert(FILECALL(NINJA_SYS_WRITE,9,USER_IMAGE_LIMIT-1,2)==-NINJA_EFAULT);
+    assert(FILECALL(NINJA_SYS_SEEK,9,0,1)==0&&files.length==401);
+    assert(FILECALL(NINJA_SYS_WRITE,9,ro+1,1)==1&&files.length==402);
+    assert(files.ram[401]=='I');
+    assert(FILECALL(NINJA_SYS_SEEK,9,0,0)==0);
+    assert(FILECALL(NINJA_SYS_WRITE,9,ro+2,1)==1&&files.length==403);
+    assert(files.ram[402]=='N');
+    assert(FILECALL(NINJA_SYS_SEEK,9,513,0)==-NINJA_EINVAL);
+    assert(FILECALL(NINJA_SYS_FSTAT,9,rw+256,NINJA_FILE_STAT_SIZE)==16);
+    assert(rd(lookup(rw+256,USER_IMAGE_PTE_NX|7),8)==403);
+    assert(rd(lookup(rw+264,USER_IMAGE_PTE_NX|7),8)==3);
     user_syscall_init(&sc,&image);
     user_files_init(&files,&image);
     assert(!files.length&&!files.handle[0].id);
     #undef FILECALL
-    puts("PASS: process file handles, path and rights checks, EOF, independent offsets, bounds, descriptor exhaustion and stale handles");
+    puts("PASS: process file handles, path and rights checks, EOF, independent offsets, bounds, descriptor exhaustion, stale handles, truncate/append and sparse gaps");
     struct user_tasks t;
     assert(!user_tasks_init(&t,&image,&image));
     uint64_t save=other.frames[1].phys;

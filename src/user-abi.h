@@ -25,6 +25,9 @@
 #define NINJA_HEAP_MAX_PAGES 1024u
 #define NINJA_OPEN_READ 1
 #define NINJA_OPEN_WRITE 2
+/* Optional flags for fixed, writable RAM objects only. */
+#define NINJA_OPEN_TRUNC 0x10
+#define NINJA_OPEN_APPEND 0x20
 #define NINJA_FILE_STAT_SIZE 16
 #define NINJA_ENOENT 2
 #define NINJA_EACCES 13

@@ -452,3 +452,20 @@ service is limited to two named objects, with 512 bytes of writable RAM;
 creation, append, truncation, directory traversal, persistent storage,
 formatted I/O, buffering, and libc++ filesystem/iostream integration
 remain unsupported. Native execution requires a passing QEMU boot job.
+
+## Bounded RAM file update modes
+
+The fixed writable RAM object now supports native truncate-on-open and
+append-on-write, and bounded sparse seeks to its 512-byte capacity.
+The SDK exposes O_TRUNC/O_APPEND and stdio w/w+/a/a+ (including binary
+spellings). Append selects the current end on every write, even after a
+seek; truncation clears all old bytes only after allocating a valid
+handle. Other open offsets survive truncation. Reads beyond the new end
+return EOF, zero-length or failed writes do not extend the file, and
+successful sparse writes zero-fill the gap. Boot data remains read-only.
+Tests cover handle exhaustion without truncation, partial/failed copies,
+old offsets, zero-fill, append after seek, and stream-level round trips.
+
+This extends the existing sandbox object only: O_CREAT, arbitrary file
+names, directories, persistent storage and C++ filesystem/iostream
+remain unimplemented. It does not provide a general POSIX filesystem.

@@ -31,5 +31,5 @@ int main(){
     assert(close(b)==0&&close(r)==0);
     assert(helium_stream_probe()==0);
     assert(unlink(boot)==0&&unlink(ram)==0);
-    puts("PASS: native stream wrapper, partial items, 256-byte chunks, EOF/seek, read-only error, unsupported mode, overflow");
+    puts("PASS: native stream wrapper, partial items, 256-byte chunks, EOF/seek, read-only error, append, truncation, sparse gap, overflow");
 }

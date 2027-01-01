@@ -1,5 +1,5 @@
 // Native unbuffered streams over the bounded Ninja file service.
-// Creation, truncation, and append are not implemented by this service.
+// Write and append modes operate on the existing fixed RAM object only.
 #include <stdio.h>
 #include <stdlib.h>
 #include <fcntl.h>
@@ -39,11 +39,18 @@ extern "C" FILE *fopen(const char *path,const char *mode){
     int flags;
     if(equal(mode,"r")||equal(mode,"rb"))flags=O_RDONLY;
     else if(equal(mode,"r+")||equal(mode,"rb+")||equal(mode,"r+b"))flags=O_RDWR;
-    else {errno=(*mode=='w'||*mode=='a')?ENOSYS:EINVAL;return nullptr;}
+    else if(equal(mode,"w")||equal(mode,"wb"))flags=O_WRONLY|O_TRUNC;
+    else if(equal(mode,"w+")||equal(mode,"wb+")||equal(mode,"w+b"))flags=O_RDWR|O_TRUNC;
+    else if(equal(mode,"a")||equal(mode,"ab"))flags=O_WRONLY|O_APPEND;
+    else if(equal(mode,"a+")||equal(mode,"ab+")||equal(mode,"a+b"))flags=O_RDWR|O_APPEND;
+    else {errno=EINVAL;return nullptr;}
     auto *f=static_cast<FILE *>(malloc(sizeof(FILE)));
     if(!f)return nullptr;
     int fd=open(path,flags);
     if(fd<0){int saved=errno;free(f);errno=saved;return nullptr;}
+    if(flags==(O_WRONLY|O_APPEND)&&lseek(fd,0,SEEK_END)<0){
+        int saved=errno;close(fd);free(f);errno=saved;return nullptr;
+    }
     *f={fd,false,false};
     return f;
 }

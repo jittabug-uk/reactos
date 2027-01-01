@@ -62,7 +62,10 @@ static int64_t file_call(struct user_syscall_state *s,uint64_t nr,uint64_t a,uin
     if(!f||f->owner!=s->image||!(s->features&NINJA_FEATURE_FILES))return -NINJA_ENOSYS;
     if(nr==NINJA_SYS_OPEN){
         uint8_t path[32];unsigned file;
-        if(!b||b>sizeof(path)||!c||(c&~UINT64_C(3)))return -NINJA_EINVAL;
+        const uint64_t rights=NINJA_OPEN_READ|NINJA_OPEN_WRITE;
+        const uint64_t options=NINJA_OPEN_TRUNC|NINJA_OPEN_APPEND;
+        if(!b||b>sizeof(path)||!(c&rights)||(c&~(rights|options))||
+           ((c&options)&&!(c&NINJA_OPEN_WRITE)))return -NINJA_EINVAL;
         if(!user_copy(s->image,a,path,(size_t)b,0))return -NINJA_EFAULT;
         if(path_equal(path,b,"/boot/abi",9))file=0;
         else if(path_equal(path,b,"/tmp/runtime",12))file=1;
@@ -70,7 +73,14 @@ static int64_t file_call(struct user_syscall_state *s,uint64_t nr,uint64_t a,uin
         if(!file&&(c&NINJA_OPEN_WRITE))return -NINJA_EACCES;
         for(unsigned i=0;i<USER_FILE_SLOTS;i++)if(!f->handle[i].id){
             if(f->next_id>INT32_MAX)return -NINJA_EMFILE;
-            f->handle[i]=(struct user_file_handle){f->next_id++,file,(unsigned)c,0};
+            /* No mutation until a valid path, rights and free descriptor are proven.
+             * Other open descriptors keep their independent offsets. */
+            if(c&NINJA_OPEN_TRUNC){
+                for(unsigned j=0;j<USER_FILE_CAPACITY;j++)f->ram[j]=0;
+                f->length=0;
+            }
+            f->handle[i]=(struct user_file_handle){f->next_id++,file,
+                (unsigned)(c&~NINJA_OPEN_TRUNC),0};
             return (int64_t)f->handle[i].id;
         }
         return -NINJA_EMFILE;
@@ -90,13 +100,14 @@ static int64_t file_call(struct user_syscall_state *s,uint64_t nr,uint64_t a,uin
             if(magnitude>base)return -NINJA_EINVAL;
             h->offset=base-(unsigned)magnitude;
         }else{
-            if(b>len-base)return -NINJA_EINVAL;
+            unsigned limit=h->file?USER_FILE_CAPACITY:len;
+            if(base>limit||b>limit-base)return -NINJA_EINVAL;
             h->offset=base+(unsigned)b;
         }
         return h->offset;
     }
     case NINJA_SYS_FSTAT:{
-        struct ninja_file_stat stat={len,h->access};
+        struct ninja_file_stat stat={len,h->access&(NINJA_OPEN_READ|NINJA_OPEN_WRITE)};
         if(c!=sizeof(stat))return -NINJA_EINVAL;
         return user_copy(s->image,b,(uint8_t *)&stat,sizeof(stat),1)?
             (int64_t)sizeof(stat):-NINJA_EFAULT;
@@ -104,18 +115,24 @@ static int64_t file_call(struct user_syscall_state *s,uint64_t nr,uint64_t a,uin
     case NINJA_SYS_READ:{
         if(!(h->access&NINJA_OPEN_READ))return -NINJA_EACCES;
         if(c>NINJA_IO_LIMIT)return -NINJA_EINVAL;
-        size_t n=len-h->offset;if(n>c)n=(size_t)c;
+        size_t n=h->offset<len?len-h->offset:0;if(n>c)n=(size_t)c;
         const uint8_t *data=h->file?f->ram:boot_file;
-        if(!user_copy(s->image,b,(uint8_t *)(data+h->offset),n,1))return -NINJA_EFAULT;
+        if(n&&!user_copy(s->image,b,(uint8_t *)(data+h->offset),n,1))return -NINJA_EFAULT;
         h->offset+=(unsigned)n;return (int64_t)n;
     }
-    case NINJA_SYS_WRITE:
+    case NINJA_SYS_WRITE:{
         if(!h->file||!(h->access&NINJA_OPEN_WRITE))return -NINJA_EACCES;
         if(c>NINJA_IO_LIMIT)return -NINJA_EINVAL;
-        if(c>USER_FILE_CAPACITY-h->offset)return -NINJA_ENOSPC;
-        if(!user_copy(s->image,b,f->ram+h->offset,(size_t)c,0))return -NINJA_EFAULT;
-        h->offset+=(unsigned)c;if(h->offset>f->length)f->length=h->offset;
+        if(!c)return 0; // zero-length writes never change length or offset
+        unsigned offset=(h->access&NINJA_OPEN_APPEND)?len:h->offset;
+        if(offset>USER_FILE_CAPACITY||c>USER_FILE_CAPACITY-offset)return -NINJA_ENOSPC;
+        if(!user_copy(s->image,b,f->ram+offset,(size_t)c,0))return -NINJA_EFAULT;
+        // Successful write only: fill a bounded sparse gap without exposing stale data.
+        for(unsigned j=len;j<offset;j++)f->ram[j]=0;
+        h->offset=offset+(unsigned)c;
+        if(h->offset>f->length)f->length=h->offset;
         return (int64_t)c;
+    }
     default:return -NINJA_ENOSYS;
     }
 }
