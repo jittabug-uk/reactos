@@ -10,8 +10,9 @@ extern u64 (*__imp_GetProcAddress)(u64,const char *);
 extern u32 (*__imp_GetCurrentProcessId)(void);
 extern void (*__imp_ExitProcess)(u32);
 extern const u16 *(*__imp_GetCommandLineW)(void);
+extern void (*__imp_RtlMoveMemory)(void *,const void *,u64);
 const u16 name[]={78,84,0},module[]={78,84,68,76,76,46,68,76,76,0};
-const char symbol[]="RtlInitUnicodeString";
+const char symbol[]="RtlInitUnicodeString",move_symbol[]="RtlMoveMemory";
 const u16 *volatile relocated_name=name;
 static u64 gs60(void){u64 p;__asm__("mov %%gs:0x60,%0":"=r"(p));return p;}
 static u64 gs40(void){u64 p;__asm__("mov %%gs:0x40,%0":"=r"(p));return p;}
@@ -33,6 +34,13 @@ void windows_dual_entry(void){
     if(s.length||s.maximum||s.pad||s.buffer)goto fail;
     const u16 *cmd=__imp_GetCommandLineW();
     if(!cmd||cmd!=(const u16 *)read64(read64(peb+0x20)+0x78)||cmd[0]!=119||cmd[1]!=105)goto fail;
+    unsigned char bytes[6]={1,2,3,4,5,6};
+    __imp_RtlMoveMemory(bytes+1,bytes,5);
+    if(bytes[0]!=1||bytes[1]!=1||bytes[2]!=2||bytes[3]!=3||bytes[4]!=4||bytes[5]!=5)goto fail;
+    u64 move=__imp_GetProcAddress(0x100000080000ull,move_symbol);
+    if(move!=(u64)__imp_RtlMoveMemory||move!=__imp_GetProcAddress(h,move_symbol))goto fail;
+    ((void (*)(void *,const void *,u64))move)(bytes,bytes+1,5);
+    if(bytes[0]!=1||bytes[1]!=2||bytes[2]!=3||bytes[3]!=4||bytes[4]!=5||bytes[5]!=5)goto fail;
     u32 pid=__imp_GetCurrentProcessId();
     if(pid!=2||pid!=gs40())goto fail;
     __imp_ExitProcess(0x4e54);

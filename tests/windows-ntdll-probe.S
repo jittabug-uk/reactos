@@ -51,6 +51,32 @@ NinjaDllEntry:
     mov $1,%eax
 5:  ret
 
+/* Original overlap-safe byte copy, Microsoft x64 RCX/RDX/R8 ABI.
+ * Only volatile registers are used; do not alter the direction flag. */
+.global RtlMoveMemory
+RtlMoveMemory:
+    test %r8,%r8
+    jz .Lmove_done
+    cmp %rdx,%rcx
+    je .Lmove_done
+    ja .Lmove_backward
+    xor %r9d,%r9d
+.Lmove_forward:
+    mov (%rdx,%r9),%r10b
+    mov %r10b,(%rcx,%r9)
+    inc %r9
+    cmp %r8,%r9
+    jb .Lmove_forward
+    ret
+.Lmove_backward:
+    dec %r8
+    mov (%rdx,%r8),%r10b
+    mov %r10b,(%rcx,%r8)
+    test %r8,%r8
+    jnz .Lmove_backward
+.Lmove_done:
+    ret
+
 /* A real writable DIR64 pointer and RX absolute operand force DLL
  * relocation before the scan path works. Do not export these data. */
 .data

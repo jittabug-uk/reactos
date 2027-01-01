@@ -186,7 +186,7 @@ static int pe_allowed_name(const uint8_t *f,const struct plan *p,uint64_t base,u
 static int pe_bind_named_at(const uint8_t *exe,const struct plan *ep,const struct pe_dirs *ed,
                          const uint8_t *dll,const struct plan *dp,const struct pe_dirs *dd,
                          const char *module,const char *const *allowed,unsigned count,
-                         struct pe_bindings *bind,unsigned idx,unsigned descriptors,uint64_t dllbase,uint64_t callerbase,int provider_dependencies){
+                         struct pe_bindings *bind,unsigned idx,unsigned descriptors,uint64_t dllbase,uint64_t callerbase,int provider_dependencies,uint64_t forward_target){
     uint64_t er=ed->rva[1],ez=ed->size[1],dr=dd->rva[0],dz=dd->size[0],ts=ed->size[12];
     const uint8_t *imp=pe_view(exe,ep,callerbase,er,ez,PF_R);
     const uint8_t *exp=pe_view(dll,dp,dllbase,dr,dz,PF_R);
@@ -240,10 +240,23 @@ static int pe_bind_named_at(const uint8_t *exe,const struct plan *ep,const struc
         if(name<0||exports[name]||ordinal>=count||(seen_ord&(1u<<ordinal)))return 0;
         seen_ord|=1u<<ordinal;
         uint64_t fn=le(eat+4*ordinal,4);
-        if((fn>=dr&&fn-dr<dz)||!pe_view(dll,dp,dllbase,fn,1,PF_R|PF_X))return 0;
-        exports[name]=dllbase+fn;
+        if(forward_target&&(unsigned)name==USER_IMAGE_WIN_LEGACY_EXPORTS){
+            /* Single explicit edge. Never publish a pointer into the export
+             * string; its destination was validated as leaf NTDLL RX. */
+            static const char fwd[]="ntdll.RtlMoveMemory";
+            if(fn<dr||fn-dr>=dz||sizeof(fwd)>dz-(fn-dr)||
+               !pe_name(dll,dp,dllbase,fn,fwd)||
+               !pe_view(dll,dp,dllbase,fn,sizeof(fwd),PF_R)||
+               pe_overlap(fn,sizeof(fwd),eat_r,4u*count)||
+               pe_overlap(fn,sizeof(fwd),name_r,4u*count)||
+               pe_overlap(fn,sizeof(fwd),ord_r,2u*count))return 0;
+            exports[name]=forward_target;
+        }else{
+            if((fn>=dr&&fn-dr<dz)||!pe_view(dll,dp,dllbase,fn,1,PF_R|PF_X))return 0;
+            exports[name]=dllbase+fn;
+        }
         name_by_ordinal[ordinal]=(unsigned)name;
-        bind->ordinal_targets[ordinal]=dllbase+fn;
+        bind->ordinal_targets[ordinal]=exports[name];
     }
     unsigned seen=0;
     for(unsigned i=0;i<imports;i++){
@@ -281,7 +294,7 @@ static int pe_bind_named(const uint8_t *exe,const struct plan *ep,const struct p
                          const uint8_t *dll,const struct plan *dp,const struct pe_dirs *dd,
                          const char *module,const char *const *allowed,unsigned count,
                          struct pe_bindings *bind,unsigned idx,unsigned descriptors,uint64_t dllbase){
-    return pe_bind_named_at(exe,ep,ed,dll,dp,dd,module,allowed,count,bind,idx,descriptors,dllbase,USER_IMAGE_BASE,0);
+    return pe_bind_named_at(exe,ep,ed,dll,dp,dd,module,allowed,count,bind,idx,descriptors,dllbase,USER_IMAGE_BASE,0,0);
 }
 /* Admit bounded AMD64 RUNTIME_FUNCTION and version-1 UNWIND_INFO
  * without performing an unwind. No handlers, chaining or machine frames.
@@ -530,11 +543,11 @@ int user_image_stage_pe_pair(struct user_image *s,const uint8_t *exe,size_t en,
     static const char *const symbols[]={"NinjaProbeAdd"};
     return stage_pe_named_pair(s,exe,en,dll,dn,a,"ninjaprobe.dll",symbols,1,0,0);
 }
-static const char *const win_symbols[]={"GetCurrentProcessId","GetCurrentThreadId","ExitProcess","VirtualAlloc","VirtualFree","GetLastError","CreateFileW","ReadFile","WriteFile","CloseHandle","GetModuleHandleW","GetProcAddress","GetCommandLineW","SetLastError"};
+static const char *const win_symbols[]={"GetCurrentProcessId","GetCurrentThreadId","ExitProcess","VirtualAlloc","VirtualFree","GetLastError","CreateFileW","ReadFile","WriteFile","CloseHandle","GetModuleHandleW","GetProcAddress","GetCommandLineW","SetLastError","RtlMoveMemory"};
 _Static_assert(sizeof(win_symbols)/sizeof(*win_symbols)==USER_IMAGE_WIN_EXPORTS,"export count");
 int user_image_stage_winapi_pair(struct user_image *s,const uint8_t *exe,size_t en,
         const uint8_t *dll,size_t dn,const struct user_allocator *a){
-    if(!stage_pe_named_pair(s,exe,en,dll,dn,a,"kernel32.dll",win_symbols,USER_IMAGE_WIN_EXPORTS,1,0))return 0;
+    if(!stage_pe_named_pair(s,exe,en,dll,dn,a,"kernel32.dll",win_symbols,USER_IMAGE_WIN_LEGACY_EXPORTS,1,0))return 0;
     s->winapi=1;return 1;
 }
 /* Bounded two-module import graph. All writable-through-kernel IAT slots
@@ -555,7 +568,7 @@ static int pe_disjoint_metadata(const struct pe_bindings *a,const struct pe_bind
 }
 int user_image_stage_winapi_dual(struct user_image *s,const uint8_t *exe,size_t en,
         const uint8_t *kernel32,size_t kn,const uint8_t *ntdll,size_t nn,const struct user_allocator *a){
-    static const char *const nt_symbols[]={"RtlInitUnicodeString"};
+    static const char *const nt_symbols[]={"RtlInitUnicodeString","RtlMoveMemory"};
     struct plan ep,kp,np;struct pe_dirs ed,kd,nd;
     struct pe_bindings kb={0},nb={0},dep={0},all;
     struct pe_fixup fix[PE_MAX_RELOCS],kfix[PE_MAX_RELOCS],nfix[PE_MAX_RELOCS];
@@ -574,8 +587,8 @@ int user_image_stage_winapi_dual(struct user_image *s,const uint8_t *exe,size_t 
         if(!imports||kd.size[1]<20)return 0;
         int nonempty=0;
         for(uint64_t i=0;i<kd.size[1];i++)if(imports[i]){nonempty=1;break;}
-        if(nonempty&&!pe_bind_named_at(kernel32,&kp,&kd,ntdll,&np,&nd,"ntdll.dll",nt_symbols,1,
-            &dep,0,1,USER_IMAGE_WIN_DLL2,PE_DLL_BASE,0))return 0;
+        if(nonempty&&!pe_bind_named_at(kernel32,&kp,&kd,ntdll,&np,&nd,"ntdll.dll",nt_symbols,USER_IMAGE_NT_EXPORTS,
+            &dep,0,1,USER_IMAGE_WIN_DLL2,PE_DLL_BASE,0,0))return 0;
         if(!nonempty&&kd.size[12])return 0;
         if(dep.count){
             uint64_t r=kd.rva[0],z=kd.size[0];
@@ -586,11 +599,15 @@ int user_image_stage_winapi_dual(struct user_image *s,const uint8_t *exe,size_t 
             for(unsigned i=0;i<dep.count;i++)if(pe_overlap(r,z,dep.hint[i],dep.hint_bytes[i]))return 0;
         }
     }else if(kd.size[12])return 0;
-    /* Resolve descriptor order by name, not by linker order. */
-    if(!(pe_bind_named_at(exe,&ep,&ed,kernel32,&kp,&kd,"kernel32.dll",win_symbols,USER_IMAGE_WIN_EXPORTS,&kb,0,2,PE_DLL_BASE,USER_IMAGE_BASE,dep.count!=0)&&
-         pe_bind_named(exe,&ep,&ed,ntdll,&np,&nd,"ntdll.dll",nt_symbols,1,&nb,1,2,USER_IMAGE_WIN_DLL2))&&
-       !(pe_bind_named_at(exe,&ep,&ed,kernel32,&kp,&kd,"kernel32.dll",win_symbols,USER_IMAGE_WIN_EXPORTS,&kb,1,2,PE_DLL_BASE,USER_IMAGE_BASE,dep.count!=0)&&
-         pe_bind_named(exe,&ep,&ed,ntdll,&np,&nd,"ntdll.dll",nt_symbols,1,&nb,0,2,USER_IMAGE_WIN_DLL2)))return 0;
+    /* Resolve the leaf first, independent of descriptor order. All
+     * forwarded targets are taken from its validated RX export map. */
+    unsigned ni=1;
+    if(!pe_bind_named(exe,&ep,&ed,ntdll,&np,&nd,"ntdll.dll",nt_symbols,USER_IMAGE_NT_EXPORTS,&nb,ni,2,USER_IMAGE_WIN_DLL2)){
+        nb=(struct pe_bindings){0};ni=0;
+        if(!pe_bind_named(exe,&ep,&ed,ntdll,&np,&nd,"ntdll.dll",nt_symbols,USER_IMAGE_NT_EXPORTS,&nb,ni,2,USER_IMAGE_WIN_DLL2))return 0;
+    }
+    if(!dep.count||!pe_bind_named_at(exe,&ep,&ed,kernel32,&kp,&kd,"kernel32.dll",win_symbols,USER_IMAGE_WIN_EXPORTS,
+        &kb,1-ni,2,PE_DLL_BASE,USER_IMAGE_BASE,1,nb.exports[1]))return 0;
     if(!pe_disjoint_metadata(&kb,&nb)||kb.count+nb.count>PE_MAX_IMPORTS)return 0;
     if(ed.size[12]){
         uint64_t start=kb.iat_r<nb.iat_r?kb.iat_r:nb.iat_r;
@@ -620,7 +637,9 @@ int user_image_stage_winapi_dual(struct user_image *s,const uint8_t *exe,size_t 
         ((uint8_t *)alias[all.count+j])[i]=(uint8_t)(dep.target[j]>>(8*i));
     s->win_dependency=dep.count!=0;
     for(unsigned i=0;i<USER_IMAGE_WIN_EXPORTS;i++)s->win_exports[i]=kb.exports[i];
-    s->win_nt_export=nb.exports[0];
+    for(unsigned i=0;i<USER_IMAGE_NT_EXPORTS;i++){
+        s->win_nt_exports[i]=nb.exports[i];s->win_nt_ordinal_exports[i]=nb.ordinal_targets[i];
+    }
     s->win_nt_dll_entry=np.entry==USER_IMAGE_WIN_DLL2?0:np.entry;
     s->win_ordinal_base=kb.ordinal_base;s->win_nt_ordinal=nb.ordinal_base;
     for(unsigned i=0;i<USER_IMAGE_WIN_EXPORTS;i++)s->win_ordinal_exports[i]=kb.ordinal_targets[i];
@@ -645,16 +664,20 @@ uint64_t user_image_win_export(const struct user_image *s,const char *name){
     return 0;
 }
 uint64_t user_image_win_nt_export(const struct user_image *s,const char *name){
-    static const char symbol[]="RtlInitUnicodeString";
+    static const char *const symbols[]={"RtlInitUnicodeString","RtlMoveMemory"};
     if(!s||!s->ready||!s->win_environment||!s->win_multi||!name)return 0;
-    unsigned i=0;while(name[i]&&name[i]==symbol[i])i++;
-    return !name[i]&&!symbol[i]?s->win_nt_export:0;
+    for(unsigned n=0;n<USER_IMAGE_NT_EXPORTS;n++){
+        unsigned i=0;while(name[i]&&name[i]==symbols[n][i])i++;
+        if(!name[i]&&!symbols[n][i])return s->win_nt_exports[n];
+    }
+    return 0;
 }
 /* The ordinal is resolved from validated kernel-owned export metadata.
  * Older single-module fixtures deliberately keep their named-only profile. */
 uint64_t user_image_win_ordinal(const struct user_image *s,uint64_t module,uint64_t ordinal){
     if(!s||!s->ready||!s->win_environment||!s->win_multi||!ordinal||ordinal>65535)return 0;
-    if(module==USER_IMAGE_WIN_DLL2)return ordinal==s->win_nt_ordinal?s->win_nt_export:0;
+    if(module==USER_IMAGE_WIN_DLL2)return ordinal>=s->win_nt_ordinal&&ordinal-s->win_nt_ordinal<USER_IMAGE_NT_EXPORTS?
+        s->win_nt_ordinal_exports[ordinal-s->win_nt_ordinal]:0;
     if(module==USER_IMAGE_WIN_DLL&&ordinal>=s->win_ordinal_base&&
        ordinal-s->win_ordinal_base<USER_IMAGE_WIN_EXPORTS)
         return s->win_ordinal_exports[ordinal-s->win_ordinal_base];

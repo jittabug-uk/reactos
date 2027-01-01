@@ -617,12 +617,17 @@ static int test_windows_dual(uint8_t *f,uint8_t *bad,size_t n,const char *kp,con
     assert(!user_threads_init(&tasks,&image));
     assert(!user_thread_session_init(&tasks,&image));
     size_t kl=file_rva(f,rd(f+desc,4));
-    unsigned kc=0;
+    unsigned kc=0,forward_slot=0;
+    uint64_t move_target=USER_IMAGE_WIN_DLL2+fixture_export(nt,ne,"RtlMoveMemory");
+    uint64_t forward_rva=fixture_export(k,ke,"RtlMoveMemory");
+    assert(!strcmp((const char *)k+file_rva(k,forward_rva),"ntdll.RtlMoveMemory"));
     for(;rd(f+kl+8*kc,8);kc++){
         const char *name=(const char *)f+file_rva(f,rd(f+kl+8*kc,8)+2);
-        assert(rd(lookup(USER_IMAGE_BASE+kslot+8*kc,USER_IMAGE_PTE_NX|5),8)==USER_IMAGE_WIN_DLL+fixture_export(k,ke,name));
+        uint64_t expected=USER_IMAGE_WIN_DLL+fixture_export(k,ke,name);
+        if(!strcmp(name,"RtlMoveMemory")){expected=move_target;forward_slot=kc;}
+        assert(rd(lookup(USER_IMAGE_BASE+kslot+8*kc,USER_IMAGE_PTE_NX|5),8)==expected);
     }
-    assert(kc==5);
+    assert(kc==6&&forward_slot);
     assert(rd(lookup(USER_IMAGE_BASE+nslot,USER_IMAGE_PTE_NX|5),8)==USER_IMAGE_WIN_DLL2+fixture_export(nt,ne,"RtlInitUnicodeString"));
     assert(lookup(USER_IMAGE_WIN_DLL2,USER_IMAGE_PTE_NX|5)[0]=='M');
     size_t ko=rd(k+60,4)+24,kdesc=file_rva(k,rd(k+ko+120,4));
@@ -693,10 +698,19 @@ static int test_windows_dual(uint8_t *f,uint8_t *bad,size_t n,const char *kp,con
     assert(user_win_module_call(&calls,NINJA_SYS_WIN_PROC,USER_IMAGE_WIN_DLL2,addr+32)==target);
     assert(!user_win_module_call(&calls,NINJA_SYS_WIN_PROC,USER_IMAGE_WIN_DLL2,1));
     assert(user_win_module_call(&calls,NINJA_SYS_WIN_PROC,USER_IMAGE_WIN_DLL2,7)==target);
-    assert(!user_win_module_call(&calls,NINJA_SYS_WIN_PROC,USER_IMAGE_WIN_DLL2,8));
+    assert(user_win_module_call(&calls,NINJA_SYS_WIN_PROC,USER_IMAGE_WIN_DLL2,8)==move_target);
+    assert(!user_win_module_call(&calls,NINJA_SYS_WIN_PROC,USER_IMAGE_WIN_DLL2,9));
     unsigned kbase=rd(k+ke+16,4);
     assert(user_win_module_call(&calls,NINJA_SYS_WIN_PROC,USER_IMAGE_WIN_DLL,kbase)==USER_IMAGE_WIN_DLL+rd(k+file_rva(k,rd(k+ke+28,4)),4));
     assert(!user_win_module_call(&calls,NINJA_SYS_WIN_PROC,USER_IMAGE_WIN_DLL,addr+32));
+    memcpy(scratch+32,"RtlMoveMemory",sizeof("RtlMoveMemory"));
+    assert(user_win_module_call(&calls,NINJA_SYS_WIN_PROC,USER_IMAGE_WIN_DLL,addr+32)==move_target);
+    assert(user_win_module_call(&calls,NINJA_SYS_WIN_PROC,USER_IMAGE_WIN_DLL2,addr+32)==move_target);
+    /* Locate actual ordinal of the forwarder from its linked EAT. */
+    size_t keat=file_rva(k,rd(k+ke+28,4));
+    unsigned forward_ordinal=0;
+    for(unsigned i=0;i<rd(k+ke+20,4);i++)if(rd(k+keat+4*i,4)==forward_rva)forward_ordinal=kbase+i;
+    assert(forward_ordinal&&user_win_module_call(&calls,NINJA_SYS_WIN_PROC,USER_IMAGE_WIN_DLL,forward_ordinal)==move_target);
     assert(!user_win_module_call(&calls,NINJA_SYS_WIN_MODULE,USER_IMAGE_LIMIT,0));
     assert(user_image_discard(&image));
     for(unsigned i=0;i<frames;i++){
@@ -710,17 +724,33 @@ static int test_windows_dual(uint8_t *f,uint8_t *bad,size_t n,const char *kp,con
     memcpy(bad,f,n);wr(bad+nlookup,ordinal,8);wr(bad+niat,ordinal,8);
     reset(N);assert(user_image_stage_winapi_dual(&image,bad,n,k,kn,nt,nn,&a));assert(user_image_discard(&image));
     for(unsigned i=0;i<3;i++){
-        static const uint64_t wrong[]={UINT64_C(0x8000000000000006),UINT64_C(0x8000000000000008),UINT64_C(0x8000000000010007)};
+        static const uint64_t wrong[]={UINT64_C(0x8000000000000006),UINT64_C(0x8000000000000009),UINT64_C(0x8000000000010007)};
         memcpy(bad,f,n);wr(bad+nlookup,wrong[i],8);wr(bad+niat,wrong[i],8);
         reset(N);assert(!user_image_stage_winapi_dual(&image,bad,n,k,kn,nt,nn,&a)&&!pool.calls);
     }
     memcpy(bad,f,n);wr(bad+nlookup,ordinal,8);wr(bad+niat,ordinal+1,8);
     reset(N);assert(!user_image_stage_winapi_dual(&image,bad,n,k,kn,nt,nn,&a)&&!pool.calls);
+    /* Force a static ordinal import of the forwarded export as well. */
+    memcpy(bad,f,n);
+    size_t forward_iat=file_rva(f,kslot+8*forward_slot);
+    wr(bad+kl+8*forward_slot,UINT64_C(0x8000000000000000)|forward_ordinal,8);
+    wr(bad+forward_iat,UINT64_C(0x8000000000000000)|forward_ordinal,8);
+    reset(N);assert(user_image_stage_winapi_dual(&image,bad,n,k,kn,nt,nn,&a));
+    assert(rd(lookup(USER_IMAGE_BASE+kslot+8*forward_slot,USER_IMAGE_PTE_NX|5),8)==move_target);
+    assert(user_image_discard(&image));
     uint8_t *kbad=malloc(kn);assert(kbad);
     /* A nonempty dependency is validated before mapping: reject self
      * cycles, bad thunks, bound imports, and aliasing export metadata. */
 #define BAD_DEP(off,value,width) do { memcpy(kbad,k,kn);wr(kbad+(off),(value),(width));reset(N); \
     assert(!user_image_stage_winapi_dual(&image,f,n,kbad,kn,nt,nn,&a)&&!pool.calls); } while(0)
+    /* Reject unknown targets, cycle/ordinal syntax, missing terminator,
+     * and trying to turn the reviewed forwarder into a direct code RVA. */
+    size_t ff=file_rva(k,forward_rva);
+    BAD_DEP(ff,'X',1);
+    BAD_DEP(ff+6,'#',1);
+    BAD_DEP(ff+sizeof("ntdll.RtlMoveMemory")-1,'X',1);
+    BAD_DEP(keat+4*(forward_ordinal-kbase),fixture_export(k,ke,"GetCurrentProcessId"),4);
+    BAD_DEP(keat+4*(forward_ordinal-kbase),rd(k+ko+112,4),4);
     BAD_DEP(kdesc+4,1,4);
     BAD_DEP(kdesc+20,1,4);
     BAD_DEP(kdesc+16,rd(k+ko+112,4),4);
@@ -765,7 +795,7 @@ static int test_windows_dual(uint8_t *f,uint8_t *bad,size_t n,const char *kp,con
 #undef BAD_DUAL
     reset(N);assert(!user_image_stage_winapi_pair(&image,f,n,k,kn,&a)&&!pool.calls);
     reset(N);assert(!user_image_stage_winapi_dual(&image,f,n,k,kn,k,kn,&a)&&!pool.calls);
-    free(k);free(nt);puts("PASS: two genuine PE import descriptors, DLL dependency IAT, relocated DLL operands, name/ordinal IATs, PEB, dynamic resolution and rollback");return 0;
+    free(k);free(nt);puts("PASS: PE dependency IAT, real RX export forwarder by name/ordinal, relocated DLL operands, dynamic resolution and rollback");return 0;
 }
 int main(int argc,char **argv){
     assert((argc==5&&!strcmp(argv[2],"windows-dual"))||argc==2||(argc==3&&(!strcmp(argv[2],"sdk-rodata")||!strcmp(argv[2],"windows-pe")||!strcmp(argv[2],"windows-reloc")))||

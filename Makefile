@@ -117,17 +117,17 @@ $(BUILD)/ntdll.dll $(BUILD)/ntdll.a &: $(BUILD)/windows-ntdll-probe.o tests/wind
 	$(LD) -mi386pep --enable-reloc-section --dynamicbase --nxcompat --build-id=none --file-alignment 0x200 --section-alignment 0x1000 --no-insert-timestamp --shared --entry NinjaDllEntry --image-base 0x180000000 --exclude-all-symbols --out-implib $(BUILD)/ntdll.a -o $(BUILD)/ntdll.dll $(filter %.o %.def,$^)
 $(BUILD)/win32-process-dual.o: src/win32-process.S src/user-abi.h | $(BUILD)
 	$(CC) -m64 -ffreestanding -fno-pie -Isrc -DNINJA_DUAL_DEP -c $< -o $@
-$(BUILD)/dual/kernel32.dll: $(BUILD)/win32-process-dual.o $(BUILD)/ntdll.a Makefile
+$(BUILD)/dual/kernel32.dll $(BUILD)/dual/kernel32.a &: $(BUILD)/win32-process-dual.o $(BUILD)/ntdll.a tests/windows-kernel32-dual.def Makefile
 	mkdir -p $(BUILD)/dual
-	$(LD) $(PE_LINK_FLAGS) --shared --entry 0 --image-base 0x100000080000 --export-all-symbols -o $@ $(filter %.o %.a,$^)
+	$(LD) $(PE_LINK_FLAGS) --shared --entry 0 --image-base 0x100000080000 --exclude-all-symbols --out-implib $(BUILD)/dual/kernel32.a -o $(BUILD)/dual/kernel32.dll $(filter %.o %.a %.def,$^)
 $(BUILD)/windows-dual-fixed.o: tests/windows-dual-probe.S | $(BUILD)
 	$(CC) -m64 -ffreestanding -fno-pie -c $< -o $@
-$(BUILD)/windows-dual-fixed.exe: $(BUILD)/windows-dual-fixed.o $(BUILD)/kernel32.a $(BUILD)/ntdll.a Makefile
+$(BUILD)/windows-dual-fixed.exe: $(BUILD)/windows-dual-fixed.o $(BUILD)/dual/kernel32.a $(BUILD)/ntdll.a Makefile
 	$(LD) $(PE_LINK_FLAGS) --image-base 0x100000000000 --subsystem console --entry windows_dual_entry -o $@ $(filter %.o %.a,$^)
 # Compile actual C with the Microsoft x64 ABI, then link a relocatable PE.
 $(BUILD)/windows-dual-probe.o: tests/windows-dual-probe.c | $(BUILD)
 	$(CC) -m64 -mabi=ms -mcmodel=large -ffreestanding -fno-pie -fno-pic -fno-ident -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -mno-red-zone -mgeneral-regs-only -Wall -Wextra -Werror -O2 -c $< -o $@
-$(BUILD)/windows-dual-probe.exe: $(BUILD)/windows-dual-probe.o $(BUILD)/kernel32.a $(BUILD)/ntdll.a tests/pe-import-ordinal.py Makefile
+$(BUILD)/windows-dual-probe.exe: $(BUILD)/windows-dual-probe.o $(BUILD)/dual/kernel32.a $(BUILD)/ntdll.a tests/pe-import-ordinal.py Makefile
 	$(LD) -mi386pep --image-base 0x140000000 --enable-reloc-section --dynamicbase --nxcompat --build-id=none --file-alignment 0x200 --section-alignment 0x1000 --subsystem console --entry windows_dual_entry --no-insert-timestamp -o $@ $(filter %.o %.a,$^)
 	python3 tests/pe-import-ordinal.py $@
 $(BUILD)/windows-api-probe.o: tests/windows-api-probe.S | $(BUILD)

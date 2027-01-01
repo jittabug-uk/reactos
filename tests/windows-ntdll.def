@@ -1,3 +1,4 @@
 LIBRARY ntdll.dll
 EXPORTS
     RtlInitUnicodeString @7
+    RtlMoveMemory @8

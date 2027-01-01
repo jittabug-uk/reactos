@@ -1,0 +1,17 @@
+LIBRARY kernel32.dll
+EXPORTS
+    GetCurrentProcessId
+    GetCurrentThreadId
+    ExitProcess
+    VirtualAlloc
+    VirtualFree
+    GetLastError
+    CreateFileW
+    ReadFile
+    WriteFile
+    CloseHandle
+    GetModuleHandleW
+    GetProcAddress
+    GetCommandLineW
+    SetLastError
+    RtlMoveMemory=ntdll.RtlMoveMemory

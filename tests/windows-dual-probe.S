@@ -53,6 +53,13 @@ windows_dual_entry:
     jz fail
     cmpw $119,(%rax)
     jne fail
+    movl $0x04030201,32(%rsp)
+    lea 33(%rsp),%rcx
+    lea 32(%rsp),%rdx
+    mov $3,%r8d
+    call *__imp_RtlMoveMemory(%rip)
+    cmpl $0x03020101,32(%rsp)
+    jne fail
     call *__imp_GetCurrentProcessId(%rip)
     cmp %gs:0x40,%rax
     jne fail

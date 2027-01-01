@@ -28,7 +28,9 @@
 #define USER_IMAGE_DRIVER_EXTENSION (USER_IMAGE_TLS_BASE+0x700)
 #define USER_IMAGE_WIN_DLL (USER_IMAGE_BASE+UINT64_C(0x80000))
 #define USER_IMAGE_WIN_DLL2 (USER_IMAGE_BASE+UINT64_C(0xc0000))
-#define USER_IMAGE_WIN_EXPORTS 14u
+#define USER_IMAGE_WIN_LEGACY_EXPORTS 14u
+#define USER_IMAGE_WIN_EXPORTS 15u
+#define USER_IMAGE_NT_EXPORTS 2u
 #define USER_IMAGE_HEAP_CONT UINT16_MAX
 #define USER_IMAGE_MAX_PAGES 256u
 #define USER_IMAGE_MAX_FRAMES (320u + USER_IMAGE_HEAP_PAGES + 8u)
@@ -53,7 +55,7 @@ struct user_image {
     uint64_t root,entry,stack_top;
     int ready;
     int winapi,win_multi,win_dependency,win_environment,driver_probe,driver_environment,driver_device_live,driver_irp_state;
-    uint64_t win_exports[USER_IMAGE_WIN_EXPORTS],win_nt_export,win_nt_dll_entry,win_ordinal_exports[USER_IMAGE_WIN_EXPORTS];
+    uint64_t win_exports[USER_IMAGE_WIN_EXPORTS],win_nt_exports[USER_IMAGE_NT_EXPORTS],win_nt_dll_entry,win_ordinal_exports[USER_IMAGE_WIN_EXPORTS],win_nt_ordinal_exports[USER_IMAGE_NT_EXPORTS];
     unsigned win_ordinal_base,win_nt_ordinal;
     uint16_t heap_runs[USER_IMAGE_HEAP_PAGES];
     int heap_failed;

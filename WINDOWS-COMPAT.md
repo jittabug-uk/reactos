@@ -640,3 +640,30 @@ completion, and QEMU requires a new success marker.
 
 This is controlled in-memory I/O manager progress, not arbitrary
 IOCTL handling, PnP, real kernel-mode drivers, DMA or hardware access.
+
+## Validated PE forwarded exports
+
+The dual Kernel32 DLL now has an actual export directory forwarder
+string for RtlMoveMemory -> ntdll.RtlMoveMemory rather than a code
+stub. The loader resolves the NTDLL leaf export table first and
+allows only this reviewed forwarder edge, with the complete string
+bounded to initialized RO export bytes, disjoint from export arrays.
+It publishes the already validated NTDLL RX address, never the
+string's address; named and ordinal IAT and GetProcAddress use the
+same trusted resolution. Unknown destinations, malformed/cyclic
+strings, direct-code substitution and non-RX targets refuse before
+allocation. The original legacy 14-export Kernel32 remains unchanged.
+The NTDLL export table now has two real exports (ordinals 7 and 8).
+
+The actual compiler-linked C EXE imports Kernel32 RtlMoveMemory,
+checks an overlapping backwards copy, compares dynamic name lookup
+from both DLLs against its static IAT, and calls the resolved routine
+for the forward copy. The fixed-base assembly probe imports the same
+forwarder. Host tests also bind its actual ordinal, reject malformed
+forwarders and execute the original overlap-safe routine under
+Microsoft x64 ABI, including zero-length and identical-buffer cases.
+QEMU must verify the seven ordered Win32 bridge calls and new marker.
+
+This is a real bounded forwarder, not yet a general API-set or
+recursive forwarder resolver, and does not establish third-party
+Windows executable or driver compatibility.
