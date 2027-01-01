@@ -39,6 +39,18 @@ static const uint8_t boot_file[]="NINJA-FILE";
 void user_files_init(struct user_files *files,struct user_image *image){
     *files=(struct user_files){.owner=image,.next_id=2};
 }
+/* Only a trusted kernel caller may expose a complete disk-read snapshot.
+ * No writer or device capability is passed to the process. */
+int user_files_seed_readonly(struct user_files *f,const uint8_t *data,unsigned length){
+    static const char name[]="/tmp/disk.txt";
+    if(!f||!f->owner||!f->owner->win_environment||!data||length>NINJA_IO_LIMIT||
+       f->named[0].name_len||f->next_id!=2)return 0;
+    struct user_named_file *n=&f->named[0];
+    n->name_len=sizeof(name)-1;n->length=length;n->readonly=1;
+    for(unsigned i=0;i<sizeof(name);i++)n->path[i]=name[i];
+    for(unsigned i=0;i<length;i++)n->ram[i]=data[i];
+    return 1;
+}
 int user_syscall_bind_files(struct user_syscall_state *s,struct user_files *files){
     if(!s||!s->image||!s->image->ready||!files||files->owner!=s->image||
        s->exited||s->files)return 0;
@@ -91,7 +103,7 @@ static void clear_named_if_unused(struct user_files *f,unsigned file){
 static int64_t file_open(struct user_files *f,const uint8_t *path,size_t b,uint64_t c){
     const uint64_t rights=NINJA_OPEN_READ|NINJA_OPEN_WRITE;
     int file=lookup_file(f,path,b);
-        if(file==0&&(c&NINJA_OPEN_WRITE))return -NINJA_EACCES;
+        if((file==0||(file>=2&&f->named[file-2].readonly))&&(c&NINJA_OPEN_WRITE))return -NINJA_EACCES;
         if(file>=0&&(c&NINJA_OPEN_EXCL))return -NINJA_EEXIST;
         if(file<0&&(!(c&NINJA_OPEN_CREATE)||!valid_tmp_path(path,(size_t)b)))return -NINJA_ENOENT;
         // Prove descriptor availability before creating or truncating anything.
@@ -134,7 +146,7 @@ static int64_t file_call(struct user_syscall_state *s,uint64_t nr,uint64_t a,uin
         int file=lookup_file(f,path,(size_t)b);
         if(nr==NINJA_SYS_UNLINK){
             if(file<0)return -NINJA_ENOENT;
-            if(file<2)return -NINJA_EACCES;
+            if(file<2||f->named[file-2].readonly)return -NINJA_EACCES;
             f->named[file-2].name_len=0;
             for(unsigned j=0;j<USER_FILE_PATH;j++)f->named[file-2].path[j]=0;
             clear_named_if_unused(f,(unsigned)file);
@@ -183,7 +195,7 @@ static int64_t file_call(struct user_syscall_state *s,uint64_t nr,uint64_t a,uin
         h->offset+=(unsigned)n;return (int64_t)n;
     }
     case NINJA_SYS_WRITE:{
-        if(!h->file||!(h->access&NINJA_OPEN_WRITE))return -NINJA_EACCES;
+        if(!h->file||(h->file>=2&&f->named[h->file-2].readonly)||!(h->access&NINJA_OPEN_WRITE))return -NINJA_EACCES;
         if(c>NINJA_IO_LIMIT)return -NINJA_EINVAL;
         if(!c)return 0; // zero-length writes never change length or offset
         unsigned offset=(h->access&NINJA_OPEN_APPEND)?len:h->offset;

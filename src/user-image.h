@@ -78,4 +78,5 @@ int64_t user_image_heap_alloc(struct user_image *image,uint64_t pages);
 int64_t user_image_heap_free(struct user_image *image,uint64_t va,uint64_t pages);
 /* QEMU-only PMM-backed staging and fixed privilege-transition self-test. */
 int user_image_boot_test(void);
+int user_image_disk_test(const uint8_t *data,unsigned length,uint32_t expected);
 #endif

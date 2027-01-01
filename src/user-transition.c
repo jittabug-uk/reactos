@@ -60,8 +60,10 @@ int user_probe_syscall(struct syscall_frame *f){
                 NINJA_SYS_WIN_ALLOC,NINJA_SYS_WIN_FREE,NINJA_SYS_WIN_FREE,NINJA_SYS_WIN_ALLOC,NINJA_SYS_WIN_FREE,
                 NINJA_SYS_WIN_CREATE,NINJA_SYS_WIN_WRITE,NINJA_SYS_WIN_CLOSE,NINJA_SYS_WIN_CREATE,
                 NINJA_SYS_WIN_READ,NINJA_SYS_WIN_CLOSE,NINJA_SYS_WIN_CLOSE,NINJA_SYS_EXIT};
-            unsigned count=winapi_active==2?sizeof(sequence)/sizeof(sequence[0]):1u;
-            if(pid_requests>=count||f->rax!=sequence[pid_requests])return 1;
+            static const uint64_t disk_sequence[]={NINJA_SYS_WIN_CREATE,NINJA_SYS_WIN_READ,NINJA_SYS_WIN_READ,NINJA_SYS_WIN_CLOSE,NINJA_SYS_EXIT};
+            unsigned count=winapi_active==3?5u:winapi_active==2?sizeof(sequence)/sizeof(sequence[0]):1u;
+            const uint64_t *seq=winapi_active==3?disk_sequence:sequence;
+            if(pid_requests>=count||f->rax!=seq[pid_requests])return 1;
             pid_requests++;
         }
         if(tasks.shared)save_fx(tasks.task[prior].fx);
@@ -410,4 +412,48 @@ int user_transition_boot_test(struct user_image *s,struct user_image *other,stru
     __asm__ volatile("mov %0,%%cr2"::"r"(c2):"memory");
     if(ok&&!probe_active&&cr3()==old&&read_efer()==efer){stage=5;return 1;}
     return 0;
+}
+
+/* Separate synchronous, trusted PE fixture after storage discovery. The
+ * caller supplies a complete read-only snapshot, never a device callback.
+ * The early boot test has already installed the persistent TSS/GDT. */
+int user_transition_disk_test(struct user_image *dormant,struct user_image *pe,const uint8_t *data,unsigned length,uint32_t expected){
+    uint64_t flags,old=cr3(),c2;
+    __asm__ volatile("pushfq; popq %0":"=r"(flags));
+    __asm__ volatile("mov %%cr2,%0":"=r"(c2));
+    if(!installed||probe_active||(flags&(1u<<9))||old!=(uintptr_t)pml4||
+       !pe||!pe->ready||!pe->count||pe->root==old||pe->frames[0].phys!=pe->root||
+       !user_tasks_init(&tasks,dormant,pe))return 0;
+    if(!user_image_win_environment(pe,tasks.task[1].pid,tasks.task[1].tid,
+        "C:\\Ninja\\windows-storage-probe.exe","windows-storage-probe.exe")||
+       !user_files_seed_readonly(&tasks.win_files[1],data,length))return 0;
+    uint64_t *root=(uint64_t *)pe->frames[0].bytes;
+    for(unsigned i=0;i<512;i++)if((i==32)!=!!root[i])return 0;
+    if((root[32]&7)!=7||(pml4[0]&7)!=3)return 0;
+    struct gdtr id;__asm__ volatile("sidt %0":"=m"(id));
+    if(id.limit<sizeof(struct gate)*129-1||id.base>=PMM_LOW_LIMIT)return 0;
+    struct gate *idt=(struct gate *)(uintptr_t)id.base;
+    if(!gate_empty(idt[128])||idt[13].attr!=0x8e||idt[14].attr!=0x8e||
+       idt[13].sel!=8||idt[14].sel!=8)return 0;
+    struct gate old_gp=idt[13],old_pf=idt[14],old_int=idt[128];
+    uint64_t efer=read_efer(),gs=read_gs();
+    write_efer(efer|(1u<<11));
+    if(!(read_efer()&(1u<<11))){write_efer(efer);return 0;}
+    root[0]=pml4[0]&~USER_IMAGE_PTE_USER;
+    idt[13]=make_gate(user_probe_gp,0x8e);idt[14]=make_gate(user_probe_pf,0x8e);
+    idt[128]=make_gate(user_probe_int,0xee);
+    tasks.current=1;tasks.task[0].state=TASK_EXITED;tasks.task[1].state=TASK_RUNNING;
+    stage=14;mode_attempt=15;tasks_active=1;winapi_active=3;pid_requests=0;
+    write_gs(USER_IMAGE_WIN_TEB);
+    user_probe_enter(pe->root,pe->entry,pe->stack_top-40,0);
+    write_gs(gs);tasks_active=winapi_active=0;
+    if(cr3()!=old)return 0;
+    int good=!probe_active&&pid_requests==5&&probe_result.cs==0x1b&&probe_result.vector==128&&
+        probe_result.error==0&&probe_result.cr3==pe->root&&probe_result.rax==NINJA_SYS_EXIT&&
+        probe_result.rdi==expected&&tasks.task[1].state==TASK_EXITED&&
+        tasks.task[1].calls.exit_status==expected&&!tasks.win_files[1].handle[0].id;
+    idt[128]=old_int;idt[14]=old_pf;idt[13]=old_gp;root[0]=0;
+    write_efer(efer);__asm__ volatile("mov %0,%%cr2"::"r"(c2):"memory");
+    tasks=(struct user_tasks){0};
+    return good&&read_gs()==gs&&read_efer()==efer&&cr3()==old;
 }

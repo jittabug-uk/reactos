@@ -121,7 +121,11 @@ $(BUILD)/windows-lifecycle-probe.o: tests/windows-lifecycle-probe.S | $(BUILD)
 	$(CC) -m64 -ffreestanding -fno-pie -c $< -o $@
 $(BUILD)/windows-lifecycle-probe.exe: $(BUILD)/windows-lifecycle-probe.o $(BUILD)/kernel32.a Makefile
 	$(LD) $(PE_LINK_FLAGS) --image-base 0x100000000000 --subsystem console --entry windows_lifecycle_entry -o $@ $(filter %.o %.a,$^)
-$(BUILD)/user-probe.o: $(BUILD)/windows-reloc-probe.exe $(BUILD)/user-probe.elf $(BUILD)/windows-probe.exe $(BUILD)/windows-import-probe.exe $(BUILD)/ninjaprobe.dll $(BUILD)/windows-api-probe.exe $(BUILD)/windows-lifecycle-probe.exe $(BUILD)/kernel32.dll
+$(BUILD)/windows-storage-probe.o: tests/windows-storage-probe.S | $(BUILD)
+	$(CC) -m64 -ffreestanding -fno-pie -c $< -o $@
+$(BUILD)/windows-storage-probe.exe: $(BUILD)/windows-storage-probe.o $(BUILD)/kernel32.a Makefile
+	$(LD) $(PE_LINK_FLAGS) --image-base 0x100000000000 --subsystem console --entry windows_storage_entry -o $@ $(filter %.o %.a,$^)
+$(BUILD)/user-probe.o: $(BUILD)/windows-storage-probe.exe $(BUILD)/windows-reloc-probe.exe $(BUILD)/user-probe.elf $(BUILD)/windows-probe.exe $(BUILD)/windows-import-probe.exe $(BUILD)/ninjaprobe.dll $(BUILD)/windows-api-probe.exe $(BUILD)/windows-lifecycle-probe.exe $(BUILD)/kernel32.dll
 $(BUILD)/user-transition-asm.o: src/user-transition.S | $(BUILD)
 	$(CC) -m64 -march=x86-64 -mtune=generic -ffreestanding -fno-pie -c $< -o $@
 $(BUILD)/user-image-test: tests/user-image-test.c src/user-image.c src/user-image.h src/user-syscall.c src/user-task.c src/user-syscall.h src/user-task.h src/user-abi.h src/memory.h | $(BUILD)
@@ -249,7 +253,7 @@ clean:
 # Opt-in: requires the verified prepared Helium/Chromium tree and pinned Clang.
 # Never downloads sources or changes the regular kernel/ISO target.
 .PHONY: helium-libcxx-test
-helium-libcxx-test: $(BUILD)/windows-reloc-probe.exe $(BUILD)/windows-probe.exe $(BUILD)/windows-import-probe.exe $(BUILD)/ninjaprobe.dll $(BUILD)/windows-api-probe.exe $(BUILD)/windows-lifecycle-probe.exe $(BUILD)/kernel32.dll $(BUILD)/user-probe-app.o $(BUILD)/helium-sdk.o $(BUILD)/helium-memory.o $(BUILD)/helium-cxx-runtime.o $(BUILD)/helium-thread.o $(BUILD)/helium-thread-probe.o $(BUILD)/helium-stream.o $(BUILD)/helium-stream-probe.o $(BUILD)/user-image-test $(filter-out $(BUILD)/user-probe.o,$(OBJS))
+helium-libcxx-test: $(BUILD)/windows-storage-probe.exe $(BUILD)/windows-reloc-probe.exe $(BUILD)/windows-probe.exe $(BUILD)/windows-import-probe.exe $(BUILD)/ninjaprobe.dll $(BUILD)/windows-api-probe.exe $(BUILD)/windows-lifecycle-probe.exe $(BUILD)/kernel32.dll $(BUILD)/user-probe-app.o $(BUILD)/helium-sdk.o $(BUILD)/helium-memory.o $(BUILD)/helium-cxx-runtime.o $(BUILD)/helium-thread.o $(BUILD)/helium-thread-probe.o $(BUILD)/helium-stream.o $(BUILD)/helium-stream-probe.o $(BUILD)/user-image-test $(filter-out $(BUILD)/user-probe.o,$(OBJS))
 	python3 $(HELIUM_PORT)/build-libcxx-probe.py "$(HELIUM_LIBCXX_TREE)" "$(HELIUM_CLANGXX)" $(BUILD)/helium-libcxx
 	$(CXX) $(HELIUM_SDK_FLAGS) -DNINJA_REAL_LIBCXX_PROBE -c tests/helium-compat-probe.cc -o $(BUILD)/helium-libcxx/compat.o
 	$(LD) -m elf_x86_64 -nostdlib --gc-sections -z max-page-size=0x1000 -T tests/user-probe-libcxx.ld -o $(BUILD)/user-probe-libcxx.elf $(filter $(BUILD)/user-probe-app.o $(BUILD)/helium-sdk.o $(BUILD)/helium-memory.o $(BUILD)/helium-cxx-runtime.o $(BUILD)/helium-thread.o $(BUILD)/helium-thread-probe.o $(BUILD)/helium-stream.o $(BUILD)/helium-stream-probe.o,$^) $(BUILD)/helium-libcxx/compat.o $(BUILD)/helium-libcxx/probe.o $(BUILD)/helium-libcxx/algorithm.o $(BUILD)/helium-libcxx/string.o $(BUILD)/helium-libcxx/platform.o $(BUILD)/helium-libcxx/libc-div.o $(BUILD)/helium-libcxx/libc-ldiv.o $(BUILD)/helium-libcxx/libc-lldiv.o $(BUILD)/helium-libcxx/libc-strtol.o $(BUILD)/helium-libcxx/libc-strtoul.o $(BUILD)/helium-libcxx/libc-strtoll.o $(BUILD)/helium-libcxx/libc-strtoull.o $(BUILD)/helium-libcxx/libc-strtof.o $(BUILD)/helium-libcxx/libc-strtod.o $(BUILD)/helium-libcxx/libc-strtold.o

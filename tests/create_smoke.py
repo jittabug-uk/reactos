@@ -8,6 +8,10 @@ from log_seed import seed
 build=pathlib.Path(sys.argv[1]).resolve()
 out=pathlib.Path(sys.argv[2]).resolve();out.mkdir(parents=True,exist_ok=True)
 payload=b"ninja-os native resident file"
+def fnv(data):
+    h=2166136261
+    for b in data:h=((h^b)*16777619)&0xffffffff
+    return f"{h:08X}"
 def run(args):return subprocess.check_output(list(map(str,args)),stderr=subprocess.STDOUT)
 def volume(path,kind):
     _,length=GEOMETRIES[kind]
@@ -119,6 +123,8 @@ def boot(path,stage):
                     elif stage==2:
                         command("dir 0 2",["FILE HELLO.TXT","DIRECTORY INDEX VALIDATED"])
                         command("cat 0 2 32",[payload.decode(),"FILE BYTES: 29"])
+                        command("winread 0 2 hello.txt",["[OK] WIN32 NTFS READONLY SNAPSHOT RING 3 CHECKSUM "+fnv(payload),"WINREAD BYTES: 29"])
+                        command("winread 0 2 nofile.txt",["WINREAD REFUSED"])
                         command("mkfile 0 2 hello.txt replacement",["CREATE REFUSED - NO WRITES","FILE EXISTS"])
                         text=command("mkfile 0 2 ztest.txt",["CREATE PREVIEW ONLY - NO WRITES","OR TYPE CANCEL."])
                     elif stage==3:
@@ -141,6 +147,8 @@ def boot(path,stage):
                         command("dir 0 2 docs",["FILE LARGE.BIN","FILE NOTE.TXT","DIRECTORY INDEX VALIDATED; ENTRIES: 2"])
                         command("cat 0 2 docs/large.bin",["FILE BYTES: 4096","PREVIEW BYTES: 1024","PREVIEW TRUNCATED"])
                         command("cat 0 2 docs/note.txt",["FILE BYTES: 6","nested"])
+                        command("winread 0 2 docs/note.txt",["[OK] WIN32 NTFS READONLY SNAPSHOT RING 3 CHECKSUM "+fnv(b"nested"),"WINREAD BYTES: 6"])
+                        command("winread 0 2 docs/large.bin",["WINREAD REFUSED"])
                         command("halt",["HALTING SAFELY."])
                         return
                     match=re.search(r"CREATE ([0-9A-F]{8})",text);assert match

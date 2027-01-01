@@ -890,6 +890,31 @@ static int ntfs_select(unsigned disk,unsigned part){
     }
     logstr("NO SUCH PRIMARY PARTITION\n");return 0;
 }
+/* Explicit read-only VM test. Read complete bounded bytes from the chosen
+ * NTFS volume before entering ring 3. No disk writer is reachable there. */
+static void shell_winread(char *args){
+    unsigned disk,part,n;uint64_t id,size;
+    uint8_t data[NTFS_PREVIEW_LIMIT];
+    if(!qemu_debugcon){logstr("WINREAD AVAILABLE ONLY IN QEMU TEST MODE\n");return;}
+    if(!number(next_word(&args),&disk)||!number(next_word(&args),&part)){
+        logstr("USAGE: WINREAD DISK PART PATH\n");return;
+    }
+    char *path=next_word(&args);
+    if(!path||next_word(&args)){logstr("USAGE: WINREAD DISK PART PATH\n");return;}
+    if(!ntfs_select(disk,part)||!ntfs_resolve(&ntfs,path,0,&id)||
+       !ntfs_preview(&ntfs,id,data,&n,&size)||size!=n||size>NINJA_IO_LIMIT){
+        logstr("WINREAD REFUSED - COMPLETE FILE UP TO 256 BYTES REQUIRED\n");return;
+    }
+    uint32_t hash=2166136261u;
+    for(unsigned i=0;i<n;i++)hash=(hash^data[i])*16777619u;
+    uint64_t flags;
+    __asm__ volatile("pushfq; popq %0; cli":"=r"(flags)::"memory");
+    int good=user_image_disk_test(data,n,hash);
+    if(flags&(1u<<9))__asm__ volatile("sti":::"memory");
+    if(!good){logstr("WINREAD PE EXECUTION FAILED\n");return;}
+    logstr("[OK] WIN32 NTFS READONLY SNAPSHOT RING 3 CHECKSUM ");short_hex(hash,8);emit('\n');
+    logstr("WINREAD BYTES: ");logdec(n);emit('\n');
+}
 /* Removable media carries the verified standalone boot image. Installed
  * media deliberately has no installer module and cannot deploy itself. */
 static struct boot_recipe boot_recipe;
@@ -1982,6 +2007,7 @@ static void command_execute(char *line){
     if(equal(cmd,"install")){install_preview(args);return;}
     if(equal(cmd,"cancel")){logstr("FORMAT CANCELLED - NO WRITES\n");return;}
     if(equal(cmd,"loginfo")||equal(cmd,"savelog")||equal(cmd,"showlog")){shell_report_file(cmd,args);return;}
+    if(equal(cmd,"winread")){shell_winread(args);return;}
     if(equal(cmd,"ntfs")||equal(cmd,"dir")||equal(cmd,"cat")){shell_ntfs(cmd,args);return;}
     if(equal(cmd,"appsave")||equal(cmd,"appload")){app_storage(equal(cmd,"appsave"),args);return;}
     if(equal(cmd,"appadd")){app_add(args);return;}

@@ -1,4 +1,5 @@
 #include "user-image.h"
+#include "user-abi.h"
 #include "memory.h"
 #include "user-transition.h"
 extern const uint8_t user_probe_start[],user_probe_end[];
@@ -59,4 +60,24 @@ int user_image_boot_test(void){
     if(!user_image_discard(&other))good=0;
     if(!user_image_discard(&image))good=0;
     return good&&old_cr3==new_cr3&&pmm_free_count()==before;
+}
+
+extern const uint8_t windows_storage_start[],windows_storage_end[];
+int user_image_disk_test(const uint8_t *data,unsigned length,uint32_t expected){
+    if(!data||length>NINJA_IO_LIMIT)return 0;
+    uint32_t before=pmm_free_count();
+    uint64_t old,new;
+    __asm__ volatile("mov %%cr3,%0":"=r"(old));
+    const struct user_allocator a={0,allocate,release};
+    size_t dll=(size_t)((uintptr_t)windows_kernel32_end-(uintptr_t)windows_kernel32_start);
+    int good=user_image_stage_winapi_pair(&api[0],windows_api_start,
+        (size_t)((uintptr_t)windows_api_end-(uintptr_t)windows_api_start),windows_kernel32_start,dll,&a);
+    if(good)good=user_image_stage_winapi_pair(&lifecycle,windows_storage_start,
+        (size_t)((uintptr_t)windows_storage_end-(uintptr_t)windows_storage_start),windows_kernel32_start,dll,&a);
+    if(good)good=user_transition_disk_test(&api[0],&lifecycle,data,length,expected);
+    __asm__ volatile("mov %%cr3,%0":"=r"(new));
+    if(old!=new)return 0;
+    if(!user_image_discard(&lifecycle))good=0;
+    if(!user_image_discard(&api[0]))good=0;
+    return good&&pmm_free_count()==before;
 }

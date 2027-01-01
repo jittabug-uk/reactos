@@ -293,6 +293,26 @@ static int test_windows_pair(uint8_t *f,uint8_t *bad,size_t n,const char *dllpat
                 frame.rax=NINJA_SYS_WIN_CLOSE;
                 assert(!user_tasks_call(&t,&frame)&&!frame.rax&&rd(teb+0x68,4)==6);
                 assert(t.win_files[i].named[0].length==4);
+                struct user_files seeded;user_files_init(&seeded,im);
+                struct user_syscall_state readstate;user_syscall_init(&readstate,im);
+                assert(user_syscall_bind_files(&readstate,&seeded));
+                const uint8_t diskbytes[]={1,0,0xff,7};
+                assert(!user_files_seed_readonly(&seeded,diskbytes,NINJA_IO_LIMIT+1));
+                assert(user_files_seed_readonly(&seeded,diskbytes,sizeof(diskbytes)));
+                assert(!user_files_seed_readonly(&seeded,diskbytes,sizeof(diskbytes)));
+                const char *diskpath="C:\\Ninja\\disk.txt";
+                for(unsigned j=0;j<=strlen(diskpath);j++)wr(mem+128+2*j,(uint8_t)diskpath[j],2);
+                wr(mem+40,3,8);wr(mem+48,0x80,8);wr(mem+56,0,8);
+                assert(user_win_file_call(&readstate,NINJA_SYS_WIN_CREATE,sp+128,0x40000000,0,0,sp)==UINT64_MAX);
+                uint64_t h=user_win_file_call(&readstate,NINJA_SYS_WIN_CREATE,sp+128,0x80000000,0,0,sp);
+                assert(h>=2&&h!=UINT64_MAX);
+                wr(mem+40,0,8);
+                assert(user_win_file_call(&readstate,NINJA_SYS_WIN_READ,h,sp+200,4,sp+220,sp)==1);
+                assert(rd(mem+220,4)==4&&!memcmp(mem+200,diskbytes,4));
+                assert(!user_win_file_call(&readstate,NINJA_SYS_WIN_WRITE,h,sp+200,4,sp+220,sp));
+                assert(user_win_file_call(&readstate,NINJA_SYS_WIN_CLOSE,h,0,0,0,sp)==1);
+                assert(!memcmp(seeded.named[0].ram,diskbytes,4));
+
                 if(!i)assert(!t.win_files[1].named[0].name_len);
                 t.task[1-i].state=TASK_EXITED;
                 frame.rip=module+fixture_export(dll,exp,"ExitProcess")+9;

@@ -11,6 +11,7 @@
 struct user_named_file {
     char path[USER_FILE_PATH];
     unsigned name_len,length;
+    int readonly;
     uint8_t ram[USER_FILE_CAPACITY];
 };
 struct user_file_handle { uint64_t id; unsigned file,access,offset; };
@@ -35,6 +36,7 @@ struct user_syscall_state {
     uint64_t exit_status;
 };
 void user_syscall_init(struct user_syscall_state *s,struct user_image *image);
+int user_files_seed_readonly(struct user_files *files,const uint8_t *data,unsigned length);
 void user_files_init(struct user_files *files,struct user_image *image);
 int user_syscall_bind_files(struct user_syscall_state *s,struct user_files *files);
 /* Only called with stable, kernel-owned tables and no concurrent mutation. */

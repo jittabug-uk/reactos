@@ -33,4 +33,8 @@ windows_lifecycle_end:
 windows_reloc_start:
 .incbin "build/windows-reloc-probe.exe"
 windows_reloc_end:
+ .global windows_storage_start,windows_storage_end
+windows_storage_start:
+.incbin "build/windows-storage-probe.exe"
+windows_storage_end:
 .section .note.GNU-stack,"",@progbits

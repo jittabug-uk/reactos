@@ -206,3 +206,24 @@ https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-close
 QEMU verification is required. Persistent NTFS, general path/Unicode
 handling, sharing modes, asynchronous I/O and larger files remain future
 work.
+
+## First persistent NTFS-to-Win32 read checkpoint
+
+The QEMU-only explicit WINREAD DISK PART PATH command selects an existing
+NTFS partition through the existing bounded read-only NTFS reader and
+obtains a complete file of at most 256 bytes. It exposes that snapshot
+only as a read-only private C:\Ninja\disk.txt alias, not the disk itself.
+A separately linked genuine Windows PE32+ fixture imports CreateFileW,
+ReadFile, CloseHandle and ExitProcess, hashes the actual bytes at CPL3,
+checks EOF, closes the handle, and returns the checksum through the
+existing process termination service. A second controlled ring-3
+transition runs after device discovery; IRQs, GS, EFER, CR3, IDT and
+owned pages are restored and verified. No writer or physical disk
+access reaches the application. The host regression checks exact binary
+bytes, denied write access, oversize and duplicate snapshot refusal.
+The native-file-create CI scenario opens a root file after reboot and
+a nested file, compares independently computed hashes, rejects a missing
+or larger file, and retains the existing exact disk-image comparisons.
+QEMU must pass before claiming persistent NTFS read execution.
+This is a bounded snapshot bridge, NOT direct/general NTFS access,
+persistent WriteFile, arbitrary PE loading from disk or an installer.
