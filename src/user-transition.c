@@ -131,12 +131,41 @@ static int fixture_result(const struct user_image *s,unsigned mode){
         default:return 0;
     }
 }
-int user_transition_boot_test(struct user_image *s,struct user_image *other){
+/* Controlled return boundary for the embedded import-free PE only.
+ * Windows x64 entry sees RSP % 16 == 8 and 32 bytes of caller shadow space.
+ * RET deliberately targets an unmapped user page; a precisely checked
+ * instruction-fetch fault captures RAX without inventing a Windows syscall.
+ * Any other exception or native syscall is a test failure. */
+static int run_windows_fixture(struct user_image *pe,uint64_t old){
+    uint64_t pte,sp=pe->stack_top-40;
+    const uint8_t *alias;
+    const uint64_t sentinel=USER_IMAGE_BASE+6*USER_IMAGE_PAGE;
+    if(pe->entry!=USER_IMAGE_BASE+USER_IMAGE_PAGE||
+       !user_image_lookup(pe,pe->entry,&pte,&alias)||
+       (pte&(USER_IMAGE_PTE_NX|7))!=5||
+       user_image_lookup(pe,sentinel,&pte,&alias)||
+       !user_image_lookup(pe,sp,&pte,&alias)||
+       (pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7))return 0;
+    for(unsigned i=0;i<40;i++)if(alias[i])return 0;
+    for(unsigned i=0;i<8;i++)((uint8_t *)alias)[i]=(uint8_t)(sentinel>>(8*i));
+    user_syscall_init(&syscall_state,0);
+    user_probe_enter(pe->root,pe->entry,sp,0);
+    return cr3()==old&&!probe_active&&probe_result.cr3==pe->root&&
+        probe_result.vector==14&&probe_result.error==20&&
+        probe_result.rip==sentinel&&probe_result.cr2==sentinel&&
+        probe_result.cs==0x1b&&probe_result.rsp==sp+8&&
+        !(probe_result.flags&((3u<<12)|(1u<<9)|(1u<<14)))&&
+        probe_result.rax==110;
+}
+int user_transition_boot_test(struct user_image *s,struct user_image *other,struct user_image *windows){
     stage=1;mode_attempt=~0u;
     if(!s||!s->ready||s->entry!=USER_IMAGE_BASE||s->stack_top!=USER_IMAGE_LIMIT||
        !s->count||s->frames[0].phys!=s->root||probe_active||installed)return 0;
     if(!other||other->entry!=USER_IMAGE_BASE||other->stack_top!=USER_IMAGE_LIMIT||
        !user_tasks_init(&tasks,s,other)||other->frames[0].phys!=other->root)return 0;
+    if(!windows||!windows->ready||!windows->count||windows->stack_top!=USER_IMAGE_LIMIT||
+       windows->frames[0].phys!=windows->root||windows->root==s->root||
+       windows->root==other->root)return 0;
     uint64_t flags,c0,c4,c2,old=cr3();
     __asm__ volatile("pushfq; popq %0":"=r"(flags));
     __asm__ volatile("mov %%cr0,%0":"=r"(c0));
@@ -152,7 +181,9 @@ int user_transition_boot_test(struct user_image *s,struct user_image *other){
     uint64_t *root=(uint64_t *)s->frames[0].bytes;
     uint64_t *root2=(uint64_t *)other->frames[0].bytes;
     for(unsigned i=0;i<512;i++)if((i==32)!=!!root[i]||(i==32)!=!!root2[i])return 0;
-    if((root[32]&7)!=7||(root2[32]&7)!=7)return 0;
+    uint64_t *root3=(uint64_t *)windows->frames[0].bytes;
+    for(unsigned i=0;i<512;i++)if((i==32)!=!!root3[i])return 0;
+    if((root[32]&7)!=7||(root2[32]&7)!=7||(root3[32]&7)!=7||windows->root==old)return 0;
     struct gdtr id;__asm__ volatile("sidt %0":"=m"(id));
     if(id.limit<sizeof(struct gate)*129-1||id.base>=PMM_LOW_LIMIT)return 0;
     struct gate *idt=(struct gate *)(uintptr_t)id.base;
@@ -167,7 +198,7 @@ int user_transition_boot_test(struct user_image *s,struct user_image *other){
     /* Only the existing supervisor identity branch is borrowed, and only
      * for this synchronous test. User mappings are in a different slot.
      * No device interrupts, drivers or user-provided page tables are active. */
-    root2[0]=root[0]=pml4[0]&~USER_IMAGE_PTE_USER;
+    root3[0]=root2[0]=root[0]=pml4[0]&~USER_IMAGE_PTE_USER;
     idt[13]=make_gate(user_probe_gp,0x8e);
     idt[14]=make_gate(user_probe_pf,0x8e);
     idt[128]=make_gate(user_probe_int,0xee);
@@ -256,10 +287,15 @@ int user_transition_boot_test(struct user_image *s,struct user_image *other){
             __asm__ volatile("mov %0,%%cr4; mov %1,%%cr0"::"r"(c4),"r"(c0):"memory");
         }
     }
+    if(ok){
+        stage=9;mode_attempt=10;
+        ok=run_windows_fixture(windows,old);
+        if(cr3()!=old)return 0;
+    }
     tasks=(struct user_tasks){0};
     user_syscall_init(&syscall_state,0);
     idt[128]=old_int;idt[14]=old_pf;idt[13]=old_gp;
-    root2[0]=root[0]=0;
+    root3[0]=root2[0]=root[0]=0;
     __asm__ volatile("":::"memory");
     write_efer(efer);
     __asm__ volatile("mov %0,%%cr2"::"r"(c2):"memory");

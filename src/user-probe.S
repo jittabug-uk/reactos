@@ -7,4 +7,8 @@ user_probe_start:
 #endif
 .incbin NINJA_USER_PROBE_FILE
 user_probe_end:
+.global windows_probe_start,windows_probe_end
+windows_probe_start:
+.incbin "build/windows-probe.exe"
+windows_probe_end:
 .section .note.GNU-stack,"",@progbits

@@ -23,14 +23,20 @@ geometry, overlapping raw/page ranges, writable executable sections, and
 entry outside initialized executable code are refused.
 
 The host test checks actual linked PE bytes and mapped rights, malformed
-images and rollback at each allocation failure. This checkpoint **stages
-the executable only**; the Windows entry point is not yet run in ring 3.
+images and rollback at each allocation failure. Build 146 passed the PE staging regression in GitHub CI. The subsequent
+QEMU boot regression embeds the same PE and starts its entry at CPL3 with
+Microsoft x64 stack alignment and shadow space. An unmapped sentinel captures
+a controlled RET instruction-fetch fault; only the expected user fault,
+RAX=110, stack position, private CR3 and restored kernel state count as a pass.
+This is a trusted test-only return boundary, not Windows process termination
+or a Windows system-call implementation. QEMU results are required before
+claiming the execution checkpoint.
 The existing ELF loader and user-mode tests remain required.
 
 ## Next steps, in order
 
-1. Execute the fixed PE fixture through a dedicated QEMU ring-3 test exposing
-   only a safe test exit boundary; verify the Microsoft x64 call returns 110.
+1. Execute the fixed PE fixture through the new QEMU ring-3 return-boundary regression;
+   verify the Microsoft x64 call returns 110 in CI.
 2. Add controlled image relocation, ABI stack/TEB/PEB setup, DLL import/export
    resolution and real Windows API fixtures. Audit and reuse existing
    open-source ReactOS/Wine/MinGW components with appropriate provenance,

@@ -13,9 +13,21 @@ windows_entry:
     add $40,%rsp
     ret
 windows_sum:
-    lea (%rcx,%rdx),%eax
-    add %r8d,%eax
-    add %r9d,%eax
+    mov %rsp,%rax
+    and $15,%eax
+    cmp $8,%eax
+    jne bad_stack
+    mov %ecx,8(%rsp)
+    mov %edx,16(%rsp)
+    mov %r8d,24(%rsp)
+    mov %r9d,32(%rsp)
+    mov 8(%rsp),%eax
+    add 16(%rsp),%eax
+    add 24(%rsp),%eax
+    add 32(%rsp),%eax
+    ret
+bad_stack:
+    mov $-1,%eax
     ret
 .section .rdata,"a"
 .ascii "NINJA-PE"
