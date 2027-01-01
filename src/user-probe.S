@@ -29,4 +29,8 @@ windows_kernel32_end:
 windows_lifecycle_start:
 .incbin "build/windows-lifecycle-probe.exe"
 windows_lifecycle_end:
+.global windows_reloc_start,windows_reloc_end
+windows_reloc_start:
+.incbin "build/windows-reloc-probe.exe"
+windows_reloc_end:
 .section .note.GNU-stack,"",@progbits

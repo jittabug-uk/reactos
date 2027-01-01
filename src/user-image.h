@@ -53,6 +53,9 @@ int user_image_stage(struct user_image *image,const uint8_t *file,size_t length,
  * Does not enter user mode or accept relocations, imports, DLLs or TLS. */
 int user_image_stage_pe(struct user_image *image,const uint8_t *file,size_t length,
                         const struct user_allocator *allocator);
+/* Bounded standalone DIR64 base relocation; no imports or TLS. */
+int user_image_stage_pe_reloc(struct user_image *image,const uint8_t *file,size_t length,
+                              const struct user_allocator *allocator);
 /* Fixed-base, no-entry test DLL and one exact named import. Dormant only. */
 int user_image_stage_pe_pair(struct user_image *image,const uint8_t *exe,size_t exe_length,
                              const uint8_t *dll,size_t dll_length,const struct user_allocator *allocator);

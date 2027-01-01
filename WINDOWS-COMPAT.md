@@ -94,3 +94,19 @@ earlier one-import and static PE regressions remain required.
 
 Do not treat a successful PE staging or test EXE execution as Windows 11
 compatibility. Report precise supported interfaces and actual evidence.
+
+## Controlled PE32+ base relocation checkpoint
+
+A separately linked AMD64 PE fixture uses the conventional 0x140000000
+preferred base, DYNAMIC_BASE, a real linker-generated DIR64 relocation,
+and an absolute address operand that reads data and returns 110.
+The loader maps it at Ninja's isolated user-image base and patches the
+absolute operand through the private kernel alias before activation.
+The bounded standalone profile validates the entire base relocation
+directory first, refuses unsupported types, out-of-image pointers,
+overlapping fixups, page-crossing fixups and malformed blocks, and
+preserves executable RX and data RW/NX mappings. The host regression
+checks the original file is unchanged and allocation rollback is complete.
+The QEMU gate must prove the relocated operand actually works at CPL3.
+This is not general relocation support: imported images, arbitrary
+load addresses, other relocation types and TLS are not yet covered.

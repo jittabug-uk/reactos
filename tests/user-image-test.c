@@ -102,6 +102,34 @@ static size_t file_rva(const uint8_t *f,uint64_t rva){
     }
     assert(0);return 0;
 }
+static int test_windows_reloc(uint8_t *f,uint8_t *bad,size_t n){
+    const uint64_t base=USER_IMAGE_BASE;
+    size_t pe=(size_t)rd(f+60,4),opt=pe+24;
+    size_t tab=file_rva(f,rd(f+opt+112+5*8,4)),code=file_rva(f,4096);
+    reset(N);assert(user_image_stage_pe_reloc(&image,f,n,&a));
+    unsigned frames=image.count;
+    assert(image.entry==base+4096);
+    assert(rd(lookup(image.entry,5)+2,8)==base+8192);
+    assert(rd(lookup(base+8192,USER_IMAGE_PTE_NX|7),4)==110);
+    assert(rd(f+code+2,8)==UINT64_C(0x140002000));
+    assert(user_image_discard(&image));
+    for(unsigned i=0;i<frames;i++){
+        reset(i);assert(!user_image_stage_pe_reloc(&image,f,n,&a));
+        assert(!image.count&&!image.ready&&!image.root);
+    }
+#define BADRELOC(off,val,w) do {memcpy(bad,f,n);wr(bad+(off),(val),(w));reset(N); \
+    assert(!user_image_stage_pe_reloc(&image,bad,n,&a));assert(!pool.calls&&!image.count);}while(0)
+    BADRELOC(opt+24,0,8);BADRELOC(opt+24,UINT64_MAX,8);
+    BADRELOC(opt+112+5*8,0,4);BADRELOC(tab,1,4);
+    BADRELOC(tab+4,0,4);BADRELOC(tab+4,16,4);
+    BADRELOC(tab+8,0x3002,2);BADRELOC(tab+8,0xafff,2);
+    BADRELOC(tab+10,0xa002,2);BADRELOC(tab+8,0xa010,2);
+    BADRELOC(code+2,0,8);BADRELOC(code+2,UINT64_MAX,8);
+#undef BADRELOC
+    reset(N);assert(!user_image_stage_pe(&image,f,n,&a)&&!pool.calls);
+    puts("PASS: PE32+ DIR64 relocation, preserved RX/RW/NX, malformed fixups and rollback");
+    return 0;
+}
 static uint64_t fixture_export(const uint8_t *dll,size_t exp,const char *name){
     size_t eat=file_rva(dll,rd(dll+exp+28,4)),names=file_rva(dll,rd(dll+exp+32,4));
     size_t ord=file_rva(dll,rd(dll+exp+36,4));
@@ -197,7 +225,7 @@ static int test_windows_pair(uint8_t *f,uint8_t *bad,size_t n,const char *dllpat
     return 0;
 }
 int main(int argc,char **argv){
-    assert(argc==2||(argc==3&&(!strcmp(argv[2],"sdk-rodata")||!strcmp(argv[2],"windows-pe")))||
+    assert(argc==2||(argc==3&&(!strcmp(argv[2],"sdk-rodata")||!strcmp(argv[2],"windows-pe")||!strcmp(argv[2],"windows-reloc")))||
            (argc==4&&(!strcmp(argv[2],"windows-pair")||!strcmp(argv[2],"windows-api")||!strcmp(argv[2],"windows-lifecycle"))));
     const int windows_pe=argc==3&&!strcmp(argv[2],"windows-pe");
     const int sdk_ro=argc==3&&!windows_pe;
@@ -206,6 +234,7 @@ int main(int argc,char **argv){
     rewind(in);size_t n=(size_t)len;uint8_t *f=malloc(n),*bad=malloc(n);assert(f&&bad);
     assert(fread(f,1,n,in)==n);fclose(in);
     if(argc==4){int result=test_windows_pair(f,bad,n,argv[3],(!strcmp(argv[2],"windows-lifecycle")?2:!strcmp(argv[2],"windows-api")));free(f);free(bad);return result;}
+    if(argc==3&&!strcmp(argv[2],"windows-reloc")){int result=test_windows_reloc(f,bad,n);free(f);free(bad);return result;}
     if(windows_pe){int result=test_windows_pe(f,bad,n);free(f);free(bad);return result;}
     reset(N);assert(user_image_stage(&image,f,n,&a));unsigned frames=image.count;
     assert(image.entry==USER_IMAGE_BASE&&image.stack_top==USER_IMAGE_LIMIT);
