@@ -407,3 +407,28 @@ parameters, output pointers, duplicate creation and incorrect deletion;
 the original assembled DriverEntry also runs against a host stand-in.
 This is a bounded private device-object test, not a general I/O manager,
 device registration, IRPs, PnP, WDM/KMDF, or real hardware driver support.
+
+## First synchronous IRP and unload lifecycle
+
+The trusted driver now registers a real fixture-local IRP_MJ_CREATE
+dispatch callback and retains its synthetic device at DriverEntry
+return. The boot harness validates its registration and maps a
+bounded partial x64 IRP plus IO_STACK_LOCATION in a separate private
+page, with one pending request and the live device address. The
+CPL3 callback receives the device and request in RCX/RDX, validates
+the request and extension, sets IO_STATUS_BLOCK status/information
+to zero, and calls the new named IofCompleteRequest export.
+Kernel-owned pending/completed state rejects invalid, duplicate, or
+premature completion/deletion, and the completed IRP page is scrubbed.
+A third isolated invocation executes the registered DriverUnload;
+it calls IoDeleteDevice, and the harness verifies the private
+device/extension/link are scrubbed. Each invocation must return
+through the exact checked guard fault, with the four expected
+kernel bridge calls in order (create, duplicate create, complete,
+delete). The original assembly is exercised by a host MS ABI test
+with a stand-in, while host kernel service tests independently cover
+pending status, wrong IRP, duplicate completion, early deletion,
+and zeroing. Boot smoke requires the new lifecycle marker.
+This is a single synchronous synthetic CREATE request, not a complete
+IRP/IO_STACK_LOCATION implementation, I/O manager, real device
+registration, asynchronous/completion routines, PnP or general WDM.

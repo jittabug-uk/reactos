@@ -40,6 +40,8 @@ int user_files_seed_readonly(struct user_files *files,const uint8_t *data,unsign
 void user_files_init(struct user_files *files,struct user_image *image);
 int user_syscall_bind_files(struct user_syscall_state *s,struct user_files *files);
 /* Only called with stable, kernel-owned tables and no concurrent mutation. */
+int user_nt_irp_begin(struct user_image *im);
+int user_nt_irp_finish(struct user_image *im);
 uint64_t user_nt_device_call(struct user_image *im,uint64_t nr,uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t sp);
 uint64_t user_win_module_call(struct user_syscall_state *s,uint64_t nr,uint64_t a,uint64_t b);
 uint64_t user_win_file_call(struct user_syscall_state *s,uint64_t nr,uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t sp);

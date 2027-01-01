@@ -34,6 +34,8 @@ void (MS *__imp_RtlInitUnicodeString)(struct unicode_string *,const uint16_t *)=
  * negative paths are separately tested in user-image-test. */
 static uint8_t device[0x150],extension[64];
 static struct driver_object *owner;
+static unsigned completed;
+static uint8_t irp[0x248];
 static uint32_t MS host_create(struct driver_object *d,uint32_t bytes,const void *name,uint32_t type,uint32_t chars,uint8_t exclusive,void **out){
     assert(d&&bytes==32&&!name&&type==0x22&&!chars&&!exclusive&&out);
     if(owner)return UINT32_C(0xc000009a);
@@ -48,6 +50,12 @@ static void MS host_delete(void *p){
 }
 uint32_t (MS *__imp_IoCreateDevice)(struct driver_object *,uint32_t,const void *,uint32_t,uint32_t,uint8_t,void **)=host_create;
 void (MS *__imp_IoDeleteDevice)(void *)=host_delete;
+static void MS host_complete(void *p,uint8_t boost){
+    assert(p==irp&&!boost&&!completed);
+    uint64_t status,information;memcpy(&status,irp+0x30,8);memcpy(&information,irp+0x38,8);
+    assert(!status&&!information);completed=1;
+}
+void (MS *__imp_IofCompleteRequest)(void *,uint8_t)=host_complete;
 int main(void){
     static const uint8_t mz[]={'M','Z'};
     static const uint16_t path[]={92,82,101,103,105,115,116,114,121,92,77,97,99,104,105,110,101,92,83,121,115,116,101,109,92,78,105,110,106,97,80,114,111,98,101,0};
@@ -57,7 +65,14 @@ int main(void){
     assert(test.length==70&&test.maximum==72&&test.buffer==path);
     RtlInitUnicodeString(&test,0);
     assert(!test.length&&!test.maximum&&!test.buffer);
-    assert(DriverEntry(&d,&u)==0&&d.unload&&*(const uint8_t *)d.unload==0xc3);
+    assert(DriverEntry(&d,&u)==0&&d.unload&&d.major[0]&&d.device==device);
+    irp[0]=6;irp[2]=0xd0;irp[0x30]=3;irp[0x31]=1;
+    void *stack=irp+0x200,*dev=device;
+    memcpy(irp+0xb8,&stack,8);memcpy(irp+0x228,&dev,8);
+    uint32_t (MS *dispatch)(void *,void *)=(uint32_t (MS *)(void *,void *))d.major[0];
+    assert(dispatch(device,irp)==0&&completed);
+    void (MS *unload)(struct driver_object *)=(void (MS *)(struct driver_object *))d.unload;
+    unload(&d);assert(!d.device&&!owner);
     assert(DriverEntry(&d,&u)==UINT32_C(0xc000000d)); /* already initialized */
     d.unload=0;d.type=3;
     assert(DriverEntry(&d,&u)==UINT32_C(0xc000000d)&&!d.unload);

@@ -80,12 +80,11 @@ DriverEntry:
     call *(%rax)
     cmp $0xc000009a,%eax
     jne bad
-    mov 56(%rsp),%rcx
-    movabs $__imp_IoDeleteDevice,%rax
-    call *(%rax)
     mov 64(%rsp),%rcx
-    cmpq $0,8(%rcx)
-    jne bad
+    mov 8(%rcx),%rax
+    andl $~0x80,0x30(%rax)
+    lea .Ldispatch_create(%rip),%rax
+    mov %rax,0x70(%rcx)
     lea .Lunload(%rip),%rax
     mov %rax,0x68(%rcx)
     xor %eax,%eax
@@ -95,7 +94,46 @@ bad:
     mov $0xc000000d,%eax
     add $88,%rsp
     ret
+.Ldispatch_create:
+    sub $40,%rsp
+    test %rcx,%rcx
+    jz bad_dispatch
+    test %rdx,%rdx
+    jz bad_dispatch
+    cmpw $6,(%rdx)
+    jne bad_dispatch
+    cmpw $0xd0,2(%rdx)
+    jne bad_dispatch
+    cmpl $0x103,0x30(%rdx)
+    jne bad_dispatch
+    mov 0xb8(%rdx),%rax
+    cmpb $0,(%rax)
+    jne bad_dispatch
+    cmp %rcx,0x28(%rax)
+    jne bad_dispatch
+    mov 0x40(%rcx),%rax
+    cmpb $0x5a,(%rax)
+    jne bad_dispatch
+    movq $0,0x30(%rdx)
+    movq $0,0x38(%rdx)
+    mov %rdx,%rcx
+    xor %edx,%edx
+    movabs $__imp_IofCompleteRequest,%rax
+    call *(%rax)
+    xor %eax,%eax
+    add $40,%rsp
+    ret
+bad_dispatch:
+    mov $0xc000000d,%eax
+    add $40,%rsp
+    ret
 .Lunload:
+    sub $40,%rsp
+    mov 8(%rcx),%rcx
+    movabs $__imp_IoDeleteDevice,%rax
+    call *(%rax)
+    xor %eax,%eax
+    add $40,%rsp
     ret
 .global registry_name
 registry_name:

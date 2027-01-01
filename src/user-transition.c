@@ -55,7 +55,7 @@ static void invalidate(uint64_t va){__asm__ volatile("invlpg (%0)"::"r"(va):"mem
  * return preserves the original syscall registers for probe diagnostics. */
 int user_probe_syscall(struct syscall_frame *f){
     if(driver_active){
-        static const uint64_t seq[]={NINJA_SYS_NT_DEVICE_CREATE,NINJA_SYS_NT_DEVICE_CREATE,NINJA_SYS_NT_DEVICE_DELETE};
+        static const uint64_t seq[]={NINJA_SYS_NT_DEVICE_CREATE,NINJA_SYS_NT_DEVICE_CREATE,NINJA_SYS_NT_IRP_COMPLETE,NINJA_SYS_NT_DEVICE_DELETE};
         if(!probe_active||cr3()!=driver_active->root||f->vector!=128||f->error||
            f->cs!=0x1b||f->ss!=0x23||f->flags&((3u<<12)|(1u<<9)|(1u<<14))||
            driver_requests>=sizeof(seq)/sizeof(seq[0])||f->rax!=seq[driver_requests])return 1;
@@ -432,6 +432,26 @@ int user_transition_boot_test(struct user_image *s,struct user_image *other,stru
 /* Second isolated transition, only from the embedded driver boot test.
  * The ordinary driver task guards remain enabled; no native syscalls
  * or kernel driver callbacks are available during this CPL3 execution. */
+static uint64_t driver_u64(const uint8_t *b){
+    uint64_t v=0;for(unsigned i=0;i<8;i++)v|=(uint64_t)b[i]<<(8*i);return v;
+}
+static int driver_callback(struct user_image *pe,uint64_t old,uint64_t entry,uint64_t a,uint64_t b,unsigned expected_requests){
+    const uint64_t sentinel=USER_IMAGE_LIMIT-5*USER_IMAGE_PAGE;
+    uint64_t pte,sp=pe->stack_top-40;const uint8_t *code,*stack;
+    if(entry<pe->entry||entry>=USER_IMAGE_WIN_DLL||
+       !user_image_lookup(pe,entry,&pte,&code)||(pte&(USER_IMAGE_PTE_NX|7))!=5||
+       !user_image_lookup(pe,sp,&pte,&stack)||(pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7))return 0;
+    for(unsigned i=0;i<40;i++)((uint8_t *)stack)[i]=0;
+    for(unsigned i=0;i<8;i++)((uint8_t *)stack)[i]=(uint8_t)(sentinel>>(8*i));
+    driver_active=pe;
+    user_probe_enter_ms(pe->root,entry,sp,a,b);
+    driver_active=0;
+    return cr3()==old&&!probe_active&&driver_requests==expected_requests&&
+        probe_result.cr3==pe->root&&probe_result.vector==14&&probe_result.error==20&&
+        probe_result.rip==sentinel&&probe_result.cr2==sentinel&&probe_result.cs==0x1b&&
+        probe_result.rsp==sp+8&&probe_result.rax==0&&
+        !(probe_result.flags&((3u<<12)|(1u<<9)|(1u<<14)));
+}
 int user_transition_driver_test(struct user_image *pe){
     uint64_t old=cr3(),flags,c2,pte;
     const uint8_t *stack,*object,*code;
@@ -460,31 +480,38 @@ int user_transition_driver_test(struct user_image *pe){
     struct gate old_gp=idt[13],old_pf=idt[14],old_int=idt[128];
     uint64_t efer=read_efer();write_efer(efer|(1u<<11));
     if(!(read_efer()&(1u<<11))){write_efer(efer);return 0;}
-    for(unsigned i=0;i<8;i++)((uint8_t *)stack)[i]=(uint8_t)(sentinel>>(8*i));
     root[0]=pml4[0]&~USER_IMAGE_PTE_USER;
     idt[13]=make_gate(user_probe_gp,0x8e);idt[14]=make_gate(user_probe_pf,0x8e);
     idt[128]=make_gate(user_probe_int,0xee);
     user_syscall_init(&syscall_state,0);
     __asm__ volatile("":::"memory");
-    driver_requests=0;driver_active=pe;
-    user_probe_enter_ms(pe->root,pe->entry,pe->stack_top-40,USER_IMAGE_DRIVER_OBJECT,USER_IMAGE_DRIVER_REGISTRY);
-    driver_active=0;
+    driver_requests=0;
+    int good=driver_callback(pe,old,pe->entry,USER_IMAGE_DRIVER_OBJECT,USER_IMAGE_DRIVER_REGISTRY,2);
     if(cr3()!=old)return 0;
+    uint64_t unload=driver_u64(object+0x68),dispatch=driver_u64(object+0x70);
+    if(good){
+        good=unload&&dispatch&&unload!=dispatch&&pe->driver_device_live&&
+            driver_u64(object+8)==USER_IMAGE_DRIVER_DEVICE&&!(object[0x530]&0x80)&&user_nt_irp_begin(pe);
+    }
+    if(good){
+        mode_attempt=18;
+        good=driver_callback(pe,old,dispatch,USER_IMAGE_DRIVER_DEVICE,USER_IMAGE_DRIVER_IRP,3);
+        if(cr3()!=old)return 0;
+        if(good)good=user_nt_irp_finish(pe);
+    }
+    if(good){
+        mode_attempt=19;
+        good=driver_callback(pe,old,unload,USER_IMAGE_DRIVER_OBJECT,0,4);
+        if(cr3()!=old)return 0;
+    }
     idt[128]=old_int;idt[14]=old_pf;idt[13]=old_gp;root[0]=0;
     __asm__ volatile("":::"memory");
     write_efer(efer);__asm__ volatile("mov %0,%%cr2"::"r"(c2):"memory");
-    uint64_t unload=0;for(unsigned i=0;i<8;i++){
-        unload|=(uint64_t)object[0x68+i]<<(8*i);
-        if(object[8+i])return 0;
-    }
+    for(unsigned i=0;i<8;i++)if(object[8+i])return 0;
     for(unsigned i=0x500;i<0x740;i++)if(object[i])return 0;
-    return !probe_active&&driver_requests==3&&!pe->driver_device_live&&read_efer()==efer&&cr3()==old&&
-        probe_result.cr3==pe->root&&probe_result.vector==14&&probe_result.error==20&&
-        probe_result.rip==sentinel&&probe_result.cr2==sentinel&&probe_result.cs==0x1b&&
-        probe_result.rsp==pe->stack_top-32&&probe_result.rax==0&&
-        !(probe_result.flags&((3u<<12)|(1u<<9)|(1u<<14)))&&
-        unload>=pe->entry&&unload<USER_IMAGE_WIN_DLL&&user_image_lookup(pe,unload,&pte,&code)&&
-        (pte&(USER_IMAGE_PTE_NX|7))==5&&*code==0xc3;
+    return good&&!probe_active&&driver_requests==4&&!pe->driver_device_live&&pe->driver_irp_state==3&&
+        read_efer()==efer&&cr3()==old;
+
 }
 
 /* Separate synchronous, trusted PE fixture after storage discovery. The

@@ -34,3 +34,9 @@ IoDeleteDevice:
     mov $NINJA_SYS_NT_DEVICE_DELETE,%eax
     int $0x80
     ret
+
+.global IofCompleteRequest
+IofCompleteRequest:
+    mov $NINJA_SYS_NT_IRP_COMPLETE,%eax
+    int $0x80
+    ret
