@@ -1,5 +1,5 @@
-/* Compiler-generated Microsoft x64 ABI test. Global data symbols preserve
- * named relocations when GNU objcopy converts the ELF object to COFF. */
+/* Compiler-generated Microsoft x64 ABI test. The PE linker consumes
+ * the original object directly, retaining named relocation targets. */
 typedef unsigned long long u64;
 typedef unsigned int u32;
 typedef unsigned short u16;

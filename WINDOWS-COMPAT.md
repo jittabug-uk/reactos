@@ -531,3 +531,11 @@ regression tests the wrong major function, early deletion and clean
 request reuse. QEMU verification required. Still synthetic only; no
 third-party driver execution, general file-object lifecycle, device I/O,
 PnP, or DMA support.
+
+Build 166 stopped before QEMU: the runner's GNU objcopy rejected an ELF
+symbol-index relocation while converting the compiler-generated C object
+to COFF. Link the original Microsoft-ABI ELF object directly with GNU
+PE linker instead, avoiding the fragile intermediate conversion. The
+resulting PE retains both import descriptors and all 11 linked DIR64
+fixups, locally verified through the actual loader and malformed-image
+tests. The full CI and QEMU gates remain unchanged.
