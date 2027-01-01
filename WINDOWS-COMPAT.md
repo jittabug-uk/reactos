@@ -619,3 +619,24 @@ target and malformed dependency rejection with zero allocations.
 A separate QEMU success marker is required. This is one genuine
 transitive edge, not a complete recursive loader, dependency graph,
 API-set resolver, or external application compatibility claim.
+
+## Buffered native driver control request
+
+The reviewed native SYS fixture registers an independent
+IRP_MJ_DEVICE_CONTROL callback (major 14) in addition to CREATE,
+CLOSE and unload. The private I/O manager test prepares a synchronous
+METHOD_BUFFERED request with one original control code, an exact
+four-byte input/output length and a private SystemBuffer. It validates
+the actual driver-written transformed four-byte result and information
+count at IofCompleteRequest and again before clearing the full IRP
+page. Bad lengths, control code, buffer address, major, information,
+output and duplicate requests are refused. CLOSE cannot precede
+successful DEVICE_CONTROL completion. Unload scrubs the device
+and its extension after all three requests. The original SYS code
+runs in the existing guarded CPL3 harness with six ordered NT bridge
+calls. The host test executes its real MS x64 callback with negative
+cases; the kernel host test checks independent state and malformed
+completion, and QEMU requires a new success marker.
+
+This is controlled in-memory I/O manager progress, not arbitrary
+IOCTL handling, PnP, real kernel-mode drivers, DMA or hardware access.

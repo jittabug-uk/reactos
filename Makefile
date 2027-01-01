@@ -155,16 +155,16 @@ $(BUILD)/windows-ntkernel-probe.o: tests/windows-ntkernel-probe.S src/user-abi.h
 	$(CC) -m64 -ffreestanding -fno-pie -Isrc -c $< -o $@
 $(BUILD)/ntoskrnl.exe $(BUILD)/ntoskrnl.a &: $(BUILD)/windows-ntkernel-probe.o Makefile
 	$(LD) $(PE_LINK_FLAGS) --shared --entry 0 --subsystem native --image-base 0x100000080000 --export-all-symbols --out-implib $(BUILD)/ntoskrnl.a -o $(BUILD)/ntoskrnl.exe $<
-$(BUILD)/windows-driver-probe.o: tests/windows-driver-probe.S | $(BUILD)
-	$(CC) -m64 -ffreestanding -fno-pie -c $< -o $@
+$(BUILD)/windows-driver-probe.o: tests/windows-driver-probe.S src/user-abi.h | $(BUILD)
+	$(CC) -m64 -ffreestanding -fno-pie -Isrc -c $< -o $@
 $(BUILD)/windows-driver-probe.obj: $(BUILD)/windows-driver-probe.o
 	objcopy -O pe-x86-64 $< $@
 $(BUILD)/windows-driver-probe.sys: $(BUILD)/windows-driver-probe.obj $(BUILD)/ntoskrnl.a Makefile
 	$(LD) -mi386pep --image-base 0x140000000 --enable-reloc-section --dynamicbase --nxcompat --build-id=none --file-alignment 0x200 --section-alignment 0x1000 --subsystem native --entry DriverEntry --no-insert-timestamp -o $@ $(filter %.obj %.a,$^)
 $(BUILD)/ntdll-abi-test: tests/ntdll-abi-test.c $(BUILD)/windows-ntdll-probe.o $(BUILD)/win32-process-dual.o
 	$(CC) -m64 -std=c11 -O2 -Wall -Wextra -Werror -no-pie -Wl,-z,noexecstack $^ -o $@
-$(BUILD)/ntdriver-abi-test: tests/ntdriver-abi-test.c $(BUILD)/windows-driver-probe.o $(BUILD)/windows-ntkernel-probe.o
-	$(CC) -m64 -std=c11 -O2 -Wall -Wextra -Werror -no-pie -Wl,-z,noexecstack $^ -o $@
+$(BUILD)/ntdriver-abi-test: tests/ntdriver-abi-test.c $(BUILD)/windows-driver-probe.o $(BUILD)/windows-ntkernel-probe.o src/user-abi.h
+	$(CC) -m64 -std=c11 -O2 -Wall -Wextra -Werror -Isrc -no-pie -Wl,-z,noexecstack $(filter %.c %.o,$^) -o $@
 $(BUILD)/user-probe.o: $(BUILD)/windows-dual-probe.exe $(BUILD)/dual/kernel32.dll $(BUILD)/ntdll.dll $(BUILD)/windows-driver-probe.sys $(BUILD)/ntoskrnl.exe $(BUILD)/windows-write-probe.exe $(BUILD)/windows-storage-probe.exe $(BUILD)/windows-reloc-probe.exe $(BUILD)/user-probe.elf $(BUILD)/windows-probe.exe $(BUILD)/windows-import-probe.exe $(BUILD)/ninjaprobe.dll $(BUILD)/windows-api-probe.exe $(BUILD)/windows-lifecycle-probe.exe $(BUILD)/kernel32.dll
 $(BUILD)/user-transition-asm.o: src/user-transition.S | $(BUILD)
 	$(CC) -m64 -march=x86-64 -mtune=generic -ffreestanding -fno-pie -c $< -o $@

@@ -1,4 +1,5 @@
 /* Original native PE DriverEntry: only a controlled CPL3 test is permitted. */
+#include "user-abi.h"
 .text
 .global DriverEntry
 DriverEntry:
@@ -87,6 +88,8 @@ DriverEntry:
     mov %rax,0x70(%rcx)
     lea .Ldispatch_close(%rip),%rax
     mov %rax,0x80(%rcx)
+    lea .Ldispatch_ioctl(%rip),%rax
+    mov %rax,0xe0(%rcx)
     lea .Lunload(%rip),%rax
     mov %rax,0x68(%rcx)
     xor %eax,%eax
@@ -101,6 +104,9 @@ bad:
     jmp .Ldispatch
 .Ldispatch_close:
     mov $2,%r8d
+    jmp .Ldispatch
+.Ldispatch_ioctl:
+    mov $14,%r8d
 .Ldispatch:
     sub $40,%rsp
     test %rcx,%rcx
@@ -118,6 +124,8 @@ bad:
     jne bad_dispatch
     cmp %rcx,0x28(%rax)
     jne bad_dispatch
+    cmp $14,%r8d
+    je .Lioctl_state
     mov 0x40(%rcx),%rax
     test %r8d,%r8d
     jnz .Lclose_state
@@ -126,12 +134,37 @@ bad:
     movb $0x5c,(%rax)
     jmp .Lcomplete
 .Lclose_state:
-    cmpb $0x5c,(%rax)
+    cmpb $0x5d,(%rax)
     jne bad_dispatch
     movb $0x5b,(%rax)
+    jmp .Lcomplete
+.Lioctl_state:
+    cmpl $4,8(%rax)
+    jne bad_dispatch
+    cmpl $4,12(%rax)
+    jne bad_dispatch
+    cmpl $NINJA_NT_TEST_IOCTL,16(%rax)
+    jne bad_dispatch
+    cmpq $0,24(%rax)
+    jne bad_dispatch
+    cmpl $0x10,0x10(%rdx)
+    jne bad_dispatch
+    mov 0x18(%rdx),%rax
+    test %rax,%rax
+    jz bad_dispatch
+    cmpl $NINJA_NT_TEST_INPUT,(%rax)
+    jne bad_dispatch
+    mov 0x40(%rcx),%r9
+    cmpb $0x5c,(%r9)
+    jne bad_dispatch
+    xorl $NINJA_NT_TEST_XOR,(%rax)
+    movb $0x5d,(%r9)
+    movq $4,0x38(%rdx)
+    jmp .Lstatus
 .Lcomplete:
-    movq $0,0x30(%rdx)
     movq $0,0x38(%rdx)
+.Lstatus:
+    movq $0,0x30(%rdx)
     mov %rdx,%rcx
     xor %edx,%edx
     movabs $__imp_IofCompleteRequest,%rax

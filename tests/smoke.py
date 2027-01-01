@@ -166,6 +166,7 @@ with (out/"qemu.log").open("wb") as qlog:
                        "[OK] WINDOWS SYS DriverEntry RING 3 NTSTATUS 0 AND UNLOAD POINTER",
                        "[OK] WINDOWS SYS IoCreateDevice IoDeleteDevice PRIVATE OBJECT CLEANUP",
                        "[OK] WINDOWS SYS IRP_MJ_CREATE DISPATCH COMPLETION AND UNLOAD",
+                       "[OK] WINDOWS SYS IRP_MJ_DEVICE_CONTROL BUFFERED IOCTL COMPLETION",
                        "[OK] WINDOWS SYS IRP_MJ_CLOSE DISPATCH COMPLETION AND UNLOAD",
                        "[OK] PS/2 KEYBOARD INITIALIZED","[OK] TIMER INTERRUPTS RECEIVED",
                        "[OK] PCI HARDWARE ENUMERATED:","VERIFIED NTFS FORMAT RECIPES: 2",

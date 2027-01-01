@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "user-abi.h"
 #define MS __attribute__((ms_abi))
 struct unicode_string {
     uint16_t length,maximum;
@@ -35,7 +36,7 @@ void (MS *__imp_RtlInitUnicodeString)(struct unicode_string *,const uint16_t *)=
 static uint8_t device[0x150],extension[64];
 static struct driver_object *owner;
 static unsigned completed;
-static uint8_t irp[0x248];
+static uint8_t irp[0x308];
 static uint32_t MS host_create(struct driver_object *d,uint32_t bytes,const void *name,uint32_t type,uint32_t chars,uint8_t exclusive,void **out){
     assert(d&&bytes==32&&!name&&type==0x22&&!chars&&!exclusive&&out);
     if(owner)return UINT32_C(0xc000009a);
@@ -51,9 +52,12 @@ static void MS host_delete(void *p){
 uint32_t (MS *__imp_IoCreateDevice)(struct driver_object *,uint32_t,const void *,uint32_t,uint32_t,uint8_t,void **)=host_create;
 void (MS *__imp_IoDeleteDevice)(void *)=host_delete;
 static void MS host_complete(void *p,uint8_t boost){
-    assert(p==irp&&!boost&&completed<2&&irp[0x200]==completed*2);
+    static const unsigned majors[]={0,14,2};
+    assert(p==irp&&!boost&&completed<3&&irp[0x200]==majors[completed]);
     uint64_t status,information;memcpy(&status,irp+0x30,8);memcpy(&information,irp+0x38,8);
-    assert(!status&&!information);completed++;
+    assert(!status&&information==(completed==1?4u:0u));
+    if(completed==1){uint32_t result;memcpy(&result,irp+0x300,4);assert(result==NINJA_NT_TEST_OUTPUT);}
+    completed++;
 }
 void (MS *__imp_IofCompleteRequest)(void *,uint8_t)=host_complete;
 int main(void){
@@ -65,15 +69,31 @@ int main(void){
     assert(test.length==70&&test.maximum==72&&test.buffer==path);
     RtlInitUnicodeString(&test,0);
     assert(!test.length&&!test.maximum&&!test.buffer);
-    assert(DriverEntry(&d,&u)==0&&d.unload&&d.major[0]&&d.major[2]&&d.device==device);
+    assert(DriverEntry(&d,&u)==0&&d.unload&&d.major[0]&&d.major[2]&&d.major[14]&&d.device==device);
     irp[0]=6;irp[2]=0xd0;irp[0x30]=3;irp[0x31]=1;
     void *stack=irp+0x200,*dev=device;
     memcpy(irp+0xb8,&stack,8);memcpy(irp+0x228,&dev,8);
     uint32_t (MS *dispatch)(void *,void *)=(uint32_t (MS *)(void *,void *))d.major[0];
     assert(dispatch(device,irp)==0&&completed==1&&extension[0]==0x5c);
+    /* Genuine driver dispatch machine code against a bounded host IRP.
+     * Invalid lengths/codes must not alter the buffer or complete. */
+    irp[0x30]=3;irp[0x31]=1;irp[0x200]=14;
+    uint32_t four=4,wrong=5,flags=0x10,code=NINJA_NT_TEST_IOCTL,input=NINJA_NT_TEST_INPUT;
+    void *system_buffer=irp+0x300;
+    memcpy(irp+0x10,&flags,4);memcpy(irp+0x18,&system_buffer,8);
+    memcpy(irp+0x208,&wrong,4);memcpy(irp+0x20c,&four,4);
+    memcpy(irp+0x210,&code,4);memcpy(irp+0x300,&input,4);
+    dispatch=(uint32_t (MS *)(void *,void *))d.major[14];
+    assert(dispatch(device,irp)==UINT32_C(0xc000000d)&&completed==1&&extension[0]==0x5c);
+    memcpy(irp+0x208,&four,4);irp[0x210]^=1;
+    assert(dispatch(device,irp)==UINT32_C(0xc000000d)&&completed==1&&extension[0]==0x5c);
+    irp[0x210]^=1;
+    assert(dispatch(device,irp)==0&&completed==2&&extension[0]==0x5d);
+    memset(irp,0,sizeof(irp));irp[0]=6;irp[2]=0xd0;
+    memcpy(irp+0xb8,&stack,8);memcpy(irp+0x228,&dev,8);
     irp[0x30]=3;irp[0x31]=1;irp[0x200]=2;
     dispatch=(uint32_t (MS *)(void *,void *))d.major[2];
-    assert(dispatch(device,irp)==0&&completed==2&&extension[0]==0x5b);
+    assert(dispatch(device,irp)==0&&completed==3&&extension[0]==0x5b);
     void (MS *unload)(struct driver_object *)=(void (MS *)(struct driver_object *))d.unload;
     unload(&d);assert(!d.device&&!owner);
     assert(DriverEntry(&d,&u)==UINT32_C(0xc000000d)); /* already initialized */
@@ -82,6 +102,6 @@ int main(void){
     d.type=4;u.length=68;
     assert(DriverEntry(&d,&u)==UINT32_C(0xc000000d)&&!d.unload);
     assert(DriverEntry(0,&u)==UINT32_C(0xc000000d));
-    puts("PASS: actual original DriverEntry and NT import machine code under Microsoft x64 ABI");
+    puts("PASS: actual original DriverEntry, buffered IOCTL, and NT import machine code under Microsoft x64 ABI");
     return 0;
 }

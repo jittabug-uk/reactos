@@ -392,6 +392,21 @@ uint64_t user_win_module_call(struct user_syscall_state *s,uint64_t nr,uint64_t 
 static void nt_put(uint8_t *p,uint64_t v,unsigned n){
     for(unsigned i=0;i<n;i++)p[i]=(uint8_t)(v>>(8*i));
 }
+/* Validate the exact completed IRP and fixed buffer contents both at
+ * IofCompleteRequest and again before consuming/scrubbing the result. */
+static int nt_irp_completed(const uint8_t *irp,unsigned major){
+    if(irp[0]!=6||irp[1]||irp[2]!=0xd0||irp[3]||stack_arg(irp+0x30)||
+       stack_arg(irp+0xb8)!=USER_IMAGE_DRIVER_IO_STACK||
+       irp[0x200]!=major||stack_arg(irp+0x228)!=USER_IMAGE_DRIVER_DEVICE)return 0;
+    if(major==14){
+        return stack_arg(irp+0x38)==4&&stack_arg(irp+0x10)==0x10&&
+            stack_arg(irp+0x18)==USER_IMAGE_DRIVER_IO_BUFFER&&
+            stack_arg(irp+0x208)==UINT64_C(0x0000000400000004)&&
+            stack_arg(irp+0x210)==NINJA_NT_TEST_IOCTL&&!stack_arg(irp+0x218)&&
+            stack_arg(irp+0x300)==NINJA_NT_TEST_OUTPUT;
+    }
+    return !stack_arg(irp+0x38)&&!stack_arg(irp+0x10)&&!stack_arg(irp+0x18);
+}
 uint64_t user_nt_device_call(struct user_image *im,uint64_t nr,uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t sp){
     const uint64_t invalid=UINT64_C(0xc000000d),resource=UINT64_C(0xc000009a);
     if(!im||!im->ready||!im->driver_probe||!im->driver_environment||im->winapi)return invalid;
@@ -426,30 +441,29 @@ uint64_t user_nt_device_call(struct user_image *im,uint64_t nr,uint64_t a,uint64
         im->driver_device_live=1;return 0;
     }
     if(nr==NINJA_SYS_NT_IRP_COMPLETE){
-        if(a!=USER_IMAGE_DRIVER_IRP||b||(im->driver_irp_state!=1&&im->driver_irp_state!=4)||!im->driver_device_live)return invalid;
+        int state=im->driver_irp_state;
+        if(a!=USER_IMAGE_DRIVER_IRP||b||(state!=1&&state!=4&&state!=7)||!im->driver_device_live)return invalid;
         const uint8_t *irp;
         if(!user_image_lookup(im,USER_IMAGE_DRIVER_IRP,&pte,&irp)||
            (pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7)||
-           irp[0]!=6||irp[1]||irp[2]!=0xd0||irp[3]||
-           stack_arg(irp+0x30)||stack_arg(irp+0x38)||
-           stack_arg(irp+0xb8)!=USER_IMAGE_DRIVER_IO_STACK||
-           irp[0x200]!=(im->driver_irp_state==1?0:2)||stack_arg(irp+0x228)!=USER_IMAGE_DRIVER_DEVICE)return invalid;
+           !nt_irp_completed(irp,state==1?0:state==4?14:2))return invalid;
         im->driver_irp_state++;return 0;
     }
     if(nr==NINJA_SYS_NT_DEVICE_DELETE&&a==USER_IMAGE_DRIVER_DEVICE&&im->driver_device_live&&
-       (im->driver_irp_state==0||im->driver_irp_state==6)){
+       (im->driver_irp_state==0||im->driver_irp_state==9)){
         for(unsigned i=0x500;i<0x740;i++)page[i]=0;
         nt_put(page+8,0,8);im->driver_device_live=0;return 0;
     }
     return invalid;
 }
 
-/* Sequential synchronous CREATE and CLOSE for the embedded fixture.
- * The second reserved private page holds a partial IRP and I/O stack.
- * No kernel pointer, user-buffer translation, or device I/O is exposed. */
-static int nt_irp_begin(struct user_image *im,int close){
+/* Sequential synchronous CREATE, METHOD_BUFFERED DEVICE_CONTROL and
+ * CLOSE. The private IRP page contains the stack and four-byte buffer.
+ * No real device I/O, arbitrary control codes or external pointers. */
+static int nt_irp_begin(struct user_image *im,unsigned major){
     uint64_t pte;const uint8_t *alias,*object;
-    if(!im||!im->driver_probe||!im->driver_environment||!im->driver_device_live||im->driver_irp_state!=(close?3:0)||
+    unsigned prior=major==0?0:major==14?3:6;
+    if(!im||!im->driver_probe||!im->driver_environment||!im->driver_device_live||im->driver_irp_state!=(int)prior||
        !user_image_lookup(im,USER_IMAGE_DRIVER_OBJECT,&pte,&object)||
        (object[0x530]&0x80)||stack_arg(object+8)!=USER_IMAGE_DRIVER_DEVICE||
        !user_image_lookup(im,USER_IMAGE_DRIVER_IRP,&pte,&alias)||
@@ -458,19 +472,27 @@ static int nt_irp_begin(struct user_image *im,int close){
     uint8_t *p=(uint8_t *)alias;
     nt_put(p,6,2);nt_put(p+2,0xd0,2);
     nt_put(p+0x30,0x103,4); /* STATUS_PENDING */
-    p[0x42]=p[0x43]=1;p[0x200]=close?2:0;
+    p[0x42]=p[0x43]=1;p[0x200]=(uint8_t)major;
     nt_put(p+0xb8,USER_IMAGE_DRIVER_IO_STACK,8);
     nt_put(p+0x228,USER_IMAGE_DRIVER_DEVICE,8);
-    im->driver_irp_state=close?4:1;return 1;
+    if(major==14){
+        nt_put(p+0x10,0x10,4); /* IRP_BUFFERED_IO */
+        nt_put(p+0x18,USER_IMAGE_DRIVER_IO_BUFFER,8);
+        nt_put(p+0x208,4,4);nt_put(p+0x20c,4,4);
+        nt_put(p+0x210,NINJA_NT_TEST_IOCTL,4);
+        nt_put(p+0x300,NINJA_NT_TEST_INPUT,4);
+    }
+    im->driver_irp_state=(int)prior+1;return 1;
 }
 int user_nt_irp_begin(struct user_image *im){return nt_irp_begin(im,0);}
-int user_nt_irp_begin_close(struct user_image *im){return nt_irp_begin(im,1);}
+int user_nt_irp_begin_ioctl(struct user_image *im){return nt_irp_begin(im,14);}
+int user_nt_irp_begin_close(struct user_image *im){return nt_irp_begin(im,2);}
 int user_nt_irp_finish(struct user_image *im){
     uint64_t pte;const uint8_t *alias;
-    if(!im||(im->driver_irp_state!=2&&im->driver_irp_state!=5)||!im->driver_device_live||
+    if(!im||(im->driver_irp_state!=2&&im->driver_irp_state!=5&&im->driver_irp_state!=8)||!im->driver_device_live||
        !user_image_lookup(im,USER_IMAGE_DRIVER_IRP,&pte,&alias)||
        (pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7)||
-       stack_arg(alias+0x30)||stack_arg(alias+0x38))return 0;
+       !nt_irp_completed(alias,im->driver_irp_state==2?0:im->driver_irp_state==5?14:2))return 0;
     for(unsigned i=0;i<USER_IMAGE_PAGE;i++)((uint8_t *)alias)[i]=0;
     im->driver_irp_state++;return 1;
 }
