@@ -155,6 +155,7 @@ with (out/"qemu.log").open("wb") as qlog:
                        "[OK] WIN32 KERNEL32 GetCurrentProcessId RING 3 PID 1 AND 2",
                        "[OK] WIN32 MULTI IMPORT PID TID ExitProcess STATUS 514",
                        "[OK] WIN32 X64 GS TEB PEB PID TID STACK",
+                       "[OK] WIN32 PEB MODULE LIST AND UTF16 PROCESS PARAMETERS",
                        "[OK] WINDOWS PE32+ DIR64 RELOCATION RING 3 RETURN 110",
                        "[OK] PS/2 KEYBOARD INITIALIZED","[OK] TIMER INTERRUPTS RECEIVED",
                        "[OK] PCI HARDWARE ENUMERATED:","VERIFIED NTFS FORMAT RECIPES: 2",

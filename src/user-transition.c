@@ -363,7 +363,8 @@ int user_transition_boot_test(struct user_image *s,struct user_image *other,stru
     if(ok){
         stage=12;mode_attempt=13;
         ok=user_tasks_init(&tasks,&api[0],lifecycle);
-        if(ok)ok=user_image_win_environment(lifecycle,tasks.task[1].pid,tasks.task[1].tid);
+        if(ok)ok=user_image_win_environment(lifecycle,tasks.task[1].pid,tasks.task[1].tid,
+            "C:\\Ninja\\windows-lifecycle-probe.exe","windows-lifecycle-probe.exe --self-test");
         if(ok){
             /* API process is already tested and remains dormant. The
              * lifecycle image has one thread, no DllMain or process handles.

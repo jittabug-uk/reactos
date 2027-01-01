@@ -402,10 +402,41 @@ int user_image_stage_winapi_pair(struct user_image *s,const uint8_t *exe,size_t 
 static void put64(uint8_t *b,uint64_t v){
     for(unsigned i=0;i<8;i++)b[i]=(uint8_t)(v>>(8*i));
 }
-int user_image_win_environment(struct user_image *s,uint64_t pid,uint64_t tid){
+/* Bounded ASCII fixture metadata encoded as Windows UTF-16LE strings.
+ * All pointers refer to the same private PEB page, never kernel aliases. */
+static unsigned win_string_len(const char *s){
+    if(!s)return 0;
+    for(unsigned i=0;i<128;i++){
+        unsigned c=(unsigned char)s[i];
+        if(!c)return i;
+        if(c<32||c>126)return 0;
+    }
+    return 0;
+}
+static void win_unicode(uint8_t *page,unsigned descriptor,unsigned buffer,const char *s,unsigned n){
+    uint8_t *d=page+descriptor;
+    unsigned len=n*2,max=len+2;
+    d[0]=(uint8_t)len;d[1]=(uint8_t)(len>>8);
+    d[2]=(uint8_t)max;d[3]=(uint8_t)(max>>8);
+    put64(d+8,USER_IMAGE_WIN_PEB+buffer);
+    for(unsigned i=0;i<n;i++)page[buffer+2*i]=(uint8_t)s[i];
+}
+static void win_list_link(uint8_t *page,unsigned entry,unsigned next,unsigned prev){
+    put64(page+entry,USER_IMAGE_WIN_PEB+next);
+    put64(page+entry+8,USER_IMAGE_WIN_PEB+prev);
+}
+int user_image_win_environment(struct user_image *s,uint64_t pid,uint64_t tid,
+                               const char *path,const char *command_line){
     if(!s||!s->ready||!s->winapi||s->win_environment||!pid||!tid||
        pid>UINT32_MAX||tid>UINT32_MAX||s->stack_top!=USER_IMAGE_LIMIT)return 0;
-    uint64_t pte;const uint8_t *teb,*peb;
+    unsigned path_len=win_string_len(path),cmd_len=win_string_len(command_line);
+    static const char dll_path[]="C:\\Ninja\\kernel32.dll";
+    if(!path_len||!cmd_len)return 0;
+    uint64_t pte;const uint8_t *teb,*peb,*module;
+    if(!user_image_lookup(s,USER_IMAGE_BASE,&pte,&module)||
+       (pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|5)||le(module,2)!=0x5a4d||
+       !user_image_lookup(s,PE_DLL_BASE,&pte,&module)||
+       (pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|5)||le(module,2)!=0x5a4d)return 0;
     if(!user_image_lookup(s,USER_IMAGE_WIN_TEB,&pte,&teb)||
        (pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7)||
        !user_image_lookup(s,USER_IMAGE_WIN_PEB,&pte,&peb)||
@@ -417,7 +448,23 @@ int user_image_win_environment(struct user_image *s,uint64_t pid,uint64_t tid){
     put64((uint8_t *)teb+0x40,pid);
     put64((uint8_t *)teb+0x48,tid);
     put64((uint8_t *)teb+0x60,USER_IMAGE_WIN_PEB);
-    put64((uint8_t *)peb+0x10,USER_IMAGE_BASE);
+    uint8_t *page=(uint8_t *)peb;
+    /* PEB +0x18 Ldr, +0x20 ProcessParameters. Documented InMemoryOrder
+     * links are embedded at +0x10 in each LDR entry. No dynamic loads. */
+    put64(page+0x10,USER_IMAGE_BASE);
+    put64(page+0x18,USER_IMAGE_WIN_PEB+0x100);
+    put64(page+0x20,USER_IMAGE_WIN_PEB+0x400);
+    page[0x100]=0x58;page[0x104]=1;
+    win_list_link(page,0x120,0x210,0x310);
+    win_list_link(page,0x210,0x310,0x120);
+    win_list_link(page,0x310,0x120,0x210);
+    put64(page+0x230,USER_IMAGE_BASE);
+    put64(page+0x330,PE_DLL_BASE);
+    win_unicode(page,0x248,0x600,path,path_len);
+    win_unicode(page,0x348,0x700,dll_path,sizeof(dll_path)-1);
+    /* Minimal process parameter prefix: the two public UNICODE_STRING fields. */
+    win_unicode(page,0x460,0x800,path,path_len);
+    win_unicode(page,0x470,0x900,command_line,cmd_len);
     s->win_environment=1;return 1;
 }
 int user_image_lookup(const struct user_image *s,uint64_t va,uint64_t *pte,const uint8_t **bytes){

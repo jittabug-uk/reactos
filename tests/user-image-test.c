@@ -60,7 +60,7 @@ static int test_windows_pe(uint8_t *f,uint8_t *bad,size_t n){
     const uint64_t base=USER_IMAGE_BASE;
     reset(N);assert(user_image_stage_pe(&image,f,n,&a));
     unsigned frames=image.count;
-    assert(!user_image_win_environment(&image,1,1));
+    assert(!user_image_win_environment(&image,1,1,"x","x"));
     assert(image.entry==base+4096&&image.stack_top==USER_IMAGE_LIMIT);
     assert(lookup(base,USER_IMAGE_PTE_NX|5)[0]=='M');
     const uint8_t *code=lookup(image.entry,5);
@@ -178,10 +178,14 @@ static int test_windows_pair(uint8_t *f,uint8_t *bad,size_t n,const char *dllpat
             if(api==2){
                 struct user_image *im=i?&other:&image;
                 uint64_t pte;const uint8_t *teb,*peb;
-                assert(!user_image_win_environment(im,0,t.task[i].tid));
-                assert(!user_image_win_environment(im,t.task[i].pid,UINT64_MAX));
-                assert(user_image_win_environment(im,t.task[i].pid,t.task[i].tid));
-                assert(!user_image_win_environment(im,9,9));
+                assert(!user_image_win_environment(im,0,t.task[i].tid,"x","x"));
+                char overlong[129];memset(overlong,'a',128);overlong[128]=0;
+                assert(!user_image_win_environment(im,1,1,overlong,"x"));
+                assert(!user_image_win_environment(im,1,1,"x",""));
+                assert(!user_image_win_environment(im,1,1,"x","\001"));
+                assert(!user_image_win_environment(im,t.task[i].pid,UINT64_MAX,"x","x"));
+                assert(user_image_win_environment(im,t.task[i].pid,t.task[i].tid,"C:\\Ninja\\windows-lifecycle-probe.exe","windows-lifecycle-probe.exe --self-test"));
+                assert(!user_image_win_environment(im,9,9,"x","x"));
                 assert(user_image_lookup(im,USER_IMAGE_WIN_TEB,&pte,&teb)&&
                        (pte&(USER_IMAGE_PTE_NX|7))==(USER_IMAGE_PTE_NX|7));
                 assert(user_image_lookup(im,USER_IMAGE_WIN_PEB,&pte,&peb)&&
@@ -191,6 +195,20 @@ static int test_windows_pair(uint8_t *f,uint8_t *bad,size_t n,const char *dllpat
                        rd(teb+0x30,8)==USER_IMAGE_WIN_TEB&&rd(teb+0x40,8)==i+1&&
                        rd(teb+0x48,8)==i+1&&rd(teb+0x60,8)==USER_IMAGE_WIN_PEB&&
                        rd(peb+0x10,8)==USER_IMAGE_BASE&&peb[2]==0);
+                const uint64_t pb=USER_IMAGE_WIN_PEB;
+                assert(rd(peb+0x18,8)==pb+0x100&&rd(peb+0x20,8)==pb+0x400);
+                assert(rd(peb+0x120,8)==pb+0x210&&rd(peb+0x128,8)==pb+0x310);
+                assert(rd(peb+0x210,8)==pb+0x310&&rd(peb+0x218,8)==pb+0x120);
+                assert(rd(peb+0x310,8)==pb+0x120&&rd(peb+0x318,8)==pb+0x210);
+                assert(rd(peb+0x230,8)==USER_IMAGE_BASE&&rd(peb+0x330,8)==module);
+                const char *strings[]={"C:\\Ninja\\windows-lifecycle-probe.exe","C:\\Ninja\\kernel32.dll","C:\\Ninja\\windows-lifecycle-probe.exe","windows-lifecycle-probe.exe --self-test"};
+                const unsigned descs[]={0x248,0x348,0x460,0x470},bufs[]={0x600,0x700,0x800,0x900};
+                for(unsigned j=0;j<4;j++){
+                    unsigned len=(unsigned)strlen(strings[j]);
+                    assert(rd(peb+descs[j],2)==2*len&&rd(peb+descs[j]+2,2)==2*len+2);
+                    assert(rd(peb+descs[j]+8,8)==pb+bufs[j]);
+                    for(unsigned k=0;k<=len;k++)assert(rd(peb+bufs[j]+2*k,2)==(unsigned char)strings[j][k]);
+                }
                 if(i)assert(rd(lookup(USER_IMAGE_WIN_TEB,USER_IMAGE_PTE_NX|7)+0x40,8)==1);
                 struct user_tasks forbidden;
                 assert(!user_threads_init(&forbidden,im)&&!user_thread_session_init(&forbidden,im));

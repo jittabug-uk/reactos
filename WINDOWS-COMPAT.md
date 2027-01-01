@@ -132,3 +132,25 @@ reinitialization and native shared-thread misuse. This is only a
 prefix, not a full TEB/PEB implementation: loader lists, process
 parameters, TLS arrays, multi-thread Windows scheduling and arbitrary
 application use remain unimplemented. QEMU verification is required.
+
+## Windows loader module list and process parameters
+
+For the existing private single-thread Win32 fixture, the PEB now points
+to a bounded loader structure containing a circular doubly-linked
+InMemoryOrder list for the actual mapped EXE and original Kernel32
+bridge. Each entry has its mapped base and UTF-16LE full name; the PEB
+also points to the initial ImagePathName and CommandLine descriptors.
+The two logical C:\Ninja fixture paths and test command line are trusted
+metadata, not evidence of an installed filesystem or Windows DLL.
+Input accepts bounded printable ASCII metadata converted into UTF-16LE,
+and rejects empty, overlength or invalid input prior to mutation.
+The limited layout follows Microsoft's documented public structure
+prefixes:
+https://learn.microsoft.com/en-us/windows/win32/api/winternl/ns-winternl-peb_ldr_data
+https://learn.microsoft.com/en-us/windows/win32/api/winternl/ns-winternl-rtl_user_process_parameters
+Host regression checks both private process contexts, all link pointers,
+both mapped bases, descriptor lengths, exact UTF-16 data and terminators.
+The actual Windows-format CPL3 fixture tests the circular list, mapped PE
+headers, module name, parameters, and prior ID/exit requirements. Full
+loader lists, arbitrary DLL load/unload, full process parameters, actual
+path resolution and general Unicode arguments are not implemented yet.
