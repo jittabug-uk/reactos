@@ -25,4 +25,8 @@ windows_api_end:
 windows_kernel32_start:
 .incbin "build/kernel32.dll"
 windows_kernel32_end:
+.global windows_lifecycle_start,windows_lifecycle_end
+windows_lifecycle_start:
+.incbin "build/windows-lifecycle-probe.exe"
+windows_lifecycle_end:
 .section .note.GNU-stack,"",@progbits

@@ -61,6 +61,20 @@ address spaces and requires one process ID query per run and distinct IDs.
 The bridge is not a system-wide Kernel32 replacement, and the controlled
 return sentinel remains test-only, not Windows process exit.
 
+## Multi-import and controlled process termination checkpoint
+
+The next original Kernel32 bridge exports GetCurrentProcessId,
+GetCurrentThreadId and ExitProcess. The latter two documented contracts
+(https://learn.microsoft.com/en-us/windows/win32/ProcThread/process-and-thread-functions
+and https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-exitprocess)
+are implemented only for the current private single-thread process fixture.
+Full multithread process termination, DLL detach and handle lifecycle remain
+future work. The loader resolves three real imports by export name/ordinal
+index, checks all entries and rejects duplicate or malformed tables before
+patching IAT slots. The QEMU gate requires all three calls in order and
+actual kernel task exit status 514 instead of a return sentinel. The
+earlier one-import and static PE regressions remain required.
+
 ## Next steps, in order
 
 1. Execute the fixed PE fixture through the new QEMU ring-3 return-boundary regression;

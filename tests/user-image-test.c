@@ -102,6 +102,14 @@ static size_t file_rva(const uint8_t *f,uint64_t rva){
     }
     assert(0);return 0;
 }
+static uint64_t fixture_export(const uint8_t *dll,size_t exp,const char *name){
+    size_t eat=file_rva(dll,rd(dll+exp+28,4)),names=file_rva(dll,rd(dll+exp+32,4));
+    size_t ord=file_rva(dll,rd(dll+exp+36,4));
+    for(unsigned i=0;i<rd(dll+exp+24,4);i++)
+        if(!strcmp((const char *)dll+file_rva(dll,rd(dll+names+4*i,4)),name))
+            return rd(dll+eat+4*rd(dll+ord+2*i,2),4);
+    assert(0);return 0;
+}
 static int test_windows_pair(uint8_t *f,uint8_t *bad,size_t n,const char *dllpath,int api){
     int (*stage)(struct user_image *,const uint8_t *,size_t,const uint8_t *,size_t,const struct user_allocator *)=
         api?user_image_stage_winapi_pair:user_image_stage_pe_pair;
@@ -115,13 +123,18 @@ static int test_windows_pair(uint8_t *f,uint8_t *bad,size_t n,const char *dllpat
     uint64_t iat=rd(f+eo+112+12*8,4),ir=rd(f+eo+112+8,4);
     size_t desc=file_rva(f,ir),ilt=file_rva(f,rd(f+desc,4));
     size_t exp=file_rva(dll,rd(dll+doff+112,4)),eat=file_rva(dll,rd(dll+exp+28,4));
-    uint64_t fn=rd(dll+eat,4),module=USER_IMAGE_BASE+0x80000;
+    uint64_t fn=fixture_export(dll,exp,api?"GetCurrentProcessId":"NinjaProbeAdd"),module=USER_IMAGE_BASE+0x80000;
+    unsigned imports=(unsigned)(rd(f+eo+116+12*8,4)/8-1);
+    assert(imports==(api==2?3u:1u));
     reset(N);assert(!user_image_stage_pe(&image,f,n,&a)&&!pool.calls);
     reset(N);assert(!wrong(&image,f,n,dll,dn,&a)&&!pool.calls);
     reset(N);assert(stage(&image,f,n,dll,dn,&a));
     unsigned frames=image.count;
     assert(image.entry==USER_IMAGE_BASE+4096);
-    assert(rd(lookup(USER_IMAGE_BASE+iat,USER_IMAGE_PTE_NX|5),8)==module+fn);
+    for(unsigned i=0;i<imports;i++){
+        const char *name=(const char *)f+file_rva(f,rd(f+ilt+8*i,8)+2);
+        assert(rd(lookup(USER_IMAGE_BASE+iat+8*i,USER_IMAGE_PTE_NX|5),8)==module+fixture_export(dll,exp,name));
+    }
     assert(lookup(module,USER_IMAGE_PTE_NX|5)[0]=='M');
     assert(lookup(module+fn,5)[0]==(api?0xb8:0x8d));
     if(api){
@@ -136,6 +149,16 @@ static int test_windows_pair(uint8_t *f,uint8_t *bad,size_t n,const char *dllpat
             struct syscall_frame frame=t.task[i].frame;
             frame.rip=module+fn+7;frame.rax=NINJA_SYS_GETPID;
             assert(!user_tasks_call(&t,&frame)&&frame.rax==i+1);
+            if(api==2){
+                frame.rip=module+fixture_export(dll,exp,"GetCurrentThreadId")+7;
+                frame.rax=NINJA_SYS_GETTID;
+                assert(!user_tasks_call(&t,&frame)&&frame.rax==i+1);
+                t.task[1-i].state=TASK_EXITED;
+                frame.rip=module+fixture_export(dll,exp,"ExitProcess")+9;
+                frame.rax=NINJA_SYS_EXIT;frame.rdi=(i+1)*257;
+                assert(user_tasks_call(&t,&frame)==1&&t.task[i].state==TASK_EXITED&&
+                       t.task[i].calls.exit_status==(i+1)*257);
+            }
             t.task[i].state=TASK_EXITED;
         }
         assert(user_image_discard(&other));
@@ -160,22 +183,29 @@ static int test_windows_pair(uint8_t *f,uint8_t *bad,size_t n,const char *dllpat
     BADPAIR(dbad,dll,dn,eat,rd(dll+doff+112,4),4,f,dbad);
     BADPAIR(dbad,dll,dn,eat,0x2000,4,f,dbad);
     BADPAIR(dbad,dll,dn,eat,0x1100,4,f,dbad); /* raw section padding is not code */
+    if(api==2){
+        size_t names=file_rva(dll,rd(dll+exp+32,4)),ord=file_rva(dll,rd(dll+exp+36,4));
+        BADPAIR(dbad,dll,dn,names+4,rd(dll+names,4),4,f,dbad);
+        BADPAIR(dbad,dll,dn,ord+2,rd(dll+ord,2),2,f,dbad);
+        BADPAIR(bad,f,n,ilt+8,rd(f+ilt,8),8,bad,dll);
+        BADPAIR(bad,f,n,ilt+8*imports,1,8,bad,dll);
+    }
 #undef BADPAIR
     free(dll);free(dbad);
-    puts(api?"PASS: genuine Kernel32 GetCurrentProcessId import, two process contexts, RO/NX IAT and negative cases":
+    puts(api==2?"PASS: three genuine Win32 imports, named export resolution, distinct PID/TID and process exit status":api?"PASS: genuine Kernel32 GetCurrentProcessId import, two process contexts, RO/NX IAT and negative cases":
              "PASS: genuine PE32+ DLL named import bound to RX export; IAT RO/NX, malformed tables and allocation rollback");
     return 0;
 }
 int main(int argc,char **argv){
     assert(argc==2||(argc==3&&(!strcmp(argv[2],"sdk-rodata")||!strcmp(argv[2],"windows-pe")))||
-           (argc==4&&(!strcmp(argv[2],"windows-pair")||!strcmp(argv[2],"windows-api"))));
+           (argc==4&&(!strcmp(argv[2],"windows-pair")||!strcmp(argv[2],"windows-api")||!strcmp(argv[2],"windows-lifecycle"))));
     const int windows_pe=argc==3&&!strcmp(argv[2],"windows-pe");
     const int sdk_ro=argc==3&&!windows_pe;
     FILE *in=fopen(argv[1],"rb");assert(in);
     assert(!fseek(in,0,SEEK_END));long len=ftell(in);assert(len>0&&len<1000000);
     rewind(in);size_t n=(size_t)len;uint8_t *f=malloc(n),*bad=malloc(n);assert(f&&bad);
     assert(fread(f,1,n,in)==n);fclose(in);
-    if(argc==4){int result=test_windows_pair(f,bad,n,argv[3],!strcmp(argv[2],"windows-api"));free(f);free(bad);return result;}
+    if(argc==4){int result=test_windows_pair(f,bad,n,argv[3],(!strcmp(argv[2],"windows-lifecycle")?2:!strcmp(argv[2],"windows-api")));free(f);free(bad);return result;}
     if(windows_pe){int result=test_windows_pe(f,bad,n);free(f);free(bad);return result;}
     reset(N);assert(user_image_stage(&image,f,n,&a));unsigned frames=image.count;
     assert(image.entry==USER_IMAGE_BASE&&image.stack_top==USER_IMAGE_LIMIT);

@@ -153,6 +153,7 @@ with (out/"qemu.log").open("wb") as qlog:
                        "[OK] WINDOWS PE32+ RING 3 MS X64 RETURN 110",
                        "[OK] WINDOWS PE32+ DLL NAMED IMPORT RING 3 RETURN 110",
                        "[OK] WIN32 KERNEL32 GetCurrentProcessId RING 3 PID 1 AND 2",
+                       "[OK] WIN32 MULTI IMPORT PID TID ExitProcess STATUS 514",
                        "[OK] PS/2 KEYBOARD INITIALIZED","[OK] TIMER INTERRUPTS RECEIVED",
                        "[OK] PCI HARDWARE ENUMERATED:","VERIFIED NTFS FORMAT RECIPES: 2",
                        "[OK] HIGH MEMORY ABOVE 4 GiB SELF TEST" if a.memory>=4096 else "NO USABLE RAM ABOVE 4 GiB",
