@@ -784,3 +784,26 @@ nonzero timeout, no thread attach/detach notifications or preemption,
 and no general waitable-object implementation. Other worker API paths
 are not verified. Full process termination with live threads is not
 implemented. Host tests and the BIOS/UEFI ring-3 gate are separate.
+
+## NT driver tagged nonpaged pool checkpoint
+
+The controlled native PE driver fixture now imports ExAllocatePool2 and
+ExFreePoolWithTag from Ninja's original narrow ntoskrnl bridge. The
+allocation contract admits only POOL_FLAG_NON_PAGED (zeroed, nonexecutable),
+a nonzero 32-bit tag and 1–512 bytes. Eight aligned private slots are
+backed by one reserved RW/NX page; kernel-owned tags track live allocations.
+Allocation and free scrub entire slots. Exhaustion, zero sizes, unknown
+flags, wrong tags, interior pointers, stale frees and out-of-range
+addresses cannot modify a live slot. Each driver image has isolated
+backing. No physical addresses or host kernel pool objects are exposed.
+
+The actual DriverEntry allocates a 64-byte region, checks zeroing, writes
+end markers, retains it across CREATE, IOCTL and CLOSE dispatch, and frees
+it before IoDeleteDevice in unload. The QEMU gate requires the full
+eight-request sequence, successful callbacks and an empty, scrubbed pool.
+Host tests cover exhaustion, reuse, wrong-tag/interior/double-free,
+isolation, and real fixture instructions under Microsoft x64 ABI.
+
+This is a bounded CPL3 test contract, not support for arbitrary kernel
+drivers. No executable pool, general-purpose allocator, IRQL, paged pool,
+PnP/power, DMA or hardware access is provided by this change.

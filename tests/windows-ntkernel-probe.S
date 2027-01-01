@@ -1,5 +1,5 @@
 /* Original bounded test export; not Microsoft's ntoskrnl or a driver runtime.
- * The fixture is never activated. x64 UNICODE_STRING has 16-byte layout. */
+ * The fixture runs only in a controlled CPL3 test. x64 UNICODE_STRING has 16-byte layout. */
 #include "user-abi.h"
 .text
 .global RtlInitUnicodeString
@@ -38,5 +38,18 @@ IoDeleteDevice:
 .global IofCompleteRequest
 IofCompleteRequest:
     mov $NINJA_SYS_NT_IRP_COMPLETE,%eax
+    int $0x80
+    ret
+
+.global ExAllocatePool2
+ExAllocatePool2:
+    mov %r8d,%r8d
+    mov $NINJA_SYS_NT_POOL_ALLOC,%eax
+    int $0x80
+    ret
+.global ExFreePoolWithTag
+ExFreePoolWithTag:
+    mov %edx,%edx
+    mov $NINJA_SYS_NT_POOL_FREE,%eax
     int $0x80
     ret

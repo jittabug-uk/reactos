@@ -29,6 +29,9 @@
 #define USER_IMAGE_DRIVER_OBJECT USER_IMAGE_TLS_BASE
 #define USER_IMAGE_DRIVER_REGISTRY (USER_IMAGE_TLS_BASE+0x200)
 #define USER_IMAGE_DRIVER_IRP (USER_IMAGE_TLS_BASE+USER_IMAGE_PAGE)
+#define USER_IMAGE_DRIVER_POOL (USER_IMAGE_TLS_BASE+2*USER_IMAGE_PAGE)
+#define USER_IMAGE_DRIVER_POOL_SLOT 512u
+#define USER_IMAGE_DRIVER_POOL_COUNT 8u
 #define USER_IMAGE_DRIVER_IO_STACK (USER_IMAGE_DRIVER_IRP+0x200)
 #define USER_IMAGE_DRIVER_IO_BUFFER (USER_IMAGE_DRIVER_IRP+0x300)
 #define USER_IMAGE_DRIVER_DEVICE (USER_IMAGE_TLS_BASE+0x500)
@@ -65,6 +68,7 @@ struct user_image {
     uint64_t root,entry,stack_top;
     int ready;
     int winapi,win_multi,win_dependency,win_environment,driver_probe,driver_environment,driver_device_live,driver_irp_state;
+    uint32_t driver_pool_tag[USER_IMAGE_DRIVER_POOL_COUNT];
     uint64_t win_exports[USER_IMAGE_WIN_EXPORTS],win_nt_exports[USER_IMAGE_NT_EXPORTS],win_nt_dll_entry,win_ordinal_exports[USER_IMAGE_WIN_EXPORTS],win_nt_ordinal_exports[USER_IMAGE_NT_EXPORTS];
     unsigned win_ordinal_base,win_nt_ordinal;
     uint64_t win_tls_template,win_tls_index,win_tls_callback;

@@ -84,6 +84,23 @@ DriverEntry:
     mov 64(%rsp),%rcx
     mov 8(%rcx),%rax
     andl $~0x80,0x30(%rax)
+    mov $NINJA_NT_POOL_NONPAGED,%ecx
+    mov $64,%edx
+    mov $NINJA_NT_POOL_TEST_TAG,%r8d
+    movabs $__imp_ExAllocatePool2,%rax
+    call *(%rax)
+    test %rax,%rax
+    jz bad
+    cmpq $0,(%rax)
+    jne bad
+    cmpb $0,63(%rax)
+    jne bad
+    movb $0x6a,(%rax)
+    movb $0xa6,63(%rax)
+    mov 64(%rsp),%rcx
+    mov 8(%rcx),%r9
+    mov 0x40(%r9),%r9
+    mov %rax,8(%r9)
     lea .Ldispatch_create(%rip),%rax
     mov %rax,0x70(%rcx)
     lea .Ldispatch_close(%rip),%rax
@@ -123,6 +140,14 @@ bad:
     cmp %r8b,(%rax)
     jne bad_dispatch
     cmp %rcx,0x28(%rax)
+    jne bad_dispatch
+    mov 0x40(%rcx),%r9
+    mov 8(%r9),%r9
+    test %r9,%r9
+    jz bad_dispatch
+    cmpb $0x6a,(%r9)
+    jne bad_dispatch
+    cmpb $0xa6,63(%r9)
     jne bad_dispatch
     cmp $14,%r8d
     je .Lioctl_state
@@ -178,6 +203,14 @@ bad_dispatch:
     ret
 .Lunload:
     sub $40,%rsp
+    mov %rcx,32(%rsp)
+    mov 8(%rcx),%rcx
+    mov 0x40(%rcx),%rcx
+    mov 8(%rcx),%rcx
+    mov $NINJA_NT_POOL_TEST_TAG,%edx
+    movabs $__imp_ExFreePoolWithTag,%rax
+    call *(%rax)
+    mov 32(%rsp),%rcx
     mov 8(%rcx),%rcx
     movabs $__imp_IoDeleteDevice,%rax
     call *(%rax)

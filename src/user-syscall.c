@@ -453,11 +453,33 @@ static int nt_irp_completed(const uint8_t *irp,unsigned major){
 }
 uint64_t user_nt_device_call(struct user_image *im,uint64_t nr,uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t sp){
     const uint64_t invalid=UINT64_C(0xc000000d),resource=UINT64_C(0xc000009a);
-    if(!im||!im->ready||!im->driver_probe||!im->driver_environment||im->winapi)return invalid;
+    if(!im||!im->ready||!im->driver_probe||!im->driver_environment||im->winapi)return nr==NINJA_SYS_NT_POOL_ALLOC?0:invalid;
     uint64_t pte;const uint8_t *alias;
     if(!user_image_lookup(im,USER_IMAGE_DRIVER_OBJECT,&pte,&alias)||
        (pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7))return invalid;
     uint8_t *page=(uint8_t *)alias;
+    /* Dedicated RW/NX pool backing; no kernel pointers or real pool
+     * privilege. Only the reviewed nonpaged, zeroed allocation contract. */
+    if(nr==NINJA_SYS_NT_POOL_ALLOC||nr==NINJA_SYS_NT_POOL_FREE){
+        const uint8_t *pool;
+        if(!user_image_lookup(im,USER_IMAGE_DRIVER_POOL,&pte,&pool)||
+           (pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7))return nr==NINJA_SYS_NT_POOL_ALLOC?0:invalid;
+        if(nr==NINJA_SYS_NT_POOL_ALLOC){
+            if(a!=NINJA_NT_POOL_NONPAGED||!b||b>USER_IMAGE_DRIVER_POOL_SLOT||!c||c>UINT32_MAX)return 0;
+            for(unsigned i=0;i<USER_IMAGE_DRIVER_POOL_COUNT;i++)if(!im->driver_pool_tag[i]){
+                for(unsigned j=0;j<USER_IMAGE_DRIVER_POOL_SLOT;j++)((uint8_t *)pool)[i*USER_IMAGE_DRIVER_POOL_SLOT+j]=0;
+                im->driver_pool_tag[i]=(uint32_t)c;
+                return USER_IMAGE_DRIVER_POOL+i*USER_IMAGE_DRIVER_POOL_SLOT;
+            }
+            return 0;
+        }
+        if(a<USER_IMAGE_DRIVER_POOL||a>=USER_IMAGE_DRIVER_POOL+USER_IMAGE_PAGE||
+           (a-USER_IMAGE_DRIVER_POOL)%USER_IMAGE_DRIVER_POOL_SLOT||!b||b>UINT32_MAX)return invalid;
+        unsigned i=(unsigned)((a-USER_IMAGE_DRIVER_POOL)/USER_IMAGE_DRIVER_POOL_SLOT);
+        if(im->driver_pool_tag[i]!=(uint32_t)b)return invalid;
+        for(unsigned j=0;j<USER_IMAGE_DRIVER_POOL_SLOT;j++)((uint8_t *)pool)[i*USER_IMAGE_DRIVER_POOL_SLOT+j]=0;
+        im->driver_pool_tag[i]=0;return 0;
+    }
     if(nr==NINJA_SYS_NT_DEVICE_CREATE){
         uint8_t args[24],value[8];
         if(a!=USER_IMAGE_DRIVER_OBJECT||b>64||c||d!=0x22||

@@ -37,6 +37,18 @@ static uint8_t device[0x150],extension[64];
 static struct driver_object *owner;
 static unsigned completed;
 static uint8_t irp[0x308];
+static _Alignas(16) uint8_t pool_bytes[64];
+static int pool_live;
+static void *MS host_pool_alloc(uint64_t flags,uint64_t size,uint32_t tag){
+    assert(flags==NINJA_NT_POOL_NONPAGED&&size==64&&tag==NINJA_NT_POOL_TEST_TAG&&!pool_live);
+    memset(pool_bytes,0,sizeof(pool_bytes));pool_live=1;return pool_bytes;
+}
+static void MS host_pool_free(void *p,uint32_t tag){
+    assert(p==pool_bytes&&tag==NINJA_NT_POOL_TEST_TAG&&pool_live&&pool_bytes[0]==0x6a&&pool_bytes[63]==0xa6);
+    memset(pool_bytes,0,sizeof(pool_bytes));pool_live=0;
+}
+void *(MS *__imp_ExAllocatePool2)(uint64_t,uint64_t,uint32_t)=host_pool_alloc;
+void (MS *__imp_ExFreePoolWithTag)(void *,uint32_t)=host_pool_free;
 static uint32_t MS host_create(struct driver_object *d,uint32_t bytes,const void *name,uint32_t type,uint32_t chars,uint8_t exclusive,void **out){
     assert(d&&bytes==32&&!name&&type==0x22&&!chars&&!exclusive&&out);
     if(owner)return UINT32_C(0xc000009a);
@@ -95,7 +107,7 @@ int main(void){
     dispatch=(uint32_t (MS *)(void *,void *))d.major[2];
     assert(dispatch(device,irp)==0&&completed==3&&extension[0]==0x5b);
     void (MS *unload)(struct driver_object *)=(void (MS *)(struct driver_object *))d.unload;
-    unload(&d);assert(!d.device&&!owner);
+    unload(&d);assert(!d.device&&!owner&&!pool_live&&!pool_bytes[0]&&!pool_bytes[63]);
     assert(DriverEntry(&d,&u)==UINT32_C(0xc000000d)); /* already initialized */
     d.unload=0;d.type=3;
     assert(DriverEntry(&d,&u)==UINT32_C(0xc000000d)&&!d.unload);
