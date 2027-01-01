@@ -532,22 +532,23 @@ int user_transition_driver_test(struct user_image *pe){
 /* Invoke only the validated entry of the embedded original NTDLL.
  * No kernel service is exposed during DllMain. The reserved argument is
  * a nonzero user address for a static process attach/termination callback. */
-static int win_dll_callback(struct user_image *pe,uint64_t old,unsigned reason){
+static int win_loader_callback(struct user_image *pe,uint64_t old,unsigned reason,int tls){
     const uint64_t sp=pe->stack_top-40,sentinel=USER_IMAGE_LIMIT-5*USER_IMAGE_PAGE;
-    const uint8_t *alias;uint64_t pte,entry=pe->win_nt_dll_entry;
-    if(!entry||entry<USER_IMAGE_WIN_DLL2||entry>=USER_IMAGE_HEAP_BASE||
+    const uint8_t *alias;uint64_t pte,entry=tls?pe->win_tls_callback:pe->win_nt_dll_entry;
+    uint64_t module=tls?USER_IMAGE_BASE:USER_IMAGE_WIN_DLL2,limit=tls?USER_IMAGE_WIN_DLL:USER_IMAGE_HEAP_BASE;
+    if(!entry||entry<module||entry>=limit||
        !user_image_lookup(pe,entry,&pte,&alias)||(pte&(USER_IMAGE_PTE_NX|7))!=5||
        user_image_lookup(pe,sentinel,&pte,&alias)||
        !user_image_lookup(pe,sp,&pte,&alias)||(pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7))return 0;
     for(unsigned i=0;i<40;i++)((uint8_t *)alias)[i]=0;
     for(unsigned i=0;i<8;i++)((uint8_t *)alias)[i]=(uint8_t)(sentinel>>(8*i));
     user_syscall_init(&syscall_state,0);
-    user_probe_enter_ms3(pe->root,entry,sp,USER_IMAGE_WIN_DLL2,reason,USER_IMAGE_WIN_PEB);
+    user_probe_enter_ms3(pe->root,entry,sp,module,reason,tls?0:USER_IMAGE_WIN_PEB);
     if(cr3()!=old)return 0;
     for(unsigned i=0;i<40;i++)((uint8_t *)alias)[i]=0;
     return !probe_active&&probe_result.cr3==pe->root&&probe_result.vector==14&&probe_result.error==20&&
         probe_result.rip==sentinel&&probe_result.cr2==sentinel&&probe_result.cs==0x1b&&
-        probe_result.rsp==sp+8&&probe_result.rax==1&&!(probe_result.flags&((3u<<12)|(1u<<9)|(1u<<14)));
+        probe_result.rsp==sp+8&&(tls||probe_result.rax==1)&&!(probe_result.flags&((3u<<12)|(1u<<9)|(1u<<14)));
 }
 /* Separate synchronous, trusted PE fixture after storage discovery. The
  * caller supplies a read-only snapshot or receives captured RAM output,
@@ -589,8 +590,16 @@ static int transition_win_test(struct user_image *dormant,struct user_image *pe,
     stage=dual?16:14;mode_attempt=dual?22:writing?16:15;
     write_gs(USER_IMAGE_WIN_TEB);
     tasks_active=winapi_active=0;
-    int good=!dual||win_dll_callback(pe,old,1);
+    int good=!dual||win_loader_callback(pe,old,1,0);
     if(cr3()!=old)return 0;
+    if(good&&dual){
+        const uint8_t *block;uint64_t pte;
+        mode_attempt=25;
+        good=pe->win_tls_bytes==8&&pe->win_tls_zero==8&&win_loader_callback(pe,old,1,1);
+        if(cr3()!=old)return 0;
+        if(good)good=user_image_lookup(pe,USER_IMAGE_WIN_TLS_BLOCK,&pte,&block)&&
+            driver_u64(block)==NINJA_WIN_TLS_INIT&&driver_u64(block+8)==NINJA_WIN_TLS_ATTACHED;
+    }
     if(good){
         mode_attempt=dual?20:writing?16:15;tasks_active=1;winapi_active=dual?5:writing?4:3;pid_requests=0;
         user_probe_enter(pe->root,pe->entry,pe->stack_top-40,0);
@@ -602,7 +611,14 @@ static int transition_win_test(struct user_image *dormant,struct user_image *pe,
             tasks.task[1].calls.exit_status==expected&&!tasks.win_files[1].handle[0].id;
     }
     if(good&&dual){
-        mode_attempt=23;good=win_dll_callback(pe,old,0);
+        const uint8_t *block;uint64_t pte;
+        mode_attempt=26;good=win_loader_callback(pe,old,0,1);
+        if(cr3()!=old)return 0;
+        if(good)good=user_image_lookup(pe,USER_IMAGE_WIN_TLS_BLOCK,&pte,&block)&&
+            driver_u64(block)==NINJA_WIN_TLS_INIT&&driver_u64(block+8)==NINJA_WIN_TLS_DETACHED;
+    }
+    if(good&&dual){
+        mode_attempt=23;good=win_loader_callback(pe,old,0,0);
         if(cr3()!=old)return 0;
     }
     write_gs(gs);

@@ -667,3 +667,38 @@ QEMU must verify the seven ordered Win32 bridge calls and new marker.
 This is a real bounded forwarder, not yet a general API-set or
 recursive forwarder resolver, and does not establish third-party
 Windows executable or driver compatibility.
+
+## PE static TLS initialization and process callbacks
+
+The reviewed relocatable dual-module C executable has a genuine
+linked IMAGE_TLS_DIRECTORY64 with initialized template bytes, zero
+fill, a writable index and an RO callback vector. Validate directory
+geometry, preferred-base VAs, exact initialized template and index
+mappings, maximum 256 bytes, a terminated single RX callback, and
+disjoint import/relocation metadata before allocation. Require all
+five actual DIR64 metadata fixups, including the exclusive template
+end; allow only those exact RO targets, keeping other RO import
+metadata protected. Non-dual profiles remain TLS-denied.
+
+The private TEB now exposes ThreadLocalStoragePointer at GS:0x58,
+with slot zero pointing to a separate RW/NX block inside the same
+private page. The initialized template is copied after relocation,
+the requested tail remains zero, and the actual PE index is set to
+zero. The CPL3 loader calls the one application TLS process-attach
+callback after NTDLL attach, with the Microsoft x64 callback ABI
+and reserved argument zero; it must establish the expected state
+before the C entry runs. The C fixture actually reads the GS vector
+and index and updates the TLS block. After verified ExitProcess,
+the TLS detach callback must see that update and set the expected
+termination state before NTDLL detach. Both callbacks use the exact
+return sentinel and have no kernel service access.
+
+Host tests exercise the original callback machine code under the
+Microsoft ABI and reject malformed directory size/template/index/
+callback/zero-fill, non-RX callback and missing required relocations
+before allocation. The fixed-base no-TLS assembly PE is preserved.
+QEMU must verify the new TLS lifecycle marker as well as existing
+Windows and driver gates. This supports only the initial thread and
+one reviewed EXE TLS block/callback, not dynamic TLS APIs, multiple
+DLL TLS slots, thread notifications, CRT initialization in general
+or arbitrary Windows applications.

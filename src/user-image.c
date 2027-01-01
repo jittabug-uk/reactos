@@ -58,14 +58,14 @@ static int make_plan(const uint8_t *f,size_t n,struct plan *p){
 /* Restricted fixed-base and relocatable PE32+ profiles. The paired fixture admits one
  * no-entry DLL and bounded named imports; unsupported directories remain refused. */
 #define PE_DLL_BASE USER_IMAGE_WIN_DLL
-enum pe_kind { PE_STATIC, PE_IMPORT, PE_DLL, PE_RELOC, PE_IMPORT_RELOC, PE_DRIVER_RELOC, PE_DRIVER_DLL, PE_DLL2, PE_DLL_RELOC, PE_DLL2_RELOC };
+enum pe_kind { PE_STATIC, PE_IMPORT, PE_DLL, PE_RELOC, PE_IMPORT_RELOC, PE_DRIVER_RELOC, PE_DRIVER_DLL, PE_DLL2, PE_DLL_RELOC, PE_DLL2_RELOC, PE_DUAL_IMPORT_RELOC };
 struct pe_dirs {uint64_t rva[16],size[16],preferred;};
 static int make_pe_plan(const uint8_t *f,size_t n,struct plan *p,
                         enum pe_kind kind,struct pe_dirs *dirs){
     int driver=kind==PE_DRIVER_RELOC||kind==PE_DRIVER_DLL;
     int is_dll=kind==PE_DLL||kind==PE_DRIVER_DLL||kind==PE_DLL2||kind==PE_DLL_RELOC||kind==PE_DLL2_RELOC;
-    int reloc=kind==PE_RELOC||kind==PE_IMPORT_RELOC||kind==PE_DRIVER_RELOC||kind==PE_DLL_RELOC||kind==PE_DLL2_RELOC;
-    int imports=kind==PE_IMPORT||kind==PE_IMPORT_RELOC||kind==PE_DRIVER_RELOC;
+    int reloc=kind==PE_RELOC||kind==PE_IMPORT_RELOC||kind==PE_DRIVER_RELOC||kind==PE_DLL_RELOC||kind==PE_DLL2_RELOC||kind==PE_DUAL_IMPORT_RELOC;
+    int imports=kind==PE_IMPORT||kind==PE_IMPORT_RELOC||kind==PE_DRIVER_RELOC||kind==PE_DUAL_IMPORT_RELOC;
     int dll_entry=kind==PE_DLL2_RELOC; /* Reviewed dual-module DLL lifecycle only. */
     if(!f||n<64||n>MAX_FILE||le(f,2)!=0x5a4d)return 0;
     uint64_t pe=le(f+60,4);
@@ -97,7 +97,7 @@ static int make_pe_plan(const uint8_t *f,size_t n,struct plan *p,
     for(unsigned i=0;i<16;i++){
         uint64_t r=le(o+112+i*8,4),z=le(o+116+i*8,4);
         int allowed=(imports&&(i==1||i==3||i==12))||
-                    (is_dll&&(i==0||i==1||((kind==PE_DLL||kind==PE_DLL_RELOC)&&i==12)))||(reloc&&i==5);
+                    (is_dll&&(i==0||i==1||((kind==PE_DLL||kind==PE_DLL_RELOC)&&i==12)))||(reloc&&i==5)||(kind==PE_DUAL_IMPORT_RELOC&&i==9);
         if((r||z)&&(!allowed||!r||!z||r>=size||z>size-r))return 0;
         dirs->rva[i]=r;dirs->size[i]=z;
     }
@@ -460,10 +460,49 @@ int user_image_stage_pe(struct user_image *s,const uint8_t *f,size_t n,const str
  * Validate the entire table before allocating or changing the image. */
 #define PE_MAX_RELOCS 64u
 struct pe_fixup {uint64_t va,value;};
-static int pe_plan_fixups(const uint8_t *f,const struct plan *p,const struct pe_dirs *d,
-                          struct pe_fixup *fix,unsigned *out){
+/* Bounded single-module static TLS directory. The template and index
+ * are writable initialized bytes; the directory and callback vector
+ * are RO. Only one executable callback is admitted. */
+struct pe_tls_plan {uint64_t dir,template,index,vector,callback;unsigned bytes,zero;};
+static int pe_plan_tls(const uint8_t *f,const struct plan *p,const struct pe_dirs *d,struct pe_tls_plan *t){
+    if(!d->size[9])return 1;
+    uint64_t base=p->load[0].va,r=d->rva[9];
+    const uint8_t *tls=pe_view(f,p,base,r,40,PF_R);
+    if(!tls||d->size[9]!=40||r%8||le(tls+36,4))return 0;
+    uint64_t start=le(tls,8),end=le(tls+8,8),index=le(tls+16,8),vector=le(tls+24,8),zero=le(tls+32,4);
+    if(start<d->preferred||end<=start||end-start>USER_IMAGE_WIN_TLS_MAX||
+       zero>USER_IMAGE_WIN_TLS_MAX-(end-start)||index<d->preferred||vector<d->preferred)return 0;
+    start-=d->preferred;end-=d->preferred;index-=d->preferred;vector-=d->preferred;
+    if(index%4||vector%8||(start&4095)+end-start>USER_IMAGE_PAGE||!pe_view(f,p,base,start,end-start,PF_R|PF_W)||
+       !pe_view(f,p,base,index,4,PF_R|PF_W)||pe_overlap(start,end-start,index,4)||
+       pe_overlap(r,40,vector,16))return 0;
+    const uint8_t *callbacks=pe_view(f,p,base,vector,16,PF_R);
+    if(!callbacks||le(callbacks+8,8)||le(callbacks,8)<d->preferred)return 0;
+    uint64_t callback=le(callbacks,8)-d->preferred;
+    if(!pe_view(f,p,base,callback,1,PF_R|PF_X))return 0;
+    for(unsigned i=0;i<16;i++)if(i!=9&&d->size[i]&&
+        (pe_overlap(r,40,d->rva[i],d->size[i])||pe_overlap(vector,16,d->rva[i],d->size[i])))return 0;
+    *t=(struct pe_tls_plan){r,start,index,vector,callback,(unsigned)(end-start),(unsigned)zero};
+    return 1;
+}
+static int pe_tls_slot(const struct pe_tls_plan *t,uint64_t target){
+    if(!t||!t->dir)return 0;
+    if(target>=t->dir&&target-t->dir<32&&(target-t->dir)%8==0)return 1;
+    if(target==t->vector)return 1;
+    return 0;
+}
+static int pe_tls_disjoint_bind(const struct pe_tls_plan *t,const struct pe_bindings *b){
+    if(!t->dir)return 1;
+    const uint64_t r[]={b->iat_r,b->ilt_r,b->module_r},z[]={b->table_bytes,b->table_bytes,b->module_bytes};
+    for(unsigned i=0;i<3;i++)if(pe_overlap(t->dir,40,r[i],z[i])||pe_overlap(t->vector,16,r[i],z[i]))return 0;
+    for(unsigned i=0;i<b->count;i++)if(b->hint_bytes[i]&&
+        (pe_overlap(t->dir,40,b->hint[i],b->hint_bytes[i])||pe_overlap(t->vector,16,b->hint[i],b->hint_bytes[i])))return 0;
+    return 1;
+}
+static int pe_plan_fixups_tls(const uint8_t *f,const struct plan *p,const struct pe_dirs *d,
+                          struct pe_fixup *fix,unsigned *out,const struct pe_tls_plan *tls){
     uint64_t base=p->load[0].va;
-    unsigned count=0;uint64_t last=0;
+    unsigned count=0,tls_slots=0;uint64_t last=0;
     uint64_t r=d->rva[5],len=d->size[5];
     const uint8_t *tab=pe_view(f,p,base,r,len,PF_R);
     if(!tab||len>4096)return 0;
@@ -480,6 +519,12 @@ static int pe_plan_fixups(const uint8_t *f,const struct plan *p,const struct pe_
             const uint8_t *b=pe_view(f,p,base,target,8,PF_R|PF_X);
             if(!b)b=pe_view(f,p,base,target,8,PF_R|PF_W);
             /* Imported metadata is read-only and never a relocation target. */
+            if(tls&&tls->dir){
+                int slot=pe_tls_slot(tls,target);
+                if(!slot&&(pe_overlap(target,8,tls->dir,40)||pe_overlap(target,8,tls->vector,16)||
+                    pe_overlap(target,8,tls->index,4)))return 0;
+                if(slot){b=pe_view(f,p,base,target,8,PF_R);tls_slots++;}
+            }
             if(!b&&!d->size[1]&&!d->size[0])b=pe_view(f,p,base,target,8,PF_R);
             if(!b)return 0;
             uint64_t old=le(b,8);
@@ -487,13 +532,17 @@ static int pe_plan_fixups(const uint8_t *f,const struct plan *p,const struct pe_
             uint64_t value=old-d->preferred;int valid=0;
             for(unsigned j=1;j<p->count;j++)
                 if(value>=p->load[j].va-base&&value-(p->load[j].va-base)<p->load[j].memsz)valid=1;
-            if(!valid)return 0;
+            if(!valid&&!(tls&&tls->dir&&target==tls->dir+8&&value==tls->template+tls->bytes))return 0;
             fix[count++]=(struct pe_fixup){base+target,base+value};
             last=target;
         }
         at+=block;
     }
+    if(tls&&tls->dir&&tls_slots!=5)return 0;
     *out=count;return count!=0;
+}
+static int pe_plan_fixups(const uint8_t *f,const struct plan *p,const struct pe_dirs *d,struct pe_fixup *fix,unsigned *out){
+    return pe_plan_fixups_tls(f,p,d,fix,out,0);
 }
 static int pe_apply_fixups(struct user_image *s,const struct pe_fixup *fix,unsigned count){
     for(unsigned i=0;i<count;i++){
@@ -571,10 +620,11 @@ int user_image_stage_winapi_dual(struct user_image *s,const uint8_t *exe,size_t 
     static const char *const nt_symbols[]={"RtlInitUnicodeString","RtlMoveMemory"};
     struct plan ep,kp,np;struct pe_dirs ed,kd,nd;
     struct pe_bindings kb={0},nb={0},dep={0},all;
+    struct pe_tls_plan tls={0};
     struct pe_fixup fix[PE_MAX_RELOCS],kfix[PE_MAX_RELOCS],nfix[PE_MAX_RELOCS];
     unsigned fixes=0,kfixes=0,nfixes=0;
     if((!make_pe_plan(exe,en,&ep,PE_IMPORT,&ed)&&
-        (!make_pe_plan(exe,en,&ep,PE_IMPORT_RELOC,&ed)||!pe_plan_fixups(exe,&ep,&ed,fix,&fixes)))||
+        (!make_pe_plan(exe,en,&ep,PE_DUAL_IMPORT_RELOC,&ed)||!pe_plan_tls(exe,&ep,&ed,&tls)||!pe_plan_fixups_tls(exe,&ep,&ed,fix,&fixes,&tls)))||
        (!make_pe_plan(kernel32,kn,&kp,PE_DLL,&kd)&&
         (!make_pe_plan(kernel32,kn,&kp,PE_DLL_RELOC,&kd)||!pe_plan_fixups(kernel32,&kp,&kd,kfix,&kfixes)))||
        (!make_pe_plan(ntdll,nn,&np,PE_DLL2,&nd)&&
@@ -608,7 +658,8 @@ int user_image_stage_winapi_dual(struct user_image *s,const uint8_t *exe,size_t 
     }
     if(!dep.count||!pe_bind_named_at(exe,&ep,&ed,kernel32,&kp,&kd,"kernel32.dll",win_symbols,USER_IMAGE_WIN_EXPORTS,
         &kb,1-ni,2,PE_DLL_BASE,USER_IMAGE_BASE,1,nb.exports[1]))return 0;
-    if(!pe_disjoint_metadata(&kb,&nb)||kb.count+nb.count>PE_MAX_IMPORTS)return 0;
+    if(!pe_disjoint_metadata(&kb,&nb)||kb.count+nb.count>PE_MAX_IMPORTS||
+       !pe_tls_disjoint_bind(&tls,&kb)||!pe_tls_disjoint_bind(&tls,&nb))return 0;
     if(ed.size[12]){
         uint64_t start=kb.iat_r<nb.iat_r?kb.iat_r:nb.iat_r;
         if((kb.iat_r+kb.table_bytes!=nb.iat_r&&nb.iat_r+nb.table_bytes!=kb.iat_r)||
@@ -636,6 +687,10 @@ int user_image_stage_winapi_dual(struct user_image *s,const uint8_t *exe,size_t 
     for(unsigned j=0;j<dep.count;j++)for(unsigned i=0;i<8;i++)
         ((uint8_t *)alias[all.count+j])[i]=(uint8_t)(dep.target[j]>>(8*i));
     s->win_dependency=dep.count!=0;
+    if(tls.dir){
+        s->win_tls_template=USER_IMAGE_BASE+tls.template;s->win_tls_index=USER_IMAGE_BASE+tls.index;
+        s->win_tls_callback=USER_IMAGE_BASE+tls.callback;s->win_tls_bytes=tls.bytes;s->win_tls_zero=tls.zero;
+    }
     for(unsigned i=0;i<USER_IMAGE_WIN_EXPORTS;i++)s->win_exports[i]=kb.exports[i];
     for(unsigned i=0;i<USER_IMAGE_NT_EXPORTS;i++){
         s->win_nt_exports[i]=nb.exports[i];s->win_nt_ordinal_exports[i]=nb.ordinal_targets[i];
@@ -760,6 +815,20 @@ int user_image_win_environment(struct user_image *s,uint64_t pid,uint64_t tid,
        !user_image_lookup(s,USER_IMAGE_WIN_PEB,&pte,&peb)||
        (pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7)||teb==peb)return 0;
     for(unsigned i=0;i<USER_IMAGE_PAGE;i++)if(teb[i]||peb[i])return 0;
+    const uint8_t *tls_index=0,*tls_template=0;
+    if(s->win_tls_bytes){
+        if(!s->win_multi||s->win_tls_bytes>USER_IMAGE_WIN_TLS_MAX||
+           s->win_tls_zero>USER_IMAGE_WIN_TLS_MAX-s->win_tls_bytes||
+           (s->win_tls_template&4095)+s->win_tls_bytes>USER_IMAGE_PAGE||
+           !user_image_lookup(s,s->win_tls_template,&pte,&tls_template)||(pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7)||
+           !user_image_lookup(s,s->win_tls_index,&pte,&tls_index)||(pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7))return 0;
+    }
+    if(tls_index){
+        put64((uint8_t *)teb+0x58,USER_IMAGE_WIN_TLS_VECTOR);
+        put64((uint8_t *)teb+0x100,USER_IMAGE_WIN_TLS_BLOCK);
+        for(unsigned i=0;i<s->win_tls_bytes;i++)((uint8_t *)teb)[0x200+i]=tls_template[i];
+        for(unsigned i=0;i<4;i++)((uint8_t *)tls_index)[i]=0;
+    }
     put64((uint8_t *)teb+0x08,s->stack_top);
     put64((uint8_t *)teb+0x10,s->stack_top-USER_IMAGE_STACK_PAGES*USER_IMAGE_PAGE);
     put64((uint8_t *)teb+0x30,USER_IMAGE_WIN_TEB);

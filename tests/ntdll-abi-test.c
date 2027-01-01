@@ -5,6 +5,7 @@
 #include <asm/prctl.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#include "user-abi.h"
 
 #define MS __attribute__((ms_abi))
 #define MODULE UINT64_C(0x1000000c0000)
@@ -13,11 +14,16 @@ extern int MS NinjaDllEntry(uint64_t,unsigned,uint64_t);
 extern void MS RtlInitUnicodeString(struct unicode_string *,const uint16_t *);
 extern const uint16_t *MS GetCommandLineW(void);
 extern void MS RtlMoveMemory(void *,const void *,uint64_t);
+extern void MS ninja_tls_callback(uint64_t,unsigned,uint64_t);
+extern uint32_t ninja_tls_index;
+extern const uint64_t ninja_tls_start;
 void (MS *__imp_RtlInitUnicodeString)(struct unicode_string *,const uint16_t *)=RtlInitUnicodeString;
 
 int main(void){
     unsigned long old_gs;
     uint64_t teb[16]={0},peb[8]={0},params[16]={0};
+    uint64_t tls_block[2]={ninja_tls_start,0},tls_vector[1]={(uintptr_t)tls_block};
+    teb[11]=(uintptr_t)tls_vector;
     uint64_t reserved=(uintptr_t)peb;
     teb[12]=reserved;
     assert(syscall(SYS_arch_prctl,ARCH_GET_GS,&old_gs)==0);
@@ -46,11 +52,25 @@ int main(void){
     RtlMoveMemory(other,bytes,6);
     for(unsigned i=0;i<6;i++)assert(other[i]==bytes[i]);
     RtlMoveMemory(other,other,6);RtlMoveMemory(0,0,0);
+    assert(tls_block[0]==NINJA_WIN_TLS_INIT&&ninja_tls_index==UINT32_MAX);
+    ninja_tls_callback(UINT64_C(0x100000000000),1,0);
+    assert(!tls_block[1]);
+    ninja_tls_index=0;
+    ninja_tls_callback(MODULE,1,0);
+    ninja_tls_callback(UINT64_C(0x100000000000),1,1);
+    assert(!tls_block[1]);
+    ninja_tls_callback(UINT64_C(0x100000000000),1,0);
+    assert(tls_block[1]==NINJA_WIN_TLS_ATTACHED);
+    ninja_tls_callback(UINT64_C(0x100000000000),0,0);
+    assert(tls_block[1]==NINJA_WIN_TLS_ATTACHED);
+    tls_block[1]=NINJA_WIN_TLS_RAN;
+    ninja_tls_callback(UINT64_C(0x100000000000),0,0);
+    assert(tls_block[1]==NINJA_WIN_TLS_DETACHED);
     assert(NinjaDllEntry(MODULE,0,reserved)==1);
     assert(!NinjaDllEntry(MODULE,0,reserved));
     assert(!GetCommandLineW());
     RtlInitUnicodeString(&result,value);
     assert(!result.length&&!result.maximum&&!result.buffer&&!result.padding);
     assert(syscall(SYS_arch_prctl,ARCH_SET_GS,old_gs)==0);
-    puts("PASS: original NTDLL Microsoft x64 attach, detach, GS context and initialization state dependent Kernel32 call and overlap-safe RtlMoveMemory");
+    puts("PASS: original NTDLL Microsoft x64 attach, detach, GS context and initialization state dependent Kernel32 call and overlap-safe RtlMoveMemory and TLS process callbacks");
 }

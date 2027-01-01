@@ -19,6 +19,9 @@
 #define USER_IMAGE_TLS_BASE (USER_IMAGE_HEAP_END+USER_IMAGE_PAGE)
 #define USER_IMAGE_WIN_TEB USER_IMAGE_TLS_BASE
 #define USER_IMAGE_WIN_PEB (USER_IMAGE_TLS_BASE+USER_IMAGE_PAGE)
+#define USER_IMAGE_WIN_TLS_VECTOR (USER_IMAGE_WIN_TEB+0x100)
+#define USER_IMAGE_WIN_TLS_BLOCK (USER_IMAGE_WIN_TEB+0x200)
+#define USER_IMAGE_WIN_TLS_MAX 256u
 #define USER_IMAGE_DRIVER_OBJECT USER_IMAGE_TLS_BASE
 #define USER_IMAGE_DRIVER_REGISTRY (USER_IMAGE_TLS_BASE+0x200)
 #define USER_IMAGE_DRIVER_IRP (USER_IMAGE_TLS_BASE+USER_IMAGE_PAGE)
@@ -57,6 +60,8 @@ struct user_image {
     int winapi,win_multi,win_dependency,win_environment,driver_probe,driver_environment,driver_device_live,driver_irp_state;
     uint64_t win_exports[USER_IMAGE_WIN_EXPORTS],win_nt_exports[USER_IMAGE_NT_EXPORTS],win_nt_dll_entry,win_ordinal_exports[USER_IMAGE_WIN_EXPORTS],win_nt_ordinal_exports[USER_IMAGE_NT_EXPORTS];
     unsigned win_ordinal_base,win_nt_ordinal;
+    uint64_t win_tls_template,win_tls_index,win_tls_callback;
+    unsigned win_tls_bytes,win_tls_zero;
     uint16_t heap_runs[USER_IMAGE_HEAP_PAGES];
     int heap_failed;
     void (*invalidate)(uint64_t va);

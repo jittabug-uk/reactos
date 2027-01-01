@@ -649,11 +649,25 @@ static int test_windows_dual(uint8_t *f,uint8_t *bad,size_t n,const char *kp,con
     uint64_t limit=rd(lookup(USER_IMAGE_WIN_DLL2+nrw,USER_IMAGE_PTE_NX|7),8);
     assert(limit==USER_IMAGE_WIN_DLL2+nrw+8&&rd(lookup(limit,USER_IMAGE_PTE_NX|7),4)==65532);
     assert(!rd(lookup(limit+4,USER_IMAGE_PTE_NX|7),4));
+    uint64_t tls_r=rd(f+eo+112+9*8,4),tls_vector=0,tls_index=0;
+    size_t tls_file=0;
+    if(tls_r){
+        uint64_t base=rd(f+eo+24,8);
+        tls_file=file_rva(f,tls_r);
+        tls_vector=rd(f+tls_file+24,8)-base;
+        tls_index=rd(f+tls_file+16,8)-base;
+        assert(rd(f+eo+116+9*8,4)==40&&image.win_tls_bytes==8&&image.win_tls_zero==8);
+        assert(image.win_tls_template==USER_IMAGE_BASE+rd(f+tls_file,8)-base&&image.win_tls_index==USER_IMAGE_BASE+tls_index);
+        assert(image.win_tls_callback==USER_IMAGE_BASE+rd(f+file_rva(f,tls_vector),8)-base);
+        assert(rd(lookup(image.win_tls_template,USER_IMAGE_PTE_NX|7),8)==NINJA_WIN_TLS_INIT);
+        assert(rd(lookup(image.win_tls_index,USER_IMAGE_PTE_NX|7),4)==UINT32_MAX);
+        assert(!rd(lookup(USER_IMAGE_WIN_TEB+0x58,USER_IMAGE_PTE_NX|7),8));
+    }else assert(!image.win_tls_bytes&&!image.win_tls_callback);
     uint64_t reloc=rd(f+eo+112+5*8,4),reloc_size=rd(f+eo+116+5*8,4);
     size_t reloc_file=0;uint64_t first_target=0;
     if(reloc){
         assert(rd(f+eo+24,8)==UINT64_C(0x140000000));
-        reloc_file=file_rva(f,reloc);unsigned count=0,rx=0,rw=0;
+        reloc_file=file_rva(f,reloc);unsigned count=0,rx=0,rw=0,ro=0;
         for(unsigned at=0;at<reloc_size;){
             uint64_t page=rd(f+reloc_file+at,4),block=rd(f+reloc_file+at+4,4);
             assert(block>=8&&block<=reloc_size-at);
@@ -667,15 +681,24 @@ static int test_windows_dual(uint8_t *f,uint8_t *bad,size_t n,const char *kp,con
                 uint64_t original=rd(f+file_rva(f,v),8);
                 assert(rd(mapped,8)==USER_IMAGE_BASE+original-UINT64_C(0x140000000));
                 if((pte&(USER_IMAGE_PTE_NX|7))==5)rx++;
-                else {assert((pte&(USER_IMAGE_PTE_NX|7))==(USER_IMAGE_PTE_NX|7));rw++;}
+                else if((pte&(USER_IMAGE_PTE_NX|7))==(USER_IMAGE_PTE_NX|7))rw++;
+                else {assert((pte&(USER_IMAGE_PTE_NX|7))==(USER_IMAGE_PTE_NX|5)&&tls_r&&
+                         ((v>=tls_r&&v-tls_r<32&&(v-tls_r)%8==0)||v==tls_vector));ro++;}
                 if(!count)first_target=v;
                 count++;
             }
             at+=block;
         }
-        assert(count>=2&&rx&&rw);
+        assert(count>=2&&rx&&rw&&ro==(tls_r?5u:0u));
     }
     assert(user_image_win_environment(&image,2,2,"C:\\Ninja","test"));
+    if(tls_r){
+        assert(!rd(lookup(image.win_tls_index,USER_IMAGE_PTE_NX|7),4));
+        assert(rd(lookup(USER_IMAGE_WIN_TEB+0x58,USER_IMAGE_PTE_NX|7),8)==USER_IMAGE_WIN_TLS_VECTOR);
+        assert(rd(lookup(USER_IMAGE_WIN_TLS_VECTOR,USER_IMAGE_PTE_NX|7),8)==USER_IMAGE_WIN_TLS_BLOCK);
+        const uint8_t *block=lookup(USER_IMAGE_WIN_TLS_BLOCK,USER_IMAGE_PTE_NX|7);
+        assert(rd(block,8)==NINJA_WIN_TLS_INIT&&!rd(block+8,8));
+    }
     assert(user_task_frame_valid(&image,&frame));
     assert(!user_threads_init(&tasks,&image));
     const uint8_t *peb=lookup(USER_IMAGE_WIN_PEB,USER_IMAGE_PTE_NX|7);
@@ -786,6 +809,27 @@ static int test_windows_dual(uint8_t *f,uint8_t *bad,size_t n,const char *kp,con
     BAD_DUAL(desc+32,rd(f+desc+12,4),4); /* Repeated module. */
     BAD_DUAL(desc+24,1,4); /* Bound descriptor. */
     BAD_DUAL(eo+116+12*8,8,4); /* Inexact IAT directory. */
+    if(tls_r){
+        uint64_t pref=rd(f+eo+24,8);
+        BAD_DUAL(eo+116+9*8,39,4);
+        BAD_DUAL(tls_file+8,rd(f+tls_file,8),8);
+        BAD_DUAL(tls_file+16,pref+tls_r,8);
+        BAD_DUAL(tls_file+24,pref+tls_r,8);
+        BAD_DUAL(tls_file+32,USER_IMAGE_WIN_TLS_MAX,4);
+        BAD_DUAL(tls_file+36,1,4);
+        BAD_DUAL(file_rva(f,tls_vector),pref+tls_r,8);
+        BAD_DUAL(file_rva(f,tls_vector)+8,pref+tls_r,8);
+        /* Strip one real required DIR64 entry while leaving all others. */
+        for(unsigned at=0;at<reloc_size;){
+            uint64_t page=rd(f+reloc_file+at,4),size=rd(f+reloc_file+at+4,4);
+            for(unsigned j=8;j<size;j+=2){
+                unsigned item=rd(f+reloc_file+at+j,2);
+                if((item>>12)==10&&page+(item&4095)==tls_r)
+                    BAD_DUAL(reloc_file+at+j,0,2);
+            }
+            at+=size;
+        }
+    }
     if(reloc){
         BAD_DUAL(reloc_file+8,0x3000,2); /* Unsupported type. */
         BAD_DUAL(file_rva(f,first_target),0,8); /* Out-of-image pointer. */
@@ -795,7 +839,7 @@ static int test_windows_dual(uint8_t *f,uint8_t *bad,size_t n,const char *kp,con
 #undef BAD_DUAL
     reset(N);assert(!user_image_stage_winapi_pair(&image,f,n,k,kn,&a)&&!pool.calls);
     reset(N);assert(!user_image_stage_winapi_dual(&image,f,n,k,kn,k,kn,&a)&&!pool.calls);
-    free(k);free(nt);puts("PASS: PE dependency IAT, real RX export forwarder by name/ordinal, relocated DLL operands, dynamic resolution and rollback");return 0;
+    free(k);free(nt);puts("PASS: PE dependency IAT, real RX export forwarder, TLS directory and relocation, dynamic resolution and rollback");return 0;
 }
 int main(int argc,char **argv){
     assert((argc==5&&!strcmp(argv[2],"windows-dual"))||argc==2||(argc==3&&(!strcmp(argv[2],"sdk-rodata")||!strcmp(argv[2],"windows-pe")||!strcmp(argv[2],"windows-reloc")))||

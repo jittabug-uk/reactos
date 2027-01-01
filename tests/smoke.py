@@ -161,6 +161,7 @@ with (out/"qemu.log").open("wb") as qlog:
                        "[OK] WIN32 NTDLL PROCESS ATTACH AND DETACH",
                        "[OK] WIN32 KERNEL32 TO NTDLL DEPENDENCY IAT CALL",
                        "[OK] WIN32 PE EXPORT FORWARDER STATIC AND DYNAMIC RX CALLS",
+                       "[OK] WIN32 PE TLS TEMPLATE ZERO FILL INDEX AND PROCESS CALLBACKS",
                        "[OK] WIN32 VirtualAlloc VirtualFree GetLastError RW NX ZERO REUSE",
                        "[OK] WIN32 CreateFileW WriteFile ReadFile CloseHandle PRIVATE RAM",
                        "[OK] WINDOWS PE32+ DIR64 RELOCATION RING 3 RETURN 110",

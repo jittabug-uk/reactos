@@ -125,9 +125,11 @@ $(BUILD)/windows-dual-fixed.o: tests/windows-dual-probe.S | $(BUILD)
 $(BUILD)/windows-dual-fixed.exe: $(BUILD)/windows-dual-fixed.o $(BUILD)/dual/kernel32.a $(BUILD)/ntdll.a Makefile
 	$(LD) $(PE_LINK_FLAGS) --image-base 0x100000000000 --subsystem console --entry windows_dual_entry -o $@ $(filter %.o %.a,$^)
 # Compile actual C with the Microsoft x64 ABI, then link a relocatable PE.
-$(BUILD)/windows-dual-probe.o: tests/windows-dual-probe.c | $(BUILD)
-	$(CC) -m64 -mabi=ms -mcmodel=large -ffreestanding -fno-pie -fno-pic -fno-ident -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -mno-red-zone -mgeneral-regs-only -Wall -Wextra -Werror -O2 -c $< -o $@
-$(BUILD)/windows-dual-probe.exe: $(BUILD)/windows-dual-probe.o $(BUILD)/dual/kernel32.a $(BUILD)/ntdll.a tests/pe-import-ordinal.py Makefile
+$(BUILD)/windows-dual-probe.o: tests/windows-dual-probe.c src/user-abi.h | $(BUILD)
+	$(CC) -m64 -mabi=ms -mcmodel=large -Isrc -ffreestanding -fno-pie -fno-pic -fno-ident -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -mno-red-zone -mgeneral-regs-only -Wall -Wextra -Werror -O2 -c $< -o $@
+$(BUILD)/windows-tls-probe.o: tests/windows-tls-probe.S src/user-abi.h | $(BUILD)
+	$(CC) -m64 -ffreestanding -fno-pie -Isrc -c $< -o $@
+$(BUILD)/windows-dual-probe.exe: $(BUILD)/windows-dual-probe.o $(BUILD)/windows-tls-probe.o $(BUILD)/dual/kernel32.a $(BUILD)/ntdll.a tests/pe-import-ordinal.py Makefile
 	$(LD) -mi386pep --image-base 0x140000000 --enable-reloc-section --dynamicbase --nxcompat --build-id=none --file-alignment 0x200 --section-alignment 0x1000 --subsystem console --entry windows_dual_entry --no-insert-timestamp -o $@ $(filter %.o %.a,$^)
 	python3 tests/pe-import-ordinal.py $@
 $(BUILD)/windows-api-probe.o: tests/windows-api-probe.S | $(BUILD)
@@ -161,8 +163,8 @@ $(BUILD)/windows-driver-probe.obj: $(BUILD)/windows-driver-probe.o
 	objcopy -O pe-x86-64 $< $@
 $(BUILD)/windows-driver-probe.sys: $(BUILD)/windows-driver-probe.obj $(BUILD)/ntoskrnl.a Makefile
 	$(LD) -mi386pep --image-base 0x140000000 --enable-reloc-section --dynamicbase --nxcompat --build-id=none --file-alignment 0x200 --section-alignment 0x1000 --subsystem native --entry DriverEntry --no-insert-timestamp -o $@ $(filter %.obj %.a,$^)
-$(BUILD)/ntdll-abi-test: tests/ntdll-abi-test.c $(BUILD)/windows-ntdll-probe.o $(BUILD)/win32-process-dual.o
-	$(CC) -m64 -std=c11 -O2 -Wall -Wextra -Werror -no-pie -Wl,-z,noexecstack $^ -o $@
+$(BUILD)/ntdll-abi-test: tests/ntdll-abi-test.c $(BUILD)/windows-ntdll-probe.o $(BUILD)/win32-process-dual.o $(BUILD)/windows-tls-probe.o src/user-abi.h
+	$(CC) -m64 -std=c11 -O2 -Wall -Wextra -Werror -Isrc -no-pie -Wl,-z,noexecstack $(filter %.c %.o,$^) -o $@
 $(BUILD)/ntdriver-abi-test: tests/ntdriver-abi-test.c $(BUILD)/windows-driver-probe.o $(BUILD)/windows-ntkernel-probe.o src/user-abi.h
 	$(CC) -m64 -std=c11 -O2 -Wall -Wextra -Werror -Isrc -no-pie -Wl,-z,noexecstack $(filter %.c %.o,$^) -o $@
 $(BUILD)/user-probe.o: $(BUILD)/windows-dual-probe.exe $(BUILD)/dual/kernel32.dll $(BUILD)/ntdll.dll $(BUILD)/windows-driver-probe.sys $(BUILD)/ntoskrnl.exe $(BUILD)/windows-write-probe.exe $(BUILD)/windows-storage-probe.exe $(BUILD)/windows-reloc-probe.exe $(BUILD)/user-probe.elf $(BUILD)/windows-probe.exe $(BUILD)/windows-import-probe.exe $(BUILD)/ninjaprobe.dll $(BUILD)/windows-api-probe.exe $(BUILD)/windows-lifecycle-probe.exe $(BUILD)/kernel32.dll
