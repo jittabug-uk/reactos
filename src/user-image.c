@@ -592,7 +592,7 @@ int user_image_stage_pe_pair(struct user_image *s,const uint8_t *exe,size_t en,
     static const char *const symbols[]={"NinjaProbeAdd"};
     return stage_pe_named_pair(s,exe,en,dll,dn,a,"ninjaprobe.dll",symbols,1,0,0);
 }
-static const char *const win_symbols[]={"GetCurrentProcessId","GetCurrentThreadId","ExitProcess","VirtualAlloc","VirtualFree","GetLastError","CreateFileW","ReadFile","WriteFile","CloseHandle","GetModuleHandleW","GetProcAddress","GetCommandLineW","SetLastError","RtlMoveMemory","TlsAlloc","TlsFree","TlsGetValue","TlsSetValue"};
+static const char *const win_symbols[]={"GetCurrentProcessId","GetCurrentThreadId","ExitProcess","VirtualAlloc","VirtualFree","GetLastError","CreateFileW","ReadFile","WriteFile","CloseHandle","GetModuleHandleW","GetProcAddress","GetCommandLineW","SetLastError","RtlMoveMemory","TlsAlloc","TlsFree","TlsGetValue","TlsSetValue","GetProcessHeap","HeapAlloc","HeapFree","HeapReAlloc","HeapSize"};
 _Static_assert(sizeof(win_symbols)/sizeof(*win_symbols)==USER_IMAGE_WIN_EXPORTS,"export count");
 int user_image_stage_winapi_pair(struct user_image *s,const uint8_t *exe,size_t en,
         const uint8_t *dll,size_t dn,const struct user_allocator *a){
@@ -844,6 +844,7 @@ int user_image_win_environment(struct user_image *s,uint64_t pid,uint64_t tid,
     put64(page+0x10,USER_IMAGE_BASE);
     put64(page+0x18,peb_base+0x100);
     put64(page+0x20,peb_base+0x400);
+    if(s->win_multi)put64(page+0x30,USER_IMAGE_WIN_HEAP_HANDLE);
     page[0x100]=0x58;page[0x104]=1;
     win_list_link(page,peb_base,0x120,0x210,s->win_multi?0xa10:0x310);
     win_list_link(page,peb_base,0x210,0x310,0x120);
@@ -940,6 +941,7 @@ int64_t user_image_win_alloc(struct user_image *s,uint64_t bytes){
 int64_t user_image_win_free(struct user_image *s,uint64_t va){
     if(!s||!s->win_environment||va<USER_IMAGE_HEAP_BASE||va>=USER_IMAGE_HEAP_END||
        va%65536)return -NINJA_EINVAL;
+    for(unsigned i=0;i<USER_IMAGE_WIN_HEAP_BLOCKS;i++)if(s->win_heap[i].address==va)return -NINJA_EINVAL;
     unsigned n=s->heap_runs[(va-USER_IMAGE_HEAP_BASE)/USER_IMAGE_PAGE];
     return user_image_heap_free(s,va,n);
 }
@@ -972,4 +974,75 @@ int64_t user_image_heap_free(struct user_image *s,uint64_t va,uint64_t pages){
         drop_frame(s,pa);
     }
     return s->heap_failed?-NINJA_EIO:0;
+}
+
+
+/* Bounded process heap records are independent of VirtualAlloc runs.
+ * No allocation header, flag or size is trusted from writable user RAM.
+ * Page-granular backing is intentionally conservative for the first CRT path. */
+static uint64_t win_heap_pages(uint64_t size){return size?(size+USER_IMAGE_PAGE-1)/USER_IMAGE_PAGE:1;}
+static int win_heap_range(struct user_image *s,uint64_t va,uint64_t n){
+    while(n){
+        uint64_t pte;const uint8_t *alias;
+        if(!user_image_lookup(s,va,&pte,&alias)||(pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7))return 0;
+        uint64_t step=USER_IMAGE_PAGE-(va%USER_IMAGE_PAGE);if(step>n)step=n;
+        va+=step;n-=step;
+    }
+    return 1;
+}
+static int win_heap_transfer(struct user_image *s,uint64_t dst,uint64_t src,uint64_t n){
+    if(!win_heap_range(s,dst,n)||(src&&!win_heap_range(s,src,n)))return 0;
+    while(n){
+        const uint8_t *out,*in=0;uint64_t pte;
+        if(!user_image_lookup(s,dst,&pte,&out)||(src&&!user_image_lookup(s,src,&pte,&in)))return 0;
+        uint64_t step=USER_IMAGE_PAGE-dst%USER_IMAGE_PAGE;
+        if(src&&step>USER_IMAGE_PAGE-src%USER_IMAGE_PAGE)step=USER_IMAGE_PAGE-src%USER_IMAGE_PAGE;
+        if(step>n)step=n;
+        for(uint64_t i=0;i<step;i++)((uint8_t *)out)[i]=in?in[i]:0;
+        dst+=step;if(src)src+=step;n-=step;
+    }
+    return 1;
+}
+uint64_t user_image_process_heap_call(struct user_image *s,uint64_t nr,uint64_t handle,uint64_t flags,uint64_t value,uint64_t size){
+    const uint64_t fail=nr==NINJA_SYS_WIN_HEAP_SIZE?UINT64_MAX:0;
+    if(!s||!s->ready||!s->win_environment||!s->win_multi||s->heap_failed||handle!=USER_IMAGE_WIN_HEAP_HANDLE)return fail;
+    if(nr==NINJA_SYS_WIN_HEAP_ALLOC){
+        if(flags&~UINT64_C(8)||value>USER_IMAGE_HEAP_PAGES*USER_IMAGE_PAGE)return 0;
+        unsigned i=0;while(i<USER_IMAGE_WIN_HEAP_BLOCKS&&s->win_heap[i].address)i++;
+        if(i==USER_IMAGE_WIN_HEAP_BLOCKS)return 0;
+        int64_t p=heap_alloc_aligned(s,win_heap_pages(value),1);
+        if(p<=0)return 0;
+        s->win_heap[i]=(struct user_win_heap_block){(uint64_t)p,value};
+        return (uint64_t)p;
+    }
+    unsigned i=0;while(i<USER_IMAGE_WIN_HEAP_BLOCKS&&s->win_heap[i].address!=value)i++;
+    if(!value||i==USER_IMAGE_WIN_HEAP_BLOCKS)return fail;
+    struct user_win_heap_block *record=&s->win_heap[i];
+    if(value<USER_IMAGE_HEAP_BASE||value>=USER_IMAGE_HEAP_END||value%USER_IMAGE_PAGE)return fail;
+    unsigned start=(unsigned)((value-USER_IMAGE_HEAP_BASE)/USER_IMAGE_PAGE),pages=s->heap_runs[start];
+    if(!pages||pages==USER_IMAGE_HEAP_CONT||record->size>(uint64_t)pages*USER_IMAGE_PAGE)return fail;
+    if(nr==NINJA_SYS_WIN_HEAP_SIZE)return flags?fail:record->size;
+    if(nr==NINJA_SYS_WIN_HEAP_FREE){
+        if(flags)return 0;
+        if(user_image_heap_free(s,value,pages))return 0;
+        *record=(struct user_win_heap_block){0};return 1;
+    }
+    if(nr!=NINJA_SYS_WIN_HEAP_REALLOC||flags&~UINT64_C(0x18)||size>USER_IMAGE_HEAP_PAGES*USER_IMAGE_PAGE)return 0;
+    uint64_t old_size=record->size;
+    if(size<=(uint64_t)pages*USER_IMAGE_PAGE){
+        if((flags&8)&&size>old_size&&!win_heap_transfer(s,value+old_size,0,size-old_size))return 0;
+        record->size=size;return value;
+    }
+    if(flags&0x10)return 0; /* HEAP_REALLOC_IN_PLACE_ONLY */
+    uint64_t new_pages=win_heap_pages(size);
+    int64_t moved=heap_alloc_aligned(s,new_pages,1);
+    if(moved<=0)return 0;
+    if(!win_heap_transfer(s,(uint64_t)moved,value,old_size)){
+        (void)user_image_heap_free(s,(uint64_t)moved,new_pages);return 0;
+    }
+    if(user_image_heap_free(s,value,pages)){
+        (void)user_image_heap_free(s,(uint64_t)moved,new_pages);return 0;
+    }
+    *record=(struct user_win_heap_block){(uint64_t)moved,size};
+    return (uint64_t)moved;
 }

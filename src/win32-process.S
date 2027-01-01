@@ -134,3 +134,35 @@ TlsSetValue:
     int $0x80
     ret
 #endif
+
+#ifdef NINJA_DUAL_DEP
+.global GetProcessHeap
+GetProcessHeap:
+    mov %gs:0x60,%rax
+    mov 0x30(%rax),%rax
+    ret
+.global HeapAlloc
+HeapAlloc:
+    mov %edx,%edx
+    mov $NINJA_SYS_WIN_HEAP_ALLOC,%eax
+    int $0x80
+    ret
+.global HeapFree
+HeapFree:
+    mov %edx,%edx
+    mov $NINJA_SYS_WIN_HEAP_FREE,%eax
+    int $0x80
+    ret
+.global HeapReAlloc
+HeapReAlloc:
+    mov %edx,%edx
+    mov $NINJA_SYS_WIN_HEAP_REALLOC,%eax
+    int $0x80
+    ret
+.global HeapSize
+HeapSize:
+    mov %edx,%edx
+    mov $NINJA_SYS_WIN_HEAP_SIZE,%eax
+    int $0x80
+    ret
+#endif

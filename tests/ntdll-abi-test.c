@@ -13,6 +13,7 @@ struct unicode_string {uint16_t length,maximum;uint32_t padding;const uint16_t *
 extern int MS NinjaDllEntry(uint64_t,unsigned,uint64_t);
 extern void MS RtlInitUnicodeString(struct unicode_string *,const uint16_t *);
 extern const uint16_t *MS GetCommandLineW(void);
+extern void *MS GetProcessHeap(void);
 extern void MS RtlMoveMemory(void *,const void *,uint64_t);
 extern void MS ninja_tls_callback(uint64_t,unsigned,uint64_t);
 extern uint32_t ninja_tls_index;
@@ -30,6 +31,7 @@ int main(void){
     assert(syscall(SYS_arch_prctl,ARCH_SET_GS,teb)==0);
     const uint16_t value[]={'N','T',0};
     peb[4]=(uintptr_t)params;params[15]=(uintptr_t)value;
+    peb[6]=UINT64_C(0x12345678);assert(GetProcessHeap()==(void *)(uintptr_t)peb[6]);
     assert(!GetCommandLineW());
     struct unicode_string result={1,1,1,value};
     RtlInitUnicodeString(&result,value);

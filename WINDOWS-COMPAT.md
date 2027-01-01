@@ -729,3 +729,37 @@ checked ordinal/name bitmap and strict metadata validation.
 QEMU must verify the new marker and 15 ordered Win32 calls.
 This covers only the initial thread's 64 ordinary dynamic TLS slots,
 not expansion slots, Windows thread creation, FLS or a general CRT.
+
+## Initial Win32 process heap for compiler runtimes
+
+The reviewed dual executable now has GetProcessHeap, HeapAlloc,
+HeapFree, HeapReAlloc and HeapSize through genuine linked Kernel32
+exports. The PEB ProcessHeap field holds an opaque private handle;
+the kernel validates the fixed per-image handle independently of
+writable PEB data. Up to 64 kernel-owned heap records track exact
+allocation bases and requested lengths, separate from VirtualAlloc
+ownership. Backing is private RW/NX page-granular memory, with no
+user-writable allocation headers. Allocation supports zero length
+and HEAP_ZERO_MEMORY; reallocation within committed pages preserves
+the address, zeroes newly exposed bytes when requested, and growing
+beyond capacity moves/copies only the old requested bytes. In-place
+only growth cannot silently move. OOM leaves the original run
+untouched; allocator release failures quarantine the image. Free
+revokes/scrubs the run; VirtualFree refuses process heap records,
+and HeapFree refuses virtual allocations/interior and stale pointers.
+Unknown flags and invalid handles fail without allocating.
+
+The C PE exercises eight ordered process-heap calls, checks actual
+user-memory contents, moving and same-address reallocation, invalid
+free and stale size, and exits with no live heap records. The
+existing kernel invalidation hook is enabled during this transition.
+Host regressions check cross-page copying, zero-on-grow, OOM rollback,
+64-record exhaustion, zero-size allocation, invalid pointers, separate
+virtual allocations and physical backing isolation between two images.
+The 24-export dual Kernel32 is still within the bounded import parser;
+legacy Kernel32 remains unchanged. QEMU must verify a new marker and
+23 total ordered Win32 bridge calls.
+
+This is an initial process heap, not a complete Windows heap engine:
+no custom heaps, small-block suballocation, concurrent locking or full
+CRT/third-party application support.

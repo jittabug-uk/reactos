@@ -627,7 +627,7 @@ static int test_windows_dual(uint8_t *f,uint8_t *bad,size_t n,const char *kp,con
         if(!strcmp(name,"RtlMoveMemory")){expected=move_target;forward_slot=kc;}
         assert(rd(lookup(USER_IMAGE_BASE+kslot+8*kc,USER_IMAGE_PTE_NX|5),8)==expected);
     }
-    assert(kc==(rd(f+eo+112+9*8,4)?12u:6u)&&forward_slot);
+    assert(kc==(rd(f+eo+112+9*8,4)?17u:6u)&&forward_slot);
     assert(rd(lookup(USER_IMAGE_BASE+nslot,USER_IMAGE_PTE_NX|5),8)==USER_IMAGE_WIN_DLL2+fixture_export(nt,ne,"RtlInitUnicodeString"));
     assert(lookup(USER_IMAGE_WIN_DLL2,USER_IMAGE_PTE_NX|5)[0]=='M');
     size_t ko=rd(k+60,4)+24,kdesc=file_rva(k,rd(k+ko+120,4));
@@ -702,6 +702,50 @@ static int test_windows_dual(uint8_t *f,uint8_t *bad,size_t n,const char *kp,con
     assert(user_task_frame_valid(&image,&frame));
     assert(!user_threads_init(&tasks,&image));
     const uint8_t *peb=lookup(USER_IMAGE_WIN_PEB_DUAL,USER_IMAGE_PTE_NX|7);
+    assert(rd(peb+0x30,8)==USER_IMAGE_WIN_HEAP_HANDLE);
+#define HA(n,fl) user_image_process_heap_call(&image,NINJA_SYS_WIN_HEAP_ALLOC,USER_IMAGE_WIN_HEAP_HANDLE,(fl),(n),0)
+#define HF(p,fl) user_image_process_heap_call(&image,NINJA_SYS_WIN_HEAP_FREE,USER_IMAGE_WIN_HEAP_HANDLE,(fl),(p),0)
+#define HR(p,n,fl) user_image_process_heap_call(&image,NINJA_SYS_WIN_HEAP_REALLOC,USER_IMAGE_WIN_HEAP_HANDLE,(fl),(p),(n))
+#define HS(p) user_image_process_heap_call(&image,NINJA_SYS_WIN_HEAP_SIZE,USER_IMAGE_WIN_HEAP_HANDLE,0,(p),0)
+    unsigned original_frames=image.count;
+    assert(!user_image_process_heap_call(&image,NINJA_SYS_WIN_HEAP_ALLOC,0,0,32,0));
+    assert(!HA(32,0x80)&&!HA(UINT64_MAX,0)&&HS(0)==UINT64_MAX);
+    uint64_t hp=HA(32,8);assert(hp==USER_IMAGE_HEAP_BASE&&HS(hp)==32);
+    uint8_t *heap=(uint8_t *)lookup(hp,USER_IMAGE_PTE_NX|7);
+    assert(!heap[0]&&!heap[31]);heap[0]=0x5a;heap[31]=0xa5;
+    assert(user_image_win_free(&image,hp)==-NINJA_EINVAL);
+    assert(!HF(hp+1,0)&&!HF(hp,8)&&HS(hp+1)==UINT64_MAX);
+    assert(HR(hp,64,8)==hp&&HS(hp)==64&&!heap[32]&&!heap[63]);
+    heap[63]=0x39;
+    assert(HR(hp,4000,0x10)==hp&&HS(hp)==4000);
+    assert(!HR(hp,5000,0x10)&&HS(hp)==4000&&heap[63]==0x39);
+    unsigned allocation_limit=pool.limit;pool.limit=pool.calls+1;
+    assert(!HR(hp,5000,8)&&HS(hp)==4000&&heap[0]==0x5a&&heap[31]==0xa5);
+    pool.limit=allocation_limit;
+    uint64_t moved=HR(hp,5000,8);
+    assert(moved&&moved!=hp&&HS(moved)==5000&&HS(hp)==UINT64_MAX);
+    uint8_t *m=(uint8_t *)lookup(moved,USER_IMAGE_PTE_NX|7);
+    assert(m[0]==0x5a&&m[31]==0xa5&&m[63]==0x39);
+    assert(!rd(lookup(moved+4999,USER_IMAGE_PTE_NX|7),1));
+    m[4095]=0x42;*(uint8_t *)lookup(moved+4096,USER_IMAGE_PTE_NX|7)=0x43;
+    uint64_t moved2=HR(moved,9000,8);
+    assert(moved2&&moved2!=moved&&HS(moved2)==9000&&HS(moved)==UINT64_MAX);
+    assert(*lookup(moved2+4095,USER_IMAGE_PTE_NX|7)==0x42&&*lookup(moved2+4096,USER_IMAGE_PTE_NX|7)==0x43);
+    assert(!*lookup(moved2+8999,USER_IMAGE_PTE_NX|7)&&HF(moved2,0)&&!HF(moved2,0));
+    assert(HS(moved2)==UINT64_MAX&&image.count==original_frames);
+    uint64_t zero=HA(0,0);assert(zero&&HS(zero)==0&&HF(zero,0));
+    uint64_t v=(uint64_t)user_image_win_alloc(&image,32);
+    assert(v==USER_IMAGE_HEAP_BASE&&!HF(v,0)&&HS(v)==UINT64_MAX&&!user_image_win_free(&image,v));
+    uint64_t blocks[USER_IMAGE_WIN_HEAP_BLOCKS];
+    for(unsigned i=0;i<USER_IMAGE_WIN_HEAP_BLOCKS;i++){blocks[i]=HA(1,0);assert(blocks[i]&&HS(blocks[i])==1);}
+    assert(!HA(1,0));
+    for(unsigned i=0;i<USER_IMAGE_WIN_HEAP_BLOCKS;i++)assert(HF(blocks[i],0));
+    assert(image.count==original_frames);
+#undef HA
+#undef HF
+#undef HR
+#undef HS
+
     assert(rd(peb+0x120,8)==USER_IMAGE_WIN_PEB_DUAL+0x210&&rd(peb+0x128,8)==USER_IMAGE_WIN_PEB_DUAL+0xa10);
     assert(rd(peb+0x210,8)==USER_IMAGE_WIN_PEB_DUAL+0x310&&rd(peb+0x218,8)==USER_IMAGE_WIN_PEB_DUAL+0x120);
     assert(rd(peb+0x310,8)==USER_IMAGE_WIN_PEB_DUAL+0xa10&&rd(peb+0x318,8)==USER_IMAGE_WIN_PEB_DUAL+0x210);
@@ -726,6 +770,15 @@ static int test_windows_dual(uint8_t *f,uint8_t *bad,size_t n,const char *kp,con
     assert(user_win_tls_call(&calls,NINJA_SYS_WIN_TLS_GET,0,0)==0x12345678);
     assert(user_image_stage_winapi_dual(&other,f,n,k,kn,nt,nn,&a)&&
            user_image_win_environment(&other,3,3,"C:\\Ninja","other"));
+    /* Identical virtual heap handles/addresses never share backing RAM. */
+    uint64_t first_heap=user_image_process_heap_call(&image,NINJA_SYS_WIN_HEAP_ALLOC,USER_IMAGE_WIN_HEAP_HANDLE,0,4,0);
+    uint64_t second_heap=user_image_process_heap_call(&other,NINJA_SYS_WIN_HEAP_ALLOC,USER_IMAGE_WIN_HEAP_HANDLE,0,4,0);
+    assert(first_heap&&first_heap==second_heap);
+    *(uint8_t *)lookup(first_heap,USER_IMAGE_PTE_NX|7)=0xa5;
+    const uint8_t *other_heap_alias;uint64_t other_pte;
+    assert(user_image_lookup(&other,second_heap,&other_pte,&other_heap_alias)&&!other_heap_alias[0]);
+    assert(user_image_process_heap_call(&image,NINJA_SYS_WIN_HEAP_FREE,USER_IMAGE_WIN_HEAP_HANDLE,0,first_heap,0)==1);
+    assert(user_image_process_heap_call(&other,NINJA_SYS_WIN_HEAP_FREE,USER_IMAGE_WIN_HEAP_HANDLE,0,second_heap,0)==1);
     struct user_syscall_state second;user_syscall_init(&second,&other);
     assert(user_win_tls_call(&second,NINJA_SYS_WIN_TLS_ALLOC,0,0)==0);
     assert(!user_win_tls_call(&second,NINJA_SYS_WIN_TLS_GET,0,0));
@@ -875,7 +928,7 @@ static int test_windows_dual(uint8_t *f,uint8_t *bad,size_t n,const char *kp,con
 #undef BAD_DUAL
     reset(N);assert(!user_image_stage_winapi_pair(&image,f,n,k,kn,&a)&&!pool.calls);
     reset(N);assert(!user_image_stage_winapi_dual(&image,f,n,k,kn,k,kn,&a)&&!pool.calls);
-    free(k);free(nt);puts("PASS: PE dependency IAT, real RX export forwarder, static/dynamic TLS and relocation, dynamic resolution and rollback");return 0;
+    free(k);free(nt);puts("PASS: PE dependency IAT, real RX export forwarder, static/dynamic TLS, process heap, relocation and rollback");return 0;
 }
 int main(int argc,char **argv){
     assert((argc==5&&!strcmp(argv[2],"windows-dual"))||argc==2||(argc==3&&(!strcmp(argv[2],"sdk-rodata")||!strcmp(argv[2],"windows-pe")||!strcmp(argv[2],"windows-reloc")))||

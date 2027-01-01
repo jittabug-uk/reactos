@@ -35,7 +35,9 @@
 #define USER_IMAGE_WIN_DLL (USER_IMAGE_BASE+UINT64_C(0x80000))
 #define USER_IMAGE_WIN_DLL2 (USER_IMAGE_BASE+UINT64_C(0xc0000))
 #define USER_IMAGE_WIN_LEGACY_EXPORTS 14u
-#define USER_IMAGE_WIN_EXPORTS 19u
+#define USER_IMAGE_WIN_EXPORTS 24u
+#define USER_IMAGE_WIN_HEAP_HANDLE (USER_IMAGE_WIN_PEB_DUAL+0xc00)
+#define USER_IMAGE_WIN_HEAP_BLOCKS 64u
 #define USER_IMAGE_NT_EXPORTS 2u
 #define USER_IMAGE_HEAP_CONT UINT16_MAX
 #define USER_IMAGE_MAX_PAGES 256u
@@ -54,6 +56,7 @@ struct user_allocator {
     int (*allocate)(void *ctx,struct user_frame *out);
     int (*release)(void *ctx,struct user_frame frame);
 };
+struct user_win_heap_block {uint64_t address,size;};
 struct user_image {
     struct user_allocator allocator;
     struct user_frame frames[USER_IMAGE_MAX_FRAMES];
@@ -66,6 +69,7 @@ struct user_image {
     uint64_t win_tls_template,win_tls_index,win_tls_callback;
     unsigned win_tls_bytes,win_tls_zero;
     uint64_t win_tls_allocated;
+    struct user_win_heap_block win_heap[USER_IMAGE_WIN_HEAP_BLOCKS];
     uint16_t heap_runs[USER_IMAGE_HEAP_PAGES];
     int heap_failed;
     void (*invalidate)(uint64_t va);
@@ -105,6 +109,7 @@ int user_image_discard(struct user_image *image);
 int user_image_lookup(const struct user_image *image,uint64_t va,
                       uint64_t *pte,const uint8_t **bytes);
 /* Bounded anonymous RW/NX page allocator, exact-run release. */
+uint64_t user_image_process_heap_call(struct user_image *image,uint64_t nr,uint64_t handle,uint64_t flags,uint64_t value,uint64_t size);
 int64_t user_image_win_alloc(struct user_image *image,uint64_t bytes);
 int64_t user_image_win_free(struct user_image *image,uint64_t va);
 int64_t user_image_heap_alloc(struct user_image *image,uint64_t pages);

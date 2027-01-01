@@ -19,3 +19,8 @@ EXPORTS
     TlsFree
     TlsGetValue
     TlsSetValue
+    GetProcessHeap
+    HeapAlloc
+    HeapFree
+    HeapReAlloc
+    HeapSize

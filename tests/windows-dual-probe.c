@@ -22,6 +22,11 @@ extern void *(*__imp_TlsGetValue)(u32);
 extern int (*__imp_TlsSetValue)(u32,void *);
 extern u32 (*__imp_GetLastError)(void);
 extern void (*__imp_SetLastError)(u32);
+extern void *(*__imp_GetProcessHeap)(void);
+extern void *(*__imp_HeapAlloc)(void *,u32,u64);
+extern int (*__imp_HeapFree)(void *,u32,void *);
+extern void *(*__imp_HeapReAlloc)(void *,u32,void *,u64);
+extern u64 (*__imp_HeapSize)(void *,u32,void *);
 static u64 gs60(void){u64 p;__asm__("mov %%gs:0x60,%0":"=r"(p));return p;}
 static u64 gs40(void){u64 p;__asm__("mov %%gs:0x40,%0":"=r"(p));return p;}
 static u64 read64(u64 p){return *(const volatile u64 *)p;}
@@ -42,6 +47,17 @@ void windows_dual_entry(void){
     __asm__ volatile("mov %%gs:0x1480,%0":"=r"(raw));
     if(raw||__imp_TlsGetValue(slot)||__imp_GetLastError()!=87)goto fail;
     if(__imp_TlsAlloc()!=slot||!__imp_TlsFree(slot))goto fail;
+    void *heap=__imp_GetProcessHeap();
+    if(!heap)goto fail;
+    volatile unsigned char *allocation=__imp_HeapAlloc(heap,8,32);
+    if(!allocation||allocation[0]||allocation[31]||__imp_HeapSize(heap,0,(void *)allocation)!=32)goto fail;
+    allocation[0]=0x5a;allocation[31]=0xa5;
+    if(__imp_HeapReAlloc(heap,8,(void *)allocation,64)!=(void *)allocation||allocation[32]||allocation[63])goto fail;
+    volatile unsigned char *moved=__imp_HeapReAlloc(heap,8,(void *)allocation,5000);
+    if(!moved||moved==allocation||moved[0]!=0x5a||moved[31]!=0xa5||moved[32]||moved[4999]||
+       __imp_HeapSize(heap,0,(void *)moved)!=5000)goto fail;
+    if(__imp_HeapFree(heap,0,(void *)(moved+1))||!__imp_HeapFree(heap,0,(void *)moved)||
+       __imp_HeapSize(heap,0,(void *)moved)!=~0ull)goto fail;
     u64 peb=gs60();
     if(!peb)goto fail;
     u64 head=read64(peb+0x18)+0x20,third=read64(read64(read64(head)));
