@@ -531,7 +531,9 @@ int user_image_stage_winapi_dual(struct user_image *s,const uint8_t *exe,size_t 
     static const char *const nt_symbols[]={"RtlInitUnicodeString"};
     struct plan ep,kp,np;struct pe_dirs ed,kd,nd;
     struct pe_bindings kb={0},nb={0},all;
-    if(!make_pe_plan(exe,en,&ep,PE_IMPORT,&ed)||
+    struct pe_fixup fix[PE_MAX_RELOCS];unsigned fixes=0;
+    if((!make_pe_plan(exe,en,&ep,PE_IMPORT,&ed)&&
+        (!make_pe_plan(exe,en,&ep,PE_IMPORT_RELOC,&ed)||!pe_plan_fixups(exe,&ep,&ed,fix,&fixes)))||
        !make_pe_plan(kernel32,kn,&kp,PE_DLL,&kd)||
        !make_pe_plan(ntdll,nn,&np,PE_DLL2,&nd))return 0;
     for(unsigned i=0;i<kp.count;i++)if(kp.load[i].end>USER_IMAGE_WIN_DLL2)return 0;
@@ -550,7 +552,8 @@ int user_image_stage_winapi_dual(struct user_image *s,const uint8_t *exe,size_t 
     for(unsigned i=0;i<nb.count;i++){
         all.iat[all.count]=nb.iat[i];all.target[all.count++]=nb.target[i];
     }
-    if(!pe_validate_unwind(exe,&ep,&ed,&all)||!stage_plan_modules(s,exe,a,&ep,kernel32,&kp,ntdll,&np))return 0;
+    if(!pe_validate_unwind(exe,&ep,&ed,&all)||!stage_plan_modules(s,exe,a,&ep,kernel32,&kp,ntdll,&np)||
+       !pe_apply_fixups(s,fix,fixes))return 0;
     const uint8_t *alias[PE_MAX_IMPORTS];uint64_t pte;
     for(unsigned i=0;i<all.count;i++){
         if(!user_image_lookup(s,all.iat[i],&pte,&alias[i])||(pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|5)){

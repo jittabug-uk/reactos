@@ -45,15 +45,15 @@ static uint32_t MS host_create(struct driver_object *d,uint32_t bytes,const void
     owner=d;d->device=device;*out=device;return 0;
 }
 static void MS host_delete(void *p){
-    assert(owner&&p==device&&extension[0]==0x5a);
+    assert(owner&&p==device&&extension[0]==0x5b);
     owner->device=0;owner=0;memset(device,0,sizeof(device));memset(extension,0,sizeof(extension));
 }
 uint32_t (MS *__imp_IoCreateDevice)(struct driver_object *,uint32_t,const void *,uint32_t,uint32_t,uint8_t,void **)=host_create;
 void (MS *__imp_IoDeleteDevice)(void *)=host_delete;
 static void MS host_complete(void *p,uint8_t boost){
-    assert(p==irp&&!boost&&!completed);
+    assert(p==irp&&!boost&&completed<2&&irp[0x200]==completed*2);
     uint64_t status,information;memcpy(&status,irp+0x30,8);memcpy(&information,irp+0x38,8);
-    assert(!status&&!information);completed=1;
+    assert(!status&&!information);completed++;
 }
 void (MS *__imp_IofCompleteRequest)(void *,uint8_t)=host_complete;
 int main(void){
@@ -65,12 +65,15 @@ int main(void){
     assert(test.length==70&&test.maximum==72&&test.buffer==path);
     RtlInitUnicodeString(&test,0);
     assert(!test.length&&!test.maximum&&!test.buffer);
-    assert(DriverEntry(&d,&u)==0&&d.unload&&d.major[0]&&d.device==device);
+    assert(DriverEntry(&d,&u)==0&&d.unload&&d.major[0]&&d.major[2]&&d.device==device);
     irp[0]=6;irp[2]=0xd0;irp[0x30]=3;irp[0x31]=1;
     void *stack=irp+0x200,*dev=device;
     memcpy(irp+0xb8,&stack,8);memcpy(irp+0x228,&dev,8);
     uint32_t (MS *dispatch)(void *,void *)=(uint32_t (MS *)(void *,void *))d.major[0];
-    assert(dispatch(device,irp)==0&&completed);
+    assert(dispatch(device,irp)==0&&completed==1&&extension[0]==0x5c);
+    irp[0x30]=3;irp[0x31]=1;irp[0x200]=2;
+    dispatch=(uint32_t (MS *)(void *,void *))d.major[2];
+    assert(dispatch(device,irp)==0&&completed==2&&extension[0]==0x5b);
     void (MS *unload)(struct driver_object *)=(void (MS *)(struct driver_object *))d.unload;
     unload(&d);assert(!d.device&&!owner);
     assert(DriverEntry(&d,&u)==UINT32_C(0xc000000d)); /* already initialized */

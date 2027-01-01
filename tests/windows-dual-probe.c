@@ -1,0 +1,38 @@
+/* Compiler-generated Microsoft x64 ABI test. Global data symbols preserve
+ * named relocations when GNU objcopy converts the ELF object to COFF. */
+typedef unsigned long long u64;
+typedef unsigned int u32;
+typedef unsigned short u16;
+typedef struct {u16 length,maximum;u32 pad;const u16 *buffer;} unicode_string;
+extern void (*__imp_RtlInitUnicodeString)(unicode_string *,const u16 *);
+extern u64 (*__imp_GetModuleHandleW)(const u16 *);
+extern u64 (*__imp_GetProcAddress)(u64,const char *);
+extern u32 (*__imp_GetCurrentProcessId)(void);
+extern void (*__imp_ExitProcess)(u32);
+const u16 name[]={78,84,0},module[]={78,84,68,76,76,46,68,76,76,0};
+const char symbol[]="RtlInitUnicodeString";
+const u16 *volatile relocated_name=name;
+static u64 gs60(void){u64 p;__asm__("mov %%gs:0x60,%0":"=r"(p));return p;}
+static u64 gs40(void){u64 p;__asm__("mov %%gs:0x40,%0":"=r"(p));return p;}
+static u64 read64(u64 p){return *(const volatile u64 *)p;}
+void windows_dual_entry(void){
+    u64 peb=gs60();
+    if(!peb)goto fail;
+    u64 head=read64(peb+0x18)+0x20,third=read64(read64(read64(head)));
+    if(read64(third)!=head||read64(third+0x20)!=0x1000000c0000ull||
+       *(const volatile u16 *)read64(third+0x20)!=0x5a4d)goto fail;
+    unicode_string s;
+    __imp_RtlInitUnicodeString(&s,relocated_name);
+    if(s.length!=4||s.maximum!=6||s.pad||s.buffer!=name||s.buffer[0]!=78||s.buffer[1]!=84)goto fail;
+    u64 h=__imp_GetModuleHandleW(module);
+    if(h!=0x1000000c0000ull)goto fail;
+    u64 proc=__imp_GetProcAddress(h,symbol);
+    if(proc!=(u64)__imp_RtlInitUnicodeString)goto fail;
+    ((void (*)(unicode_string *,const u16 *))proc)(&s,0);
+    if(s.length||s.maximum||s.pad||s.buffer)goto fail;
+    u32 pid=__imp_GetCurrentProcessId();
+    if(pid!=2||pid!=gs40())goto fail;
+    __imp_ExitProcess(0x4e54);
+fail:
+    __imp_ExitProcess(0);
+}

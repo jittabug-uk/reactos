@@ -85,6 +85,8 @@ DriverEntry:
     andl $~0x80,0x30(%rax)
     lea .Ldispatch_create(%rip),%rax
     mov %rax,0x70(%rcx)
+    lea .Ldispatch_close(%rip),%rax
+    mov %rax,0x80(%rcx)
     lea .Lunload(%rip),%rax
     mov %rax,0x68(%rcx)
     xor %eax,%eax
@@ -95,6 +97,11 @@ bad:
     add $88,%rsp
     ret
 .Ldispatch_create:
+    xor %r8d,%r8d
+    jmp .Ldispatch
+.Ldispatch_close:
+    mov $2,%r8d
+.Ldispatch:
     sub $40,%rsp
     test %rcx,%rcx
     jz bad_dispatch
@@ -107,13 +114,22 @@ bad:
     cmpl $0x103,0x30(%rdx)
     jne bad_dispatch
     mov 0xb8(%rdx),%rax
-    cmpb $0,(%rax)
+    cmp %r8b,(%rax)
     jne bad_dispatch
     cmp %rcx,0x28(%rax)
     jne bad_dispatch
     mov 0x40(%rcx),%rax
+    test %r8d,%r8d
+    jnz .Lclose_state
     cmpb $0x5a,(%rax)
     jne bad_dispatch
+    movb $0x5c,(%rax)
+    jmp .Lcomplete
+.Lclose_state:
+    cmpb $0x5c,(%rax)
+    jne bad_dispatch
+    movb $0x5b,(%rax)
+.Lcomplete:
     movq $0,0x30(%rdx)
     movq $0,0x38(%rdx)
     mov %rdx,%rcx

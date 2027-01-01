@@ -530,7 +530,8 @@ static int test_windows_driver(uint8_t *f,uint8_t *bad,size_t n,const char *dllp
     assert(user_nt_device_call(&image,NINJA_SYS_NT_DEVICE_DELETE,USER_IMAGE_DRIVER_DEVICE+1,0,0,0,0)==0xc000000d&&image.driver_device_live);
     assert(!user_nt_irp_begin(&image)); /* DO_DEVICE_INITIALIZING */
     ((uint8_t *)obj)[0x530]&=~0x80u;
-    assert(user_nt_irp_begin(&image)&&!user_nt_irp_begin(&image));
+    assert(!user_nt_irp_begin_close(&image));
+    assert(user_nt_irp_begin(&image)&&!user_nt_irp_begin(&image)&&!user_nt_irp_begin_close(&image));
     uint8_t *irp=(uint8_t *)lookup(USER_IMAGE_DRIVER_IRP,USER_IMAGE_PTE_NX|7);
     assert(rd(irp,2)==6&&rd(irp+2,2)==0xd0&&rd(irp+0x30,4)==0x103&&rd(irp+0xb8,8)==USER_IMAGE_DRIVER_IO_STACK);
     assert(user_nt_device_call(&image,NINJA_SYS_NT_DEVICE_DELETE,USER_IMAGE_DRIVER_DEVICE,0,0,0,0)==0xc000000d);
@@ -541,7 +542,16 @@ static int test_windows_driver(uint8_t *f,uint8_t *bad,size_t n,const char *dllp
     assert(user_nt_device_call(&image,NINJA_SYS_NT_IRP_COMPLETE,USER_IMAGE_DRIVER_IRP,0,0,0,0)==0xc000000d);
     assert(user_nt_irp_finish(&image)&&!user_nt_irp_finish(&image));
     for(unsigned j=0;j<USER_IMAGE_PAGE;j++)assert(!irp[j]);
-    ((uint8_t *)obj)[0x700]=0x5a;
+    assert(user_nt_device_call(&image,NINJA_SYS_NT_DEVICE_DELETE,USER_IMAGE_DRIVER_DEVICE,0,0,0,0)==0xc000000d);
+    assert(user_nt_irp_begin_close(&image)&&!user_nt_irp_begin_close(&image));
+    assert(irp[0x200]==2&&rd(irp+0x30,4)==0x103);
+    wr(irp+0x30,0,8);irp[0x200]=0;
+    assert(user_nt_device_call(&image,NINJA_SYS_NT_IRP_COMPLETE,USER_IMAGE_DRIVER_IRP,0,0,0,0)==0xc000000d);
+    irp[0x200]=2;
+    assert(!user_nt_device_call(&image,NINJA_SYS_NT_IRP_COMPLETE,USER_IMAGE_DRIVER_IRP,0,0,0,0));
+    assert(user_nt_irp_finish(&image)&&!user_nt_irp_begin_close(&image)&&!user_nt_irp_begin(&image));
+    for(unsigned j=0;j<USER_IMAGE_PAGE;j++)assert(!irp[j]);
+    ((uint8_t *)obj)[0x700]=0x5b;
     assert(!user_nt_device_call(&image,NINJA_SYS_NT_DEVICE_DELETE,USER_IMAGE_DRIVER_DEVICE,0,0,0,0));
     assert(!image.driver_device_live&&!rd(obj+8,8));
     for(unsigned j=0x500;j<0x740;j++)assert(!obj[j]);
@@ -591,6 +601,32 @@ static int test_windows_dual(uint8_t *f,uint8_t *bad,size_t n,const char *kp,con
     assert(kc==4);
     assert(rd(lookup(USER_IMAGE_BASE+nslot,USER_IMAGE_PTE_NX|5),8)==USER_IMAGE_WIN_DLL2+fixture_export(nt,ne,"RtlInitUnicodeString"));
     assert(lookup(USER_IMAGE_WIN_DLL2,USER_IMAGE_PTE_NX|5)[0]=='M');
+    uint64_t reloc=rd(f+eo+112+5*8,4),reloc_size=rd(f+eo+116+5*8,4);
+    size_t reloc_file=0;uint64_t first_target=0;
+    if(reloc){
+        assert(rd(f+eo+24,8)==UINT64_C(0x140000000));
+        reloc_file=file_rva(f,reloc);unsigned count=0,rx=0,rw=0;
+        for(unsigned at=0;at<reloc_size;){
+            uint64_t page=rd(f+reloc_file+at,4),block=rd(f+reloc_file+at+4,4);
+            assert(block>=8&&block<=reloc_size-at);
+            for(unsigned j=8;j<block;j+=2){
+                unsigned item=rd(f+reloc_file+at+j,2);
+                if(!(item>>12))continue;
+                assert((item>>12)==10);
+                uint64_t v=page+(item&4095),pte;
+                const uint8_t *mapped;
+                assert(user_image_lookup(&image,USER_IMAGE_BASE+v,&pte,&mapped));
+                uint64_t original=rd(f+file_rva(f,v),8);
+                assert(rd(mapped,8)==USER_IMAGE_BASE+original-UINT64_C(0x140000000));
+                if((pte&(USER_IMAGE_PTE_NX|7))==5)rx++;
+                else {assert((pte&(USER_IMAGE_PTE_NX|7))==(USER_IMAGE_PTE_NX|7));rw++;}
+                if(!count)first_target=v;
+                count++;
+            }
+            at+=block;
+        }
+        assert(count>=2&&rx&&rw);
+    }
     assert(user_image_win_environment(&image,2,2,"C:\\Ninja","test"));
     assert(user_task_frame_valid(&image,&frame));
     assert(!user_threads_init(&tasks,&image));
@@ -631,6 +667,12 @@ static int test_windows_dual(uint8_t *f,uint8_t *bad,size_t n,const char *kp,con
     BAD_DUAL(desc+32,rd(f+desc+12,4),4); /* Repeated module. */
     BAD_DUAL(desc+24,1,4); /* Bound descriptor. */
     BAD_DUAL(eo+116+12*8,8,4); /* Inexact IAT directory. */
+    if(reloc){
+        BAD_DUAL(reloc_file+8,0x3000,2); /* Unsupported type. */
+        BAD_DUAL(file_rva(f,first_target),0,8); /* Out-of-image pointer. */
+        BAD_DUAL(reloc_file,kslot&~UINT64_C(4095),4); /* RO import page. */
+        BAD_DUAL(reloc_file+8,0xa000|(kslot&4095),2);
+    }
 #undef BAD_DUAL
     reset(N);assert(!user_image_stage_winapi_pair(&image,f,n,k,kn,&a)&&!pool.calls);
     reset(N);assert(!user_image_stage_winapi_dual(&image,f,n,k,kn,k,kn,&a)&&!pool.calls);

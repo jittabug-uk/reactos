@@ -55,7 +55,7 @@ static void invalidate(uint64_t va){__asm__ volatile("invlpg (%0)"::"r"(va):"mem
  * return preserves the original syscall registers for probe diagnostics. */
 int user_probe_syscall(struct syscall_frame *f){
     if(driver_active){
-        static const uint64_t seq[]={NINJA_SYS_NT_DEVICE_CREATE,NINJA_SYS_NT_DEVICE_CREATE,NINJA_SYS_NT_IRP_COMPLETE,NINJA_SYS_NT_DEVICE_DELETE};
+        static const uint64_t seq[]={NINJA_SYS_NT_DEVICE_CREATE,NINJA_SYS_NT_DEVICE_CREATE,NINJA_SYS_NT_IRP_COMPLETE,NINJA_SYS_NT_IRP_COMPLETE,NINJA_SYS_NT_DEVICE_DELETE};
         if(!probe_active||cr3()!=driver_active->root||f->vector!=128||f->error||
            f->cs!=0x1b||f->ss!=0x23||f->flags&((3u<<12)|(1u<<9)|(1u<<14))||
            driver_requests>=sizeof(seq)/sizeof(seq[0])||f->rax!=seq[driver_requests])return 1;
@@ -489,20 +489,26 @@ int user_transition_driver_test(struct user_image *pe){
     driver_requests=0;
     int good=driver_callback(pe,old,pe->entry,USER_IMAGE_DRIVER_OBJECT,USER_IMAGE_DRIVER_REGISTRY,2);
     if(cr3()!=old)return 0;
-    uint64_t unload=driver_u64(object+0x68),dispatch=driver_u64(object+0x70);
+    uint64_t unload=driver_u64(object+0x68),dispatch=driver_u64(object+0x70),close=driver_u64(object+0x80);
     if(good){
-        good=unload&&dispatch&&unload!=dispatch&&pe->driver_device_live&&
+        good=unload&&dispatch&&close&&unload!=dispatch&&close!=dispatch&&close!=unload&&pe->driver_device_live&&
             driver_u64(object+8)==USER_IMAGE_DRIVER_DEVICE&&!(object[0x530]&0x80)&&user_nt_irp_begin(pe);
     }
     if(good){
         mode_attempt=18;
         good=driver_callback(pe,old,dispatch,USER_IMAGE_DRIVER_DEVICE,USER_IMAGE_DRIVER_IRP,3);
         if(cr3()!=old)return 0;
-        if(good)good=user_nt_irp_finish(pe);
+        if(good)good=user_nt_irp_finish(pe)&&object[0x700]==0x5c&&user_nt_irp_begin_close(pe);
+    }
+    if(good){
+        mode_attempt=21;
+        good=driver_callback(pe,old,close,USER_IMAGE_DRIVER_DEVICE,USER_IMAGE_DRIVER_IRP,4);
+        if(cr3()!=old)return 0;
+        if(good)good=user_nt_irp_finish(pe)&&object[0x700]==0x5b;
     }
     if(good){
         mode_attempt=19;
-        good=driver_callback(pe,old,unload,USER_IMAGE_DRIVER_OBJECT,0,4);
+        good=driver_callback(pe,old,unload,USER_IMAGE_DRIVER_OBJECT,0,5);
         if(cr3()!=old)return 0;
     }
     idt[128]=old_int;idt[14]=old_pf;idt[13]=old_gp;root[0]=0;
@@ -510,7 +516,7 @@ int user_transition_driver_test(struct user_image *pe){
     write_efer(efer);__asm__ volatile("mov %0,%%cr2"::"r"(c2):"memory");
     for(unsigned i=0;i<8;i++)if(object[8+i])return 0;
     for(unsigned i=0x500;i<0x740;i++)if(object[i])return 0;
-    return good&&!probe_active&&driver_requests==4&&!pe->driver_device_live&&pe->driver_irp_state==3&&
+    return good&&!probe_active&&driver_requests==5&&!pe->driver_device_live&&pe->driver_irp_state==6&&
         read_efer()==efer&&cr3()==old;
 
 }

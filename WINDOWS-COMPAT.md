@@ -497,3 +497,37 @@ and changed freestanding objects pass; QEMU execution must be confirmed
 by CI before claiming success. This is still an original reviewed test
 fixture, not an external Windows application, general NTDLL, arbitrary
 DLL loads, recursive module dependencies, full loader lifecycle or SEH.
+
+## Batched compiler-generated PE and driver CREATE/CLOSE checkpoint
+
+Build 165 passed the three-module PEB and original two-module assembly
+execution tests. The next integration batch retains that fixed-base
+assembly fixture as a host regression and replaces the QEMU fixture
+with compiler-generated C code. GCC emits Microsoft x64 ABI machine
+code; GNU objcopy and the PE linker produce a relocatable AMD64
+Windows-console image at preferred base 0x140000000, with two actual
+DLL import descriptors and DIR64 fixups covering executable operands and
+an initialized writable pointer. Public symbols avoid ELF local-section
+relocation ambiguity during object conversion. The loader validates all
+fixups before mapping the three images, applies the bounded fixups
+through kernel aliases, and binds both IATs. The host checks every
+linked fixup, original fixed-base regression, malformed type/pointer
+and import-page fixup refusal and allocation rollback. The C program
+checks the relocated pointer, three-entry PEB, static/dynamic NTDLL
+calls, PID, and exits with status 0x4e54. Compiler-generated test code
+is not an external Windows application; real third-party dependencies,
+general TLS/SEH, DLL lifecycle and Win32 API coverage are still needed.
+
+The driver fixture additionally registers IRP_MJ_CLOSE and handles it
+after a completed CREATE. Kernel-owned states enforce ordering:
+idle, CREATE pending/completed/scrubbed, CLOSE pending/completed/scrubbed.
+The CLOSE stack MajorFunction must be 2, and a second completion,
+early CLOSE, premature delete and repeated dispatch are refused.
+The trusted callback checks and updates its device extension across
+both requests before unload; the harness requires five ordered kernel
+calls and all pages scrubbed. The actual original driver assembly host
+ABI test calls the separate CREATE and CLOSE callbacks. The kernel host
+regression tests the wrong major function, early deletion and clean
+request reuse. QEMU verification required. Still synthetic only; no
+third-party driver execution, general file-object lifecycle, device I/O,
+PnP, or DMA support.
