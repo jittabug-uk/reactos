@@ -309,3 +309,24 @@ the command line, and verifies error handling. Host tests exercise
 module/ordinal/name/pointer errors and a corrupted PEB module pointer.
 This is initial runtime discovery, not LoadLibrary, ordinal exports,
 a full loader, or general third-party application execution.
+
+## Unbound PE import geometry variants
+
+The named import loader now bounds import descriptors independently of
+the thunk/name storage rather than requiring one contiguous declared
+directory. An absent OriginalFirstThunk is handled by the unbound
+FirstThunk table. The optional IAT data-directory entry may be absent;
+when present, it must match the validated, null-terminated IAT length.
+DLL basenames match case-insensitively while export symbol matching
+remains case-sensitive. Tables and strings stay in initialized read-only
+non-executable sections, and the IAT cannot overlap descriptors, an
+independent lookup table or import names. Bound, ordinal, duplicate,
+multi-module, malformed, and unsupported imports remain refused.
+
+The actual linked Windows API probe is post-linked to use uppercase
+KERNEL32.DLL, a descriptor-only directory, no OriginalFirstThunk and
+no optional IAT directory; its machine code and imported PID function
+are unchanged. Both existing QEMU process-isolation executions therefore
+require the broader loader. Host regression additionally covers separate
+lookup tables with a descriptor-only directory, wrong lengths,
+misalignment, aliasing, missing terminators, and existing rollback.

@@ -149,11 +149,13 @@ static int test_windows_pair(uint8_t *f,uint8_t *bad,size_t n,const char *dllpat
     rewind(in);size_t dn=(size_t)len;uint8_t *dll=malloc(dn),*dbad=malloc(dn);assert(dll&&dbad);
     assert(fread(dll,1,dn,in)==dn);fclose(in);
     size_t eo=(size_t)rd(f+60,4)+24,doff=(size_t)rd(dll+60,4)+24;
-    uint64_t iat=rd(f+eo+112+12*8,4),ir=rd(f+eo+112+8,4);
-    size_t desc=file_rva(f,ir),ilt=file_rva(f,rd(f+desc,4));
+    uint64_t ir=rd(f+eo+112+8,4);
+    size_t desc=file_rva(f,ir);
+    uint64_t iat=rd(f+desc+16,4),original=rd(f+desc,4);
+    size_t ilt=file_rva(f,original?original:iat);
     size_t exp=file_rva(dll,rd(dll+doff+112,4)),eat=file_rva(dll,rd(dll+exp+28,4));
     uint64_t fn=fixture_export(dll,exp,api?"GetCurrentProcessId":"NinjaProbeAdd"),module=USER_IMAGE_BASE+0x80000;
-    unsigned imports=(unsigned)(rd(f+eo+116+12*8,4)/8-1);
+    unsigned imports=0;while(imports<=14&&rd(f+ilt+8*imports,8))imports++;
     assert(imports==(api==2?14u:api==3?4u:1u));
     reset(N);assert(!user_image_stage_pe(&image,f,n,&a)&&!pool.calls);
     reset(N);assert(!wrong(&image,f,n,dll,dn,&a)&&!pool.calls);
@@ -414,7 +416,29 @@ static int test_windows_pair(uint8_t *f,uint8_t *bad,size_t n,const char *dllpat
         BADPAIR(bad,f,n,eo+116+5*8,0,4,bad,dll);
         puts("PASS: relocated imported PE six DIR64 patches and malformed relocation refusal");
     }
+    if(api==1){
+        assert(!original&&!rd(f+eo+112+12*8,8)&&rd(f+eo+116+8,4)==40);
+        assert(!strcmp((const char *)f+file_rva(f,rd(f+desc+12,4)),"KERNEL32.DLL"));
+        BADPAIR(bad,f,n,desc+16,ir,4,bad,dll); /* IAT aliases descriptor */
+        BADPAIR(bad,f,n,desc+16,iat+1,4,bad,dll);
+        BADPAIR(bad,f,n,ilt+8,rd(f+ilt,8),8,bad,dll); /* missing terminator */
+        BADPAIR(bad,f,n,ilt,0,8,bad,dll); /* empty import table */
+        puts("PASS: descriptor-only directory, absent ILT/IAT directory, uppercase module");
+    }
     if(api==2){
+        /* A descriptor-only import directory with a separate lookup table
+           and absent IAT directory is also valid. */
+        memcpy(bad,f,n);
+        wr(bad+eo+116+8,40,4);
+        wr(bad+eo+112+12*8,0,8);
+        reset(N);assert(stage(&image,bad,n,dll,dn,&a));
+        assert(rd(lookup(USER_IMAGE_BASE+iat,USER_IMAGE_PTE_NX|5),8)==
+               module+fixture_export(dll,exp,(const char *)f+file_rva(f,rd(f+ilt,8)+2)));
+        assert(user_image_discard(&image));
+        BADPAIR(bad,f,n,eo+116+8,39,4,bad,dll);
+        BADPAIR(bad,f,n,eo+116+12*8,8,4,bad,dll);
+        BADPAIR(bad,f,n,desc,iat+8,4,bad,dll);
+        BADPAIR(bad,f,n,desc+16,original+8,4,bad,dll);
         size_t names=file_rva(dll,rd(dll+exp+32,4)),ord=file_rva(dll,rd(dll+exp+36,4));
         BADPAIR(dbad,dll,dn,names+4,rd(dll+names,4),4,f,dbad);
         BADPAIR(dbad,dll,dn,ord+2,rd(dll+ord,2),2,f,dbad);

@@ -115,8 +115,9 @@ $(BUILD)/windows-api-probe.o: tests/windows-api-probe.S | $(BUILD)
 	$(CC) -m64 -ffreestanding -fno-pie -c $< -o $@
 $(BUILD)/kernel32.dll $(BUILD)/kernel32.a &: $(BUILD)/win32-process.o Makefile
 	$(LD) $(PE_LINK_FLAGS) --shared --entry 0 --image-base 0x100000080000 --export-all-symbols --out-implib $(BUILD)/kernel32.a -o $(BUILD)/kernel32.dll $<
-$(BUILD)/windows-api-probe.exe: $(BUILD)/windows-api-probe.o $(BUILD)/kernel32.a Makefile
+$(BUILD)/windows-api-probe.exe: $(BUILD)/windows-api-probe.o $(BUILD)/kernel32.a tests/pe-import-variant.py Makefile
 	$(LD) $(PE_LINK_FLAGS) --image-base 0x100000000000 --subsystem console --entry windows_api_entry -o $@ $(filter %.o %.a,$^)
+	python3 tests/pe-import-variant.py $@
 $(BUILD)/windows-lifecycle-probe.o: tests/windows-lifecycle-probe.S | $(BUILD)
 	$(CC) -m64 -ffreestanding -fno-pie -c $< -o $@
 $(BUILD)/windows-lifecycle-probe.exe: $(BUILD)/windows-lifecycle-probe.o $(BUILD)/kernel32.a Makefile

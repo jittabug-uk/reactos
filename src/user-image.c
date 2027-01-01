@@ -150,14 +150,26 @@ static const uint8_t *pe_view(const uint8_t *f,const struct plan *p,
     }
     return 0;
 }
-static int pe_name(const uint8_t *f,const struct plan *p,uint64_t base,
-                   uint64_t rva,const char *name){
+static int pe_name_mode(const uint8_t *f,const struct plan *p,uint64_t base,
+                   uint64_t rva,const char *name,int fold){
     for(unsigned i=0;i<128;i++){
         const uint8_t *b=pe_view(f,p,base,rva+i,1,PF_R);
-        if(!b||*b!=(uint8_t)name[i])return 0;
+        if(!b)return 0;
+        unsigned c=*b,d=(uint8_t)name[i];
+        if(fold){if(c>=65&&c<=90)c+=32;if(d>=65&&d<=90)d+=32;}
+        if(c!=d)return 0;
         if(!*b)return 1;
     }
     return 0;
+}
+static int pe_name(const uint8_t *f,const struct plan *p,uint64_t base,uint64_t rva,const char *name){
+    return pe_name_mode(f,p,base,rva,name,0);
+}
+static uint64_t pe_strlen(const char *name){
+    uint64_t n=0;while(name[n])n++;return n;
+}
+static int pe_overlap(uint64_t a,uint64_t n,uint64_t b,uint64_t m){
+    return a<b+m&&b<a+n;
 }
 #define PE_MAX_IMPORTS 16u
 struct pe_bindings {unsigned count;uint64_t iat[PE_MAX_IMPORTS],target[PE_MAX_IMPORTS],exports[PE_MAX_IMPORTS];};
@@ -173,25 +185,35 @@ static int pe_bind_named(const uint8_t *exe,const struct plan *ep,const struct p
     uint64_t er=ed->rva[1],ez=ed->size[1],dr=dd->rva[0],dz=dd->size[0],ts=ed->size[12];
     const uint8_t *imp=pe_view(exe,ep,USER_IMAGE_BASE,er,ez,PF_R);
     const uint8_t *exp=pe_view(dll,dp,PE_DLL_BASE,dr,dz,PF_R);
-    if(!count||count>PE_MAX_IMPORTS||!imp||ez<40||!exp||dz<40||
-       ts<16||ts%8||ts/8-1>count)return 0;
-    unsigned imports=(unsigned)(ts/8-1);
+    if(!count||count>PE_MAX_IMPORTS||!imp||ez<40||!exp||dz<40)return 0;
     for(unsigned i=20;i<40;i++)if(imp[i])return 0;
-    if(le(imp+4,8)||!le(imp,4))return 0;
+    if(le(imp+4,8))return 0;
     if(dd->rva[1]){
         const uint8_t *empty=pe_view(dll,dp,PE_DLL_BASE,dd->rva[1],dd->size[1],PF_R);
         if(!empty||dd->size[1]<20)return 0;
         for(uint64_t i=0;i<dd->size[1];i++)if(empty[i])return 0;
     }
-    uint64_t ilt=le(imp,4),ir=le(imp+16,4);
-    if(ir!=ed->rva[12]||ir%8||ilt%8||ir<er+40||ilt<er+40||
-       ir-er>ez||ts>ez-(ir-er)||ilt-er>ez||ts>ez-(ilt-er)||
-       (ir<ilt+ts&&ilt<ir+ts))return 0;
-    const uint8_t *lookup=pe_view(exe,ep,USER_IMAGE_BASE,ilt,ts,PF_R);
-    const uint8_t *address=pe_view(exe,ep,USER_IMAGE_BASE,ir,ts,PF_R);
-    if(!lookup||!address||le(lookup+8*imports,8)||le(address+8*imports,8)||
-       !pe_name(exe,ep,USER_IMAGE_BASE,le(imp+12,4),module)||
-       !pe_name(dll,dp,PE_DLL_BASE,le(exp+12,4),module)||
+    uint64_t ilt=le(imp,4),ir=le(imp+16,4),module_rva=le(imp+12,4);
+    if(!ir||ir%8||ilt%8)return 0;
+    if(!ilt)ilt=ir; /* Unbound FirstThunk is also the lookup table. */
+    unsigned imports=0;
+    for(;imports<=count;imports++){
+        const uint8_t *entry=pe_view(exe,ep,USER_IMAGE_BASE,ilt+8*imports,8,PF_R);
+        if(!entry)return 0;
+        if(!le(entry,8))break;
+    }
+    if(!imports||imports>count)return 0;
+    uint64_t bytes=8u*(imports+1);
+    if((ts&&(ir!=ed->rva[12]||ts!=bytes))||
+       pe_overlap(ir,bytes,er,40)||pe_overlap(ilt,bytes,er,40)||
+       (ilt!=ir&&pe_overlap(ir,bytes,ilt,bytes))||
+       pe_overlap(ir,bytes,module_rva,pe_strlen(module)+1)||
+       pe_overlap(ilt,bytes,module_rva,pe_strlen(module)+1))return 0;
+    const uint8_t *lookup=pe_view(exe,ep,USER_IMAGE_BASE,ilt,bytes,PF_R);
+    const uint8_t *address=pe_view(exe,ep,USER_IMAGE_BASE,ir,bytes,PF_R);
+    if(!lookup||!address||le(address+8*imports,8)||
+       !pe_name_mode(exe,ep,USER_IMAGE_BASE,module_rva,module,1)||
+       !pe_name_mode(dll,dp,PE_DLL_BASE,le(exp+12,4),module,1)||
        le(exp,4)||le(exp+20,4)!=count||le(exp+24,4)!=count)return 0;
     uint64_t eat_r=le(exp+28,4),name_r=le(exp+32,4),ord_r=le(exp+36,4);
     if(eat_r<dr||eat_r-dr>dz||4u*count>dz-(eat_r-dr)||
@@ -218,6 +240,9 @@ static int pe_bind_named(const uint8_t *exe,const struct plan *ep,const struct p
            !pe_view(exe,ep,USER_IMAGE_BASE,hint,2,PF_R))return 0;
         int name=pe_allowed_name(exe,ep,USER_IMAGE_BASE,hint+2,allowed,count);
         if(name<0||!exports[name]||(seen&(1u<<name)))return 0;
+        uint64_t name_bytes=3+pe_strlen(allowed[name]);
+        if(pe_overlap(hint,name_bytes,ir,bytes)||pe_overlap(hint,name_bytes,ilt,bytes)||
+           pe_overlap(hint,name_bytes,er,40))return 0;
         seen|=1u<<name;
         bind->iat[i]=USER_IMAGE_BASE+ir+8*i;
         bind->target[i]=exports[name];
