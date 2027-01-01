@@ -393,7 +393,32 @@ int user_image_stage_pe_pair(struct user_image *s,const uint8_t *exe,size_t en,
 int user_image_stage_winapi_pair(struct user_image *s,const uint8_t *exe,size_t en,
         const uint8_t *dll,size_t dn,const struct user_allocator *a){
     static const char *const symbols[]={"GetCurrentProcessId","GetCurrentThreadId","ExitProcess"};
-    return stage_pe_named_pair(s,exe,en,dll,dn,a,"kernel32.dll",symbols,3);
+    if(!stage_pe_named_pair(s,exe,en,dll,dn,a,"kernel32.dll",symbols,3))return 0;
+    s->winapi=1;return 1;
+}
+/* Windows x64 TEB/PEB prefixes only, not complete Windows structures.
+ * Reuse the two reserved RW/NX pages exclusively in a private Win32 image.
+ * No native shared-thread FS/TLS session may use this image concurrently. */
+static void put64(uint8_t *b,uint64_t v){
+    for(unsigned i=0;i<8;i++)b[i]=(uint8_t)(v>>(8*i));
+}
+int user_image_win_environment(struct user_image *s,uint64_t pid,uint64_t tid){
+    if(!s||!s->ready||!s->winapi||s->win_environment||!pid||!tid||
+       pid>UINT32_MAX||tid>UINT32_MAX||s->stack_top!=USER_IMAGE_LIMIT)return 0;
+    uint64_t pte;const uint8_t *teb,*peb;
+    if(!user_image_lookup(s,USER_IMAGE_WIN_TEB,&pte,&teb)||
+       (pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7)||
+       !user_image_lookup(s,USER_IMAGE_WIN_PEB,&pte,&peb)||
+       (pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7)||teb==peb)return 0;
+    for(unsigned i=0;i<USER_IMAGE_PAGE;i++)if(teb[i]||peb[i])return 0;
+    put64((uint8_t *)teb+0x08,s->stack_top);
+    put64((uint8_t *)teb+0x10,s->stack_top-USER_IMAGE_STACK_PAGES*USER_IMAGE_PAGE);
+    put64((uint8_t *)teb+0x30,USER_IMAGE_WIN_TEB);
+    put64((uint8_t *)teb+0x40,pid);
+    put64((uint8_t *)teb+0x48,tid);
+    put64((uint8_t *)teb+0x60,USER_IMAGE_WIN_PEB);
+    put64((uint8_t *)peb+0x10,USER_IMAGE_BASE);
+    s->win_environment=1;return 1;
 }
 int user_image_lookup(const struct user_image *s,uint64_t va,uint64_t *pte,const uint8_t **bytes){
     if(!s||!s->ready||va<USER_IMAGE_BASE||va>=USER_IMAGE_LIMIT||!pte||!bytes)return 0;

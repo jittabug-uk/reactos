@@ -60,6 +60,7 @@ static int test_windows_pe(uint8_t *f,uint8_t *bad,size_t n){
     const uint64_t base=USER_IMAGE_BASE;
     reset(N);assert(user_image_stage_pe(&image,f,n,&a));
     unsigned frames=image.count;
+    assert(!user_image_win_environment(&image,1,1));
     assert(image.entry==base+4096&&image.stack_top==USER_IMAGE_LIMIT);
     assert(lookup(base,USER_IMAGE_PTE_NX|5)[0]=='M');
     const uint8_t *code=lookup(image.entry,5);
@@ -174,6 +175,26 @@ static int test_windows_pair(uint8_t *f,uint8_t *bad,size_t n,const char *dllpat
         assert(user_tasks_init(&t,&image,&other));
         for(unsigned i=0;i<2;i++){
             t.current=i;t.task[i].state=TASK_RUNNING;
+            if(api==2){
+                struct user_image *im=i?&other:&image;
+                uint64_t pte;const uint8_t *teb,*peb;
+                assert(!user_image_win_environment(im,0,t.task[i].tid));
+                assert(!user_image_win_environment(im,t.task[i].pid,UINT64_MAX));
+                assert(user_image_win_environment(im,t.task[i].pid,t.task[i].tid));
+                assert(!user_image_win_environment(im,9,9));
+                assert(user_image_lookup(im,USER_IMAGE_WIN_TEB,&pte,&teb)&&
+                       (pte&(USER_IMAGE_PTE_NX|7))==(USER_IMAGE_PTE_NX|7));
+                assert(user_image_lookup(im,USER_IMAGE_WIN_PEB,&pte,&peb)&&
+                       (pte&(USER_IMAGE_PTE_NX|7))==(USER_IMAGE_PTE_NX|7));
+                assert(rd(teb+8,8)==USER_IMAGE_LIMIT&&
+                       rd(teb+16,8)==USER_IMAGE_LIMIT-USER_IMAGE_STACK_PAGES*USER_IMAGE_PAGE&&
+                       rd(teb+0x30,8)==USER_IMAGE_WIN_TEB&&rd(teb+0x40,8)==i+1&&
+                       rd(teb+0x48,8)==i+1&&rd(teb+0x60,8)==USER_IMAGE_WIN_PEB&&
+                       rd(peb+0x10,8)==USER_IMAGE_BASE&&peb[2]==0);
+                if(i)assert(rd(lookup(USER_IMAGE_WIN_TEB,USER_IMAGE_PTE_NX|7)+0x40,8)==1);
+                struct user_tasks forbidden;
+                assert(!user_threads_init(&forbidden,im)&&!user_thread_session_init(&forbidden,im));
+            }
             struct syscall_frame frame=t.task[i].frame;
             frame.rip=module+fn+7;frame.rax=NINJA_SYS_GETPID;
             assert(!user_tasks_call(&t,&frame)&&frame.rax==i+1);

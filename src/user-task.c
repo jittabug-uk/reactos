@@ -36,7 +36,7 @@ static int task_init(struct user_task *p,struct user_image *im,unsigned i,int sh
     return 1;
 }
 int user_threads_init(struct user_tasks *t,struct user_image *im){
-    if(!t||!im||!im->ready)return 0;
+    if(!t||!im||!im->ready||im->winapi)return 0;
     *t=(struct user_tasks){0};t->shared=1;
     for(unsigned i=0;i<USER_TASK_COUNT;i++)if(!task_init(&t->task[i],im,i,1))return 0;
     return 1;
@@ -57,7 +57,7 @@ static int clear_context(struct user_task *p){
     return 1;
 }
 int user_thread_session_init(struct user_tasks *t,struct user_image *im){
-    if(!t||!im||!im->ready)return 0;
+    if(!t||!im||!im->ready||im->winapi)return 0;
     *t=(struct user_tasks){0};t->shared=1;t->dynamic=1;t->next_tid=2;
     if(!task_init(&t->task[0],im,0,1)||!clear_context(&t->task[0]))return 0;
     t->task[0].frame.rdi=9;

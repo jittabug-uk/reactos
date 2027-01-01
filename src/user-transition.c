@@ -37,6 +37,13 @@ static uint64_t read_fs(void){
 static void write_fs(uint64_t v){
     __asm__ volatile("wrmsr"::"c"(0xc0000100),"a"((uint32_t)v),"d"((uint32_t)(v>>32)):"memory");
 }
+static uint64_t read_gs(void){
+    uint32_t a,d;__asm__ volatile("rdmsr":"=a"(a),"=d"(d):"c"(0xc0000101));
+    return ((uint64_t)d<<32)|a;
+}
+static void write_gs(uint64_t v){
+    __asm__ volatile("wrmsr"::"c"(0xc0000101),"a"((uint32_t)v),"d"((uint32_t)(v>>32)):"memory");
+}
 static void save_fx(uint8_t *p){__asm__ volatile("fxsave64 (%0)"::"r"(p):"memory");}
 static void restore_fx(const uint8_t *p){__asm__ volatile("fxrstor64 (%0)"::"r"(p):"memory");}
 static void invalidate(uint64_t va){__asm__ volatile("invlpg (%0)"::"r"(va):"memory");}
@@ -356,6 +363,7 @@ int user_transition_boot_test(struct user_image *s,struct user_image *other,stru
     if(ok){
         stage=12;mode_attempt=13;
         ok=user_tasks_init(&tasks,&api[0],lifecycle);
+        if(ok)ok=user_image_win_environment(lifecycle,tasks.task[1].pid,tasks.task[1].tid);
         if(ok){
             /* API process is already tested and remains dormant. The
              * lifecycle image has one thread, no DllMain or process handles.
@@ -364,10 +372,14 @@ int user_transition_boot_test(struct user_image *s,struct user_image *other,stru
             tasks.current=1;tasks.task[0].state=TASK_EXITED;tasks.task[1].state=TASK_RUNNING;
             const uint64_t expected=(tasks.task[1].pid<<8)|tasks.task[1].tid;
             tasks_active=1;winapi_active=2;pid_requests=0;
+            const uint64_t gs=read_gs();
+            write_gs(USER_IMAGE_WIN_TEB);
             user_probe_enter(lifecycle->root,lifecycle->entry,lifecycle->stack_top-40,0);
+            const uint64_t observed_gs=read_gs();
+            write_gs(gs);
             if(cr3()!=old)return 0;
             tasks_active=winapi_active=0;
-            ok=!probe_active&&pid_requests==3&&tasks.current==1&&expected==514&&
+            ok=observed_gs==USER_IMAGE_WIN_TEB&&read_gs()==gs&&!probe_active&&pid_requests==3&&tasks.current==1&&expected==514&&
                 probe_result.vector==128&&!probe_result.error&&probe_result.cs==0x1b&&
                 probe_result.cr3==lifecycle->root&&probe_result.rax==NINJA_SYS_EXIT&&
                 probe_result.rdi==expected&&tasks.task[1].state==TASK_EXITED&&

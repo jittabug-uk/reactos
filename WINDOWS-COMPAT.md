@@ -110,3 +110,25 @@ checks the original file is unchanged and allocation rollback is complete.
 The QEMU gate must prove the relocated operand actually works at CPL3.
 This is not general relocation support: imported images, arbitrary
 load addresses, other relocation types and TLS are not yet covered.
+
+## Initial Windows x64 process environment checkpoint
+
+For the existing single-thread Win32 lifecycle fixture, initialize a
+minimal TEB prefix and PEB prefix in two private RW/NX pages. The
+trusted kernel task supplies IDs; the TEB includes stack bounds, self,
+client IDs and the PEB pointer, and the PEB holds the actual image base.
+The native shared-thread FS/TLS path refuses a Win32 image. This uses
+the x64 layout described in the public Microsoft winternl TEB/PEB docs
+and the established x64 field offsets documented at
+https://reverseengineering.wiki/index.php/Platform:Windows/PEB_and_TEB
+(https://learn.microsoft.com/en-us/windows/win32/api/winternl/ns-winternl-teb
+and https://learn.microsoft.com/en-us/windows/win32/api/winternl/ns-winternl-peb).
+The boot test sets GS base only for the trusted lifecycle execution,
+restores the kernel's GS base, and verifies actual CPL3 GS-relative
+reads, stack bounds, a PEB image pointer to mapped PE headers, and
+client IDs matching imported API returns before ExitProcess status 514.
+Host tests verify values, private process isolation, rejected bad IDs,
+reinitialization and native shared-thread misuse. This is only a
+prefix, not a full TEB/PEB implementation: loader lists, process
+parameters, TLS arrays, multi-thread Windows scheduling and arbitrary
+application use remain unimplemented. QEMU verification is required.
