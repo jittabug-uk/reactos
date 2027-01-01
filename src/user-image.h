@@ -72,6 +72,8 @@ int user_image_discard(struct user_image *image);
 int user_image_lookup(const struct user_image *image,uint64_t va,
                       uint64_t *pte,const uint8_t **bytes);
 /* Bounded anonymous RW/NX page allocator, exact-run release. */
+int64_t user_image_win_alloc(struct user_image *image,uint64_t bytes);
+int64_t user_image_win_free(struct user_image *image,uint64_t va);
 int64_t user_image_heap_alloc(struct user_image *image,uint64_t pages);
 int64_t user_image_heap_free(struct user_image *image,uint64_t va,uint64_t pages);
 /* QEMU-only PMM-backed staging and fixed privilege-transition self-test. */

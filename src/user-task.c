@@ -94,10 +94,34 @@ int user_tasks_init(struct user_tasks *t,struct user_image *a,struct user_image 
     }
     return 1;
 }
+/* Only a private initialized Win32 process can use these bridge services.
+ * Unsupported parameter combinations fail without touching allocator state. */
+static uint64_t win_memory_call(struct user_image *im,struct syscall_frame *f){
+    uint64_t pte;const uint8_t *teb;
+    if(!im->win_environment||!user_image_lookup(im,USER_IMAGE_WIN_TEB,&pte,&teb)||
+       (pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7))return 0;
+    int64_t result;unsigned error=87; /* ERROR_INVALID_PARAMETER */
+    if(f->rax==NINJA_SYS_WIN_ALLOC){
+        if(!f->rdi&&f->rsi&&f->rdx==0x3000&&f->r10==4){
+            result=user_image_win_alloc(im,f->rsi);
+            if(result>0)return (uint64_t)result;
+            if(result==-NINJA_ENOMEM||f->rsi>USER_IMAGE_HEAP_PAGES*USER_IMAGE_PAGE)error=8;
+        }
+    }else if(!f->rsi&&f->rdx==0x8000){
+        result=user_image_win_free(im,f->rdi);
+        if(!result)return 1;
+        error=487; /* ERROR_INVALID_ADDRESS */
+    }
+    for(unsigned i=0;i<4;i++)((uint8_t *)teb)[0x68+i]=(uint8_t)(error>>(8*i));
+    return 0;
+}
 int user_tasks_call(struct user_tasks *t,struct syscall_frame *f){
     if(!t||t->current>=USER_TASK_COUNT)return -1;
     struct user_task *p=&t->task[t->current];
     if(p->state!=TASK_RUNNING||!frame_valid(p->calls.image,f,p->stack_top))return -1;
+    if(f->rax==NINJA_SYS_WIN_ALLOC||f->rax==NINJA_SYS_WIN_FREE){
+        f->rax=win_memory_call(p->calls.image,f);return 0;
+    }
     if(f->rax==NINJA_SYS_GETPID){f->rax=p->pid;return 0;}
     if(f->rax==NINJA_SYS_GETTID){f->rax=p->tid;return 0;}
     if(f->rax==NINJA_SYS_GETTLS){f->rax=p->tls_base?p->tls_base:(uint64_t)-NINJA_ENOSYS;return 0;}

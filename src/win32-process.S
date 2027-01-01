@@ -23,3 +23,34 @@ ExitProcess:
     mov $NINJA_SYS_EXIT,%eax
     int $0x80
     ud2
+
+/* Preserve Windows nonvolatile RSI/RDI while adapting the calling convention. */
+.global VirtualAlloc
+VirtualAlloc:
+    push %rdi
+    push %rsi
+    mov %rcx,%rdi
+    mov %rdx,%rsi
+    mov %r8d,%edx
+    mov %r9d,%r10d
+    mov $NINJA_SYS_WIN_ALLOC,%eax
+    int $0x80
+    pop %rsi
+    pop %rdi
+    ret
+.global VirtualFree
+VirtualFree:
+    push %rdi
+    push %rsi
+    mov %rcx,%rdi
+    mov %rdx,%rsi
+    mov %r8d,%edx
+    mov $NINJA_SYS_WIN_FREE,%eax
+    int $0x80
+    pop %rsi
+    pop %rdi
+    ret
+.global GetLastError
+GetLastError:
+    mov %gs:0x68,%eax
+    ret

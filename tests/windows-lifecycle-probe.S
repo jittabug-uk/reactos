@@ -1,4 +1,4 @@
-/* Real three-import Win32 fixture. The executable has no native syscalls. */
+/* Real Win32 process/memory import fixture. The executable has no native syscalls. */
 .text
 .global windows_lifecycle_entry
 windows_lifecycle_entry:
@@ -75,9 +75,76 @@ windows_lifecycle_entry:
     call *__imp_GetCurrentThreadId(%rip)
     cmp %gs:0x48,%eax
     jne bad_env
+    mov %eax,%r13d
+    mov $0x1234,%edi
+    mov $0x5678,%esi
+    xor %ecx,%ecx
+    mov $4097,%edx
+    mov $0x3000,%r8d
+    mov $0x40,%r9d             /* executable mapping refused */
+    call *__imp_VirtualAlloc(%rip)
+    test %rax,%rax
+    jnz bad_env
+    call *__imp_GetLastError(%rip)
+    cmp $87,%eax
+    jne bad_env
+    xor %ecx,%ecx
+    mov $4097,%edx
+    mov $0x3000,%r8d
+    mov $4,%r9d
+    call *__imp_VirtualAlloc(%rip)
+    test %rax,%rax
+    jz bad_env
+    test $0xffff,%eax
+    jnz bad_env
+    mov %rax,%r12
+    cmpb $0,(%r12)
+    jne bad_env
+    cmpb $0,4096(%r12)
+    jne bad_env
+    movb $0x5a,(%r12)
+    movb $0xa5,4096(%r12)
+    lea 4096(%r12),%rcx        /* interior pointer refused */
+    xor %edx,%edx
+    mov $0x8000,%r8d
+    call *__imp_VirtualFree(%rip)
+    test %eax,%eax
+    jnz bad_env
+    call *__imp_GetLastError(%rip)
+    cmp $487,%eax
+    jne bad_env
+    cmpb $0xa5,4096(%r12)
+    jne bad_env
+    mov %r12,%rcx
+    xor %edx,%edx
+    mov $0x8000,%r8d
+    call *__imp_VirtualFree(%rip)
+    cmp $1,%eax
+    jne bad_env
+    xor %ecx,%ecx
+    mov $4097,%edx
+    mov $0x3000,%r8d
+    mov $4,%r9d
+    call *__imp_VirtualAlloc(%rip)
+    cmp %r12,%rax
+    jne bad_env
+    cmpb $0,(%rax)
+    jne bad_env
+    cmpb $0,4096(%rax)
+    jne bad_env
+    mov %rax,%rcx
+    xor %edx,%edx
+    mov $0x8000,%r8d
+    call *__imp_VirtualFree(%rip)
+    cmp $1,%eax
+    jne bad_env
+    cmp $0x1234,%edi
+    jne bad_env
+    cmp $0x5678,%esi
+    jne bad_env
     mov 32(%rsp),%ecx
     shl $8,%ecx
-    or %eax,%ecx
+    or %r13d,%ecx
     call *__imp_ExitProcess(%rip)
 bad_env:
     ud2

@@ -154,3 +154,28 @@ The actual Windows-format CPL3 fixture tests the circular list, mapped PE
 headers, module name, parameters, and prior ID/exit requirements. Full
 loader lists, arbitrary DLL load/unload, full process parameters, actual
 path resolution and general Unicode arguments are not implemented yet.
+
+## First Win32 virtual memory API checkpoint
+
+The original Kernel32 bridge now exports VirtualAlloc, VirtualFree and
+GetLastError, in addition to the existing identity and exit APIs.
+The narrow supported contract is NULL requested base, nonzero bounded
+byte count, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE; the private page
+allocator returns zeroed RW/NX pages at a 64 KiB-aligned base. MEM_RELEASE
+requires the original region base and zero size. Unsupported modes
+(including executable allocations) fail; the private TEB LastErrorValue
+provides failure information. Free revokes mappings and invalidates TLB
+entries before scrubbing and releasing frames. Kernel dispatch is limited
+to an initialized private Windows fixture. Windows nonvolatile RSI/RDI
+are preserved by the x64 bridge. See Microsoft's documented API contracts:
+https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualalloc
+https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualfree
+
+Host checks exercise invalid flags, oversize and allocation failure,
+exact base release, invalid interior/double free, alignment, private
+address spaces, data zeroing and reuse. The real PE fixture calls the
+imported APIs, tests actual cross-page writes, failure codes, preserved
+registers and reallocation before its existing exit status. The QEMU gate
+must pass before claiming ring-3 execution. Separate reserve/commit,
+decommit, protect, file mappings, arbitrary addresses and general NT
+memory manager semantics are not supported.

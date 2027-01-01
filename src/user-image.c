@@ -392,8 +392,8 @@ int user_image_stage_pe_pair(struct user_image *s,const uint8_t *exe,size_t en,
 }
 int user_image_stage_winapi_pair(struct user_image *s,const uint8_t *exe,size_t en,
         const uint8_t *dll,size_t dn,const struct user_allocator *a){
-    static const char *const symbols[]={"GetCurrentProcessId","GetCurrentThreadId","ExitProcess"};
-    if(!stage_pe_named_pair(s,exe,en,dll,dn,a,"kernel32.dll",symbols,3))return 0;
+    static const char *const symbols[]={"GetCurrentProcessId","GetCurrentThreadId","ExitProcess","VirtualAlloc","VirtualFree","GetLastError"};
+    if(!stage_pe_named_pair(s,exe,en,dll,dn,a,"kernel32.dll",symbols,6))return 0;
     s->winapi=1;return 1;
 }
 /* Windows x64 TEB/PEB prefixes only, not complete Windows structures.
@@ -499,13 +499,13 @@ static int drop_frame(struct user_image *s,uint64_t pa){
  * Keep scratch space constant instead of putting page-sized run arrays on
  * the 16 KiB interrupt/syscall stack. */
 _Static_assert(USER_IMAGE_HEAP_PAGES<USER_IMAGE_HEAP_CONT,"heap run length");
-int64_t user_image_heap_alloc(struct user_image *s,uint64_t pages){
+static int64_t heap_alloc_aligned(struct user_image *s,uint64_t pages,unsigned align){
     if(!s||!s->ready||!pages||pages>USER_IMAGE_HEAP_PAGES)return -NINJA_EINVAL;
     if(s->heap_failed)return -NINJA_EIO;
     unsigned n=(unsigned)pages,run=0,start=0;
     for(unsigned i=0;i<USER_IMAGE_HEAP_PAGES;i++){
         if(s->heap_runs[i])run=0;
-        else if(++run==n){start=i+1-n;break;}
+        else if(run||!(i%align)){if(++run==n){start=i+1-n;break;}}
     }
     if(run!=n)return -NINJA_ENOMEM;
     if(n>USER_IMAGE_MAX_FRAMES-s->count)return -NINJA_ENOMEM;
@@ -532,6 +532,21 @@ int64_t user_image_heap_alloc(struct user_image *s,uint64_t pages){
         if(s->invalidate)s->invalidate(addr);
     }
     return (int64_t)va;
+}
+int64_t user_image_heap_alloc(struct user_image *s,uint64_t pages){
+    return heap_alloc_aligned(s,pages,1);
+}
+/* Initial Windows reserve+commit uses 64 KiB allocation-granularity bases,
+ * but commits only the requested number of 4 KiB pages. */
+int64_t user_image_win_alloc(struct user_image *s,uint64_t bytes){
+    if(!s||!s->win_environment||!bytes||bytes>USER_IMAGE_HEAP_PAGES*USER_IMAGE_PAGE)return -NINJA_EINVAL;
+    return heap_alloc_aligned(s,(bytes+USER_IMAGE_PAGE-1)/USER_IMAGE_PAGE,16);
+}
+int64_t user_image_win_free(struct user_image *s,uint64_t va){
+    if(!s||!s->win_environment||va<USER_IMAGE_HEAP_BASE||va>=USER_IMAGE_HEAP_END||
+       va%65536)return -NINJA_EINVAL;
+    unsigned n=s->heap_runs[(va-USER_IMAGE_HEAP_BASE)/USER_IMAGE_PAGE];
+    return user_image_heap_free(s,va,n);
 }
 int64_t user_image_heap_free(struct user_image *s,uint64_t va,uint64_t pages){
     if(!s||!s->ready||va<USER_IMAGE_HEAP_BASE||va>=USER_IMAGE_HEAP_END||

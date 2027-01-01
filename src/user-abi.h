@@ -21,6 +21,9 @@
 #define NINJA_SYS_FSTAT 15
 #define NINJA_SYS_GETTLS 16
 #define NINJA_SYS_UNLINK 17
+/* Private Win32 bridge, not NT syscall numbers. */
+#define NINJA_SYS_WIN_ALLOC 18
+#define NINJA_SYS_WIN_FREE 19
 /* Anonymous RW/NX heap geometry for ABI v1. */
 #define NINJA_ABI_PAGE_SIZE 4096u
 #define NINJA_HEAP_MAX_PAGES 1024u

@@ -56,8 +56,9 @@ int user_probe_syscall(struct syscall_frame *f){
            cr3()!=tasks.task[tasks.current].calls.image->root)return 1;
         unsigned prior=tasks.current;
         if(winapi_active){
-            static const uint64_t sequence[]={NINJA_SYS_GETPID,NINJA_SYS_GETTID,NINJA_SYS_EXIT};
-            unsigned count=winapi_active==2?3u:1u;
+            static const uint64_t sequence[]={NINJA_SYS_GETPID,NINJA_SYS_GETTID,NINJA_SYS_WIN_ALLOC,
+                NINJA_SYS_WIN_ALLOC,NINJA_SYS_WIN_FREE,NINJA_SYS_WIN_FREE,NINJA_SYS_WIN_ALLOC,NINJA_SYS_WIN_FREE,NINJA_SYS_EXIT};
+            unsigned count=winapi_active==2?sizeof(sequence)/sizeof(sequence[0]):1u;
             if(pid_requests>=count||f->rax!=sequence[pid_requests])return 1;
             pid_requests++;
         }
@@ -375,12 +376,16 @@ int user_transition_boot_test(struct user_image *s,struct user_image *other,stru
             tasks_active=1;winapi_active=2;pid_requests=0;
             const uint64_t gs=read_gs();
             write_gs(USER_IMAGE_WIN_TEB);
+            lifecycle->invalidate=invalidate;
             user_probe_enter(lifecycle->root,lifecycle->entry,lifecycle->stack_top-40,0);
             const uint64_t observed_gs=read_gs();
             write_gs(gs);
+            lifecycle->invalidate=0;
             if(cr3()!=old)return 0;
             tasks_active=winapi_active=0;
-            ok=observed_gs==USER_IMAGE_WIN_TEB&&read_gs()==gs&&!probe_active&&pid_requests==3&&tasks.current==1&&expected==514&&
+            uint64_t pte;const uint8_t *bytes;
+            ok=!lifecycle->heap_failed&&!user_image_lookup(lifecycle,USER_IMAGE_HEAP_BASE,&pte,&bytes)&&
+                !user_image_lookup(lifecycle,USER_IMAGE_HEAP_BASE+USER_IMAGE_PAGE,&pte,&bytes)&&observed_gs==USER_IMAGE_WIN_TEB&&read_gs()==gs&&!probe_active&&pid_requests==9&&tasks.current==1&&expected==514&&
                 probe_result.vector==128&&!probe_result.error&&probe_result.cs==0x1b&&
                 probe_result.cr3==lifecycle->root&&probe_result.rax==NINJA_SYS_EXIT&&
                 probe_result.rdi==expected&&tasks.task[1].state==TASK_EXITED&&
