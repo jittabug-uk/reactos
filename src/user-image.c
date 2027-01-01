@@ -93,7 +93,7 @@ static int make_pe_plan(const uint8_t *f,size_t n,struct plan *p,
        le(o+108,4)!=16)return 0;
     for(unsigned i=0;i<16;i++){
         uint64_t r=le(o+112+i*8,4),z=le(o+116+i*8,4);
-        int allowed=(imports&&(i==1||i==12))||
+        int allowed=(imports&&(i==1||i==3||i==12))||
                     (kind==PE_DLL&&(i==0||i==1))||(reloc&&i==5);
         if((r||z)&&(!allowed||!r||!z||r>=size||z>size-r))return 0;
         dirs->rva[i]=r;dirs->size[i]=z;
@@ -249,6 +249,65 @@ static int pe_bind_named(const uint8_t *exe,const struct plan *ep,const struct p
     }
     for(unsigned i=0;i<count;i++)bind->exports[i]=exports[i];
     bind->count=imports;return 1;
+}
+/* Admit bounded AMD64 RUNTIME_FUNCTION and version-1 UNWIND_INFO
+ * without performing an unwind. No handlers, chaining or machine frames.
+ * Checked metadata may be retained in RO/NX user pages for future SEH. */
+static int pe_unwind_overlaps_iat(const struct pe_bindings *b,uint64_t rva,uint64_t n){
+    for(unsigned i=0;i<b->count;i++)
+        if(pe_overlap(rva,n,b->iat[i]-USER_IMAGE_BASE,8))return 1;
+    return 0;
+}
+static int pe_nonvol(unsigned reg){
+    return reg==3||reg==5||reg==6||reg==7||(reg>=12&&reg<=15);
+}
+static int pe_validate_unwind(const uint8_t *f,const struct plan *p,
+                              const struct pe_dirs *d,const struct pe_bindings *b){
+    uint64_t r=d->rva[3],n=d->size[3];
+    if(!n)return 1;
+    if(r%4||n%12||n>128*12||pe_unwind_overlaps_iat(b,r,n))return 0;
+    const uint8_t *table=pe_view(f,p,USER_IMAGE_BASE,r,n,PF_R);
+    if(!table)return 0;
+    uint64_t last=0;
+    for(uint64_t i=0;i<n;i+=12){
+        uint64_t begin=le(table+i,4),end=le(table+i+4,4),u=le(table+i+8,4);
+        if(begin<last||end<=begin||!pe_view(f,p,USER_IMAGE_BASE,begin,end-begin,PF_R|PF_X)||
+           u%4)return 0;
+        const uint8_t *head=pe_view(f,p,USER_IMAGE_BASE,u,4,PF_R);
+        if(!head||head[0]!=1||head[1]>end-begin||head[2]>64)return 0;
+        unsigned pro=head[1],count=head[2],frame=head[3]&15,frame_off=head[3]>>4;
+        if((!frame&&frame_off)||(frame&&!pe_nonvol(frame)))return 0;
+        uint64_t len=4+2*((count+1u)&~1u);
+        const uint8_t *info=pe_view(f,p,USER_IMAGE_BASE,u,len,PF_R);
+        if(!info||pe_overlap(u,len,r,n)||pe_unwind_overlaps_iat(b,u,len))return 0;
+        unsigned prior=pro,frame_set=0;uint64_t stack=0;
+        for(unsigned j=0;j<count;){
+            unsigned offset=info[4+2*j],op=info[5+2*j]&15,arg=info[5+2*j]>>4,extra=0;
+            if(!offset||offset>prior)return 0;
+            prior=offset;
+            switch(op){
+            case 0: if(!pe_nonvol(arg))return 0;stack+=8;break; /* PUSH_NONVOL */
+            case 1: if(arg>1)return 0;extra=arg?2:1;break; /* ALLOC_LARGE */
+            case 2: stack+=8u*(arg+1);break; /* ALLOC_SMALL */
+            case 3: if(arg||!frame||frame_set++)return 0;break; /* SET_FPREG */
+            case 4: case 5: if(!pe_nonvol(arg))return 0;extra=op==4?1:2;break;
+            case 8: case 9: if(arg<6)return 0;extra=op==8?1:2;break;
+            default:return 0;
+            }
+            if(extra>count-j-1)return 0;
+            if(op==1){
+                uint64_t allocation=le(info+6+2*j,2*extra);
+                if(!arg)allocation*=8;
+                if(!allocation||allocation%8)return 0;
+                stack+=allocation;
+            }
+            if(stack>UINT64_C(0x100000))return 0;
+            j+=1+extra;
+        }
+        if(!!frame!=!!frame_set)return 0;
+        last=end;
+    }
+    return 1;
 }
 static void clear(uint8_t *p){
     volatile uint8_t *q=p;for(unsigned i=0;i<USER_IMAGE_PAGE;i++)q[i]=0;
@@ -411,6 +470,7 @@ static int stage_pe_named_pair(struct user_image *s,const uint8_t *exe,size_t en
         !pe_plan_fixups(exe,&ep,&ed,fix,&fixes)))return 0;
     if(!make_pe_plan(dll,dn,&dp,PE_DLL,&dd)||
        !pe_bind_named(exe,&ep,&ed,dll,&dp,&dd,module,symbols,count,&bind)||
+       !pe_validate_unwind(exe,&ep,&ed,&bind)||
        !stage_plan_pair(s,exe,a,&ep,dll,&dp)||!pe_apply_fixups(s,fix,fixes))return 0;
     for(unsigned i=0;i<bind.count;i++)
         if(!user_image_lookup(s,bind.iat[i],&pte,&alias[i])||

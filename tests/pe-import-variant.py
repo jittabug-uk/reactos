@@ -22,6 +22,13 @@ def offset(rva, length):
             return pos+rva-base
     raise ValueError("invalid RVA")
 
+# Confirm the generated runtime function points to the correct code and unwind info.
+assert u32(opt+140) == 12  # directory 3 Size
+pdata = offset(u32(opt+136), 12)
+begin, end, unwind = struct.unpack_from("<III", data, pdata)
+assert begin == u32(opt+16) and end > begin
+assert data[offset(begin, end-begin):offset(begin, end-begin)+4] == bytes([0x48,0x83,0xec,0x28])
+assert data[offset(unwind, 8):offset(unwind, 8)+8] == bytes([1,4,1,0,4,0x42,0,0])
 desc = offset(u32(opt+120), 40)
 ilt, stamp, forward, name, iat = struct.unpack_from("<IIIII", data, desc)
 assert ilt and iat and not stamp and not forward and data[desc+20:desc+40] == bytes(20)

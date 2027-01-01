@@ -330,3 +330,20 @@ are unchanged. Both existing QEMU process-isolation executions therefore
 require the broader loader. Host regression additionally covers separate
 lookup tables with a descriptor-only directory, wrong lengths,
 misalignment, aliasing, missing terminators, and existing rollback.
+
+## AMD64 function and unwind metadata admission
+
+The named-import PE profile now validates and maps read-only AMD64
+RUNTIME_FUNCTION records and version-1 UNWIND_INFO with no handlers or
+chaining. The runtime function table is bounded, sorted and nonoverlapping,
+and each function range must be initialized RX code. Unwind data is
+bounded, aligned, initialized RO/NX, and must not alias the runtime table
+or patched IAT entries. Basic nonvolatile-register save, frame setup and
+stack-allocation operations are structurally checked including extra slots
+and prologue offsets. Unsupported flags, operations and malformed entries
+are rejected before page allocation. The actual linked PID probe now
+includes .pdata and .xdata describing its real 40-byte stack allocation;
+both QEMU PID contexts must load this image. Host tests check mapped
+metadata and malformed records. This is metadata admission only, not
+stack unwinding, structured exception handling (SEH) or arbitrary
+Windows executable support.

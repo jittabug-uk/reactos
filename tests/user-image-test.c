@@ -166,6 +166,14 @@ static int test_windows_pair(uint8_t *f,uint8_t *bad,size_t n,const char *dllpat
         const char *name=(const char *)f+file_rva(f,rd(f+ilt+8*i,8)+2);
         assert(rd(lookup(USER_IMAGE_BASE+iat+8*i,USER_IMAGE_PTE_NX|5),8)==module+fixture_export(dll,exp,name));
     }
+    uint64_t unwind=rd(f+eo+112+3*8,4);
+    if(unwind){
+        assert(api==1&&rd(f+eo+116+3*8,4)==12);
+        const uint8_t *rt=lookup(USER_IMAGE_BASE+unwind,USER_IMAGE_PTE_NX|5);
+        assert(rd(rt,4)==4096&&rd(rt+4,4)>4096);
+        const uint8_t *ui=lookup(USER_IMAGE_BASE+rd(rt+8,4),USER_IMAGE_PTE_NX|5);
+        assert(rd(ui,4)==0x00010401&&rd(ui+4,2)==0x4204);
+    }
     uint64_t preferred=rd(f+eo+24,8),rel=rd(f+eo+112+5*8,4);
     if(rel){
         assert(api==3&&preferred==UINT64_C(0x140000000));
@@ -415,6 +423,22 @@ static int test_windows_pair(uint8_t *f,uint8_t *bad,size_t n,const char *dllpat
         BADPAIR(bad,f,n,tab,iat&~UINT64_C(4095),4,bad,dll);
         BADPAIR(bad,f,n,eo+116+5*8,0,4,bad,dll);
         puts("PASS: relocated imported PE six DIR64 patches and malformed relocation refusal");
+    }
+    if(unwind){
+        size_t rt=file_rva(f,unwind),ui=file_rva(f,rd(f+rt+8,4));
+        BADPAIR(bad,f,n,eo+116+3*8,11,4,bad,dll); /* partial record */
+        BADPAIR(bad,f,n,rt,0x2000,4,bad,dll); /* non-code range */
+        BADPAIR(bad,f,n,rt+4,rd(f+rt,4),4,bad,dll); /* empty range */
+        BADPAIR(bad,f,n,rt+8,unwind,4,bad,dll); /* overlaps runtime table */
+        BADPAIR(bad,f,n,rt+8,iat,4,bad,dll); /* IAT alias */
+        BADPAIR(bad,f,n,ui,9,1,bad,dll); /* handler flag */
+        BADPAIR(bad,f,n,ui,2,1,bad,dll); /* unsupported version */
+        BADPAIR(bad,f,n,ui+1,255,1,bad,dll); /* prologue out of range */
+        BADPAIR(bad,f,n,ui+4,5,1,bad,dll); /* code offset past prologue */
+        BADPAIR(bad,f,n,ui+5,1,1,bad,dll); /* missing extra allocation slot */
+        BADPAIR(bad,f,n,ui+5,0x0f,1,bad,dll); /* unknown operation */
+        BADPAIR(bad,f,n,ui+3,5,1,bad,dll); /* missing frame setup */
+        puts("PASS: RO/NX runtime function and unwind metadata, malformed record refusal");
     }
     if(api==1){
         assert(!original&&!rd(f+eo+112+12*8,8)&&rd(f+eo+116+8,4)==40);
