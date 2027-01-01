@@ -432,3 +432,41 @@ and zeroing. Boot smoke requires the new lifecycle marker.
 This is a single synchronous synthetic CREATE request, not a complete
 IRP/IO_STACK_LOCATION implementation, I/O manager, real device
 registration, asynchronous/completion routines, PnP or general WDM.
+
+## Two-module Windows import graph (dormant)
+
+A separately linked genuine Windows PE32+ executable imports
+GetCurrentProcessId from the original Kernel32 test bridge and
+RtlInitUnicodeString from an original, independently linked ntdll test
+bridge. The latter contains no Microsoft code. Two bounded descriptors
+may appear in either order; validation matches each DLL by name,
+resolves named RX exports, checks both metadata graphs are disjoint,
+and verifies the optional combined IAT directory and termination.
+Both DLLs map into distinct private fixed-base ranges, with IAT writes
+through kernel-only aliases and atomic rollback of the entire image.
+The multi-module image is explicitly denied by the existing process
+environment, native thread and task-frame admission paths. The host test
+checks both actual IAT destinations, reversed descriptors, rejected
+aliasing/repeated names/bound imports/malformed IAT, all allocation
+failure boundaries and task refusal. This is a loader checkpoint only:
+no three-module PEB, runtime loading, recursive dependencies, DLL entry,
+ordinal imports, forwarders or execution yet.
+
+## Release roadmap (acceptance gates, not percentages)
+
+| Milestone | Release evidence required |
+| --- | --- |
+| Base OS | BIOS/UEFI QEMU boot, desktop, reboot, physical test where safe |
+| Persistent installation | Real SSD install/reboot, NTFS integrity, recoverable failures |
+| Windows loader | Unmodified AMD64 applications, multiple dependency DLLs, relocations, TLS, exception handling, loader lifecycle |
+| NT and Win32 runtime | Real process/thread/synchronization, memory, files and registry; reuse compatible licensed upstream components; run external application binaries |
+| Application installer | Real Windows package install/uninstall and persistence, not RAM-only staging |
+| GUI/browser | Genuine Windows Helium binary starts, renders, uses TLS/network and sandbox correctly |
+| NT driver ABI | Controlled VM driver load/unload, device and IRP lifecycle, PnP/power, interrupts, DMA isolation; then supported third-party driver hardware tests |
+| Graphics/games | Real graphics stack, DirectX/Vulkan, sound/input and representative games; specify unsupported anti-cheat and driver dependencies |
+| Release | Verified ISO, regression suite, physical hardware compatibility matrix, explicitly supported app/driver list |
+
+Windows 11 x64 apps and drivers remain the primary target. Run locally
+validated related changes as integration batches, retain complete CI
+gates, and prepare subsequent changes off the active branch. A passing
+development ISO is not a Windows-11-compatible release.

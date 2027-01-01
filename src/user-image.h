@@ -26,6 +26,7 @@
 #define USER_IMAGE_DRIVER_DEVICE (USER_IMAGE_TLS_BASE+0x500)
 #define USER_IMAGE_DRIVER_EXTENSION (USER_IMAGE_TLS_BASE+0x700)
 #define USER_IMAGE_WIN_DLL (USER_IMAGE_BASE+UINT64_C(0x80000))
+#define USER_IMAGE_WIN_DLL2 (USER_IMAGE_BASE+UINT64_C(0xc0000))
 #define USER_IMAGE_WIN_EXPORTS 14u
 #define USER_IMAGE_HEAP_CONT UINT16_MAX
 #define USER_IMAGE_MAX_PAGES 256u
@@ -50,7 +51,7 @@ struct user_image {
     unsigned count;
     uint64_t root,entry,stack_top;
     int ready;
-    int winapi,win_environment,driver_probe,driver_environment,driver_device_live,driver_irp_state;
+    int winapi,win_multi,win_environment,driver_probe,driver_environment,driver_device_live,driver_irp_state;
     uint64_t win_exports[USER_IMAGE_WIN_EXPORTS];
     uint16_t heap_runs[USER_IMAGE_HEAP_PAGES];
     int heap_failed;
@@ -74,6 +75,9 @@ int user_image_stage_pe_pair(struct user_image *image,const uint8_t *exe,size_t 
 /* Whitelisted test Win32 imports from our narrow Kernel32 process bridge. */
 int user_image_stage_winapi_pair(struct user_image *image,const uint8_t *exe,size_t exe_length,
                                  const uint8_t *dll,size_t dll_length,const struct user_allocator *allocator);
+/* Dormant bounded two-module Windows import staging; runtime not admitted. */
+int user_image_stage_winapi_dual(struct user_image *image,const uint8_t *exe,size_t exe_length,
+        const uint8_t *kernel32,size_t kernel32_length,const uint8_t *ntdll,size_t ntdll_length,const struct user_allocator *allocator);
 /* Dormant native-subsystem test driver; never permitted as a runnable task. */
 int user_image_stage_ntdriver_pair(struct user_image *image,const uint8_t *exe,size_t exe_length,
                                  const uint8_t *dll,size_t dll_length,const struct user_allocator *allocator);

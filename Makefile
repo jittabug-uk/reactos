@@ -111,6 +111,14 @@ $(BUILD)/windows-import-probe.exe: $(BUILD)/windows-import-probe.o $(BUILD)/ninj
 	$(LD) $(PE_LINK_FLAGS) --image-base 0x100000000000 --subsystem console --entry windows_import_entry -o $@ $(filter %.o %.a,$^)
 $(BUILD)/win32-process.o: src/win32-process.S src/user-abi.h | $(BUILD)
 	$(CC) -m64 -ffreestanding -fno-pie -Isrc -c $< -o $@
+$(BUILD)/windows-ntdll-probe.o: tests/windows-ntdll-probe.S | $(BUILD)
+	$(CC) -m64 -ffreestanding -fno-pie -c $< -o $@
+$(BUILD)/ntdll.dll $(BUILD)/ntdll.a &: $(BUILD)/windows-ntdll-probe.o Makefile
+	$(LD) $(PE_LINK_FLAGS) --shared --entry 0 --image-base 0x1000000c0000 --export-all-symbols --out-implib $(BUILD)/ntdll.a -o $(BUILD)/ntdll.dll $<
+$(BUILD)/windows-dual-probe.o: tests/windows-dual-probe.S | $(BUILD)
+	$(CC) -m64 -ffreestanding -fno-pie -c $< -o $@
+$(BUILD)/windows-dual-probe.exe: $(BUILD)/windows-dual-probe.o $(BUILD)/kernel32.a $(BUILD)/ntdll.a Makefile
+	$(LD) $(PE_LINK_FLAGS) --image-base 0x100000000000 --subsystem console --entry windows_dual_entry -o $@ $(filter %.o %.a,$^)
 $(BUILD)/windows-api-probe.o: tests/windows-api-probe.S | $(BUILD)
 	$(CC) -m64 -ffreestanding -fno-pie -c $< -o $@
 $(BUILD)/kernel32.dll $(BUILD)/kernel32.a &: $(BUILD)/win32-process.o Makefile
@@ -205,7 +213,7 @@ $(BUILD)/browser-test: tests/browser-test.c src/browser.c src/browser.h | $(BUIL
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/browser-test.c src/browser.c -o $@
 $(BUILD)/wpa2-test: tests/wpa2-test.c src/wpa2.c src/wpa2.h src/wifi-crypto.c src/wifi-crypto.h $(BEAR_SRC) $(BEAR_HEADERS) Makefile | $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -fno-sanitize-recover=all -Isrc $(BEAR_FLAGS) tests/wpa2-test.c src/wpa2.c src/wifi-crypto.c $(BEAR_SRC) -lcrypto -o $@
-test: $(BUILD)/ntdriver-abi-test $(BUILD)/windows-driver-probe.sys $(BUILD)/ntoskrnl.exe $(BUILD)/windows-write-probe.exe $(BUILD)/windows-storage-probe.exe $(BUILD)/windows-reloc-probe.exe $(BUILD)/windows-lifecycle-probe.exe $(BUILD)/windows-api-probe.exe $(BUILD)/kernel32.dll $(BUILD)/windows-probe.exe $(BUILD)/windows-import-probe.exe $(BUILD)/ninjaprobe.dll $(BUILD)/helium-stream-test $(BUILD)/helium-thread-test $(BUILD)/helium-memory-test $(BUILD)/user-image-test $(BUILD)/user-probe.elf $(BUILD)/ninja-tls-test $(BUILD)/entropy-test $(BUILD)/keyboard-test $(BUILD)/ar9287-tx-test $(BUILD)/wpa2-test $(BUILD)/browser-test $(BUILD)/ar9287-scan-test $(BUILD)/bcm57785-reset-test $(BUILD)/ar9287-eeprom-test $(BUILD)/bcm57785-hw-test $(BUILD)/bcm57785-control-test $(BUILD)/bcm57785-rings-test $(BUILD)/usb-hub-test $(BUILD)/rtl8139-test $(BUILD)/network-test $(BUILD)/appstore-test $(BUILD)/NINJAAPP.BIN $(BUILD)/fatread-test $(BUILD)/desktop-test $(BUILD)/install-test $(BUILD)/console-test $(BUILD)/logstore-test $(BUILD)/NINJALOG.BIN $(BUILD)/ntfs-test $(BUILD)/kernel.elf $(BUILD)/report-test $(BUILD)/memory-test $(BUILD)/partition-test $(BUILD)/fat32-test $(BUILD)/recipe-test
+test: $(BUILD)/windows-dual-probe.exe $(BUILD)/ntdll.dll $(BUILD)/ntdriver-abi-test $(BUILD)/windows-driver-probe.sys $(BUILD)/ntoskrnl.exe $(BUILD)/windows-write-probe.exe $(BUILD)/windows-storage-probe.exe $(BUILD)/windows-reloc-probe.exe $(BUILD)/windows-lifecycle-probe.exe $(BUILD)/windows-api-probe.exe $(BUILD)/kernel32.dll $(BUILD)/windows-probe.exe $(BUILD)/windows-import-probe.exe $(BUILD)/ninjaprobe.dll $(BUILD)/helium-stream-test $(BUILD)/helium-thread-test $(BUILD)/helium-memory-test $(BUILD)/user-image-test $(BUILD)/user-probe.elf $(BUILD)/ninja-tls-test $(BUILD)/entropy-test $(BUILD)/keyboard-test $(BUILD)/ar9287-tx-test $(BUILD)/wpa2-test $(BUILD)/browser-test $(BUILD)/ar9287-scan-test $(BUILD)/bcm57785-reset-test $(BUILD)/ar9287-eeprom-test $(BUILD)/bcm57785-hw-test $(BUILD)/bcm57785-control-test $(BUILD)/bcm57785-rings-test $(BUILD)/usb-hub-test $(BUILD)/rtl8139-test $(BUILD)/network-test $(BUILD)/appstore-test $(BUILD)/NINJAAPP.BIN $(BUILD)/fatread-test $(BUILD)/desktop-test $(BUILD)/install-test $(BUILD)/console-test $(BUILD)/logstore-test $(BUILD)/NINJALOG.BIN $(BUILD)/ntfs-test $(BUILD)/kernel.elf $(BUILD)/report-test $(BUILD)/memory-test $(BUILD)/partition-test $(BUILD)/fat32-test $(BUILD)/recipe-test
 	python3 tests/helium-port-test.py
 	$(BUILD)/helium-memory-test
 	$(BUILD)/helium-thread-test
@@ -225,6 +233,7 @@ test: $(BUILD)/ntdriver-abi-test $(BUILD)/windows-driver-probe.sys $(BUILD)/ntos
 	$(BUILD)/user-image-test $(BUILD)/windows-storage-probe.exe windows-disk $(BUILD)/kernel32.dll
 	$(BUILD)/user-image-test $(BUILD)/windows-write-probe.exe windows-disk $(BUILD)/kernel32.dll
 	$(BUILD)/user-image-test $(BUILD)/windows-driver-probe.sys windows-driver $(BUILD)/ntoskrnl.exe
+	$(BUILD)/user-image-test $(BUILD)/windows-dual-probe.exe windows-dual $(BUILD)/kernel32.dll $(BUILD)/ntdll.dll
 	$(BUILD)/ntdriver-abi-test
 	cd third_party/lwip && sha256sum -c SOURCE-SHA256.txt
 	cd third_party/bearssl && sha256sum -c SOURCE-SHA256.txt

@@ -562,8 +562,53 @@ static int test_windows_driver(uint8_t *f,uint8_t *bad,size_t n,const char *dllp
     free(dll);puts("PASS: native x64 SYS dormant staging, named NT import, relocation, rollback and task refusal");
     return 0;
 }
+static uint8_t *read_fixture(const char *path,size_t *n){
+    FILE *in=fopen(path,"rb");assert(in);
+    assert(!fseek(in,0,SEEK_END));long len=ftell(in);assert(len>0&&len<1000000);
+    rewind(in);*n=(size_t)len;uint8_t *f=malloc(*n);assert(f);
+    assert(fread(f,1,*n,in)==*n);fclose(in);return f;
+}
+static int test_windows_dual(uint8_t *f,uint8_t *bad,size_t n,const char *kp,const char *np){
+    size_t kn,nn;uint8_t *k=read_fixture(kp,&kn),*nt=read_fixture(np,&nn);
+    size_t eo=rd(f+60,4)+24,desc=file_rva(f,rd(f+eo+120,4));
+    size_t ke=file_rva(k,rd(k+rd(k+60,4)+24+112,4));
+    size_t ne=file_rva(nt,rd(nt+rd(nt+60,4)+24+112,4));
+    uint64_t kslot=rd(f+desc+16,4),nslot=rd(f+desc+36,4);
+    reset(N);assert(user_image_stage_winapi_dual(&image,f,n,k,kn,nt,nn,&a));
+    unsigned frames=image.count;
+    assert(image.win_multi&&image.winapi);
+    struct syscall_frame frame={.vector=128,.rip=image.entry,.cs=0x1b,.flags=2,.rsp=image.stack_top,.ss=0x23};
+    assert(!user_task_frame_valid(&image,&frame));
+    static struct user_tasks tasks;
+    assert(!user_threads_init(&tasks,&image));
+    assert(!user_thread_session_init(&tasks,&image));
+    assert(rd(lookup(USER_IMAGE_BASE+kslot,USER_IMAGE_PTE_NX|5),8)==USER_IMAGE_WIN_DLL+fixture_export(k,ke,"GetCurrentProcessId"));
+    assert(rd(lookup(USER_IMAGE_BASE+nslot,USER_IMAGE_PTE_NX|5),8)==USER_IMAGE_WIN_DLL2+fixture_export(nt,ne,"RtlInitUnicodeString"));
+    assert(lookup(USER_IMAGE_WIN_DLL2,USER_IMAGE_PTE_NX|5)[0]=='M');
+    assert(!user_image_win_environment(&image,1,1,"C:\\Ninja","test"));
+    assert(user_image_discard(&image));
+    for(unsigned i=0;i<frames;i++){
+        reset(i);assert(!user_image_stage_winapi_dual(&image,f,n,k,kn,nt,nn,&a));
+        assert(!image.count&&!image.ready);
+    }
+    /* Descriptor order is not significant. */
+    reset(N);memcpy(bad,f,n);memcpy(bad+desc,f+desc+20,20);memcpy(bad+desc+20,f+desc,20);
+    assert(user_image_stage_winapi_dual(&image,bad,n,k,kn,nt,nn,&a));assert(user_image_discard(&image));
+#define BAD_DUAL(off,value,width) do { memcpy(bad,f,n);wr(bad+(off),(value),(width));reset(N); \
+    assert(!user_image_stage_winapi_dual(&image,bad,n,k,kn,nt,nn,&a)&&!pool.calls); } while(0)
+    BAD_DUAL(desc+40,1,4); /* Missing terminator. */
+    BAD_DUAL(desc+36,kslot,4); /* Aliased IAT. */
+    BAD_DUAL(desc+20,rd(f+desc,4),4); /* Aliased lookup. */
+    BAD_DUAL(desc+32,rd(f+desc+12,4),4); /* Repeated module. */
+    BAD_DUAL(desc+24,1,4); /* Bound descriptor. */
+    BAD_DUAL(eo+116+12*8,8,4); /* Inexact IAT directory. */
+#undef BAD_DUAL
+    reset(N);assert(!user_image_stage_winapi_pair(&image,f,n,k,kn,&a)&&!pool.calls);
+    reset(N);assert(!user_image_stage_winapi_dual(&image,f,n,k,kn,k,kn,&a)&&!pool.calls);
+    free(k);free(nt);puts("PASS: two genuine PE import descriptors, separate RX DLLs, checked IATs and atomic rollback; dormant only");return 0;
+}
 int main(int argc,char **argv){
-    assert(argc==2||(argc==3&&(!strcmp(argv[2],"sdk-rodata")||!strcmp(argv[2],"windows-pe")||!strcmp(argv[2],"windows-reloc")))||
+    assert((argc==5&&!strcmp(argv[2],"windows-dual"))||argc==2||(argc==3&&(!strcmp(argv[2],"sdk-rodata")||!strcmp(argv[2],"windows-pe")||!strcmp(argv[2],"windows-reloc")))||
            (argc==4&&(!strcmp(argv[2],"windows-pair")||!strcmp(argv[2],"windows-api")||!strcmp(argv[2],"windows-lifecycle")||!strcmp(argv[2],"windows-disk")||!strcmp(argv[2],"windows-driver"))));
     const int windows_pe=argc==3&&!strcmp(argv[2],"windows-pe");
     const int sdk_ro=argc==3&&!windows_pe;
@@ -571,6 +616,7 @@ int main(int argc,char **argv){
     assert(!fseek(in,0,SEEK_END));long len=ftell(in);assert(len>0&&len<1000000);
     rewind(in);size_t n=(size_t)len;uint8_t *f=malloc(n),*bad=malloc(n);assert(f&&bad);
     assert(fread(f,1,n,in)==n);fclose(in);
+    if(argc==5){int result=test_windows_dual(f,bad,n,argv[3],argv[4]);free(f);free(bad);return result;}
     if(argc==4&&!strcmp(argv[2],"windows-driver")){int result=test_windows_driver(f,bad,n,argv[3]);free(f);free(bad);return result;}
     if(argc==4){int result=test_windows_pair(f,bad,n,argv[3],(!strcmp(argv[2],"windows-lifecycle")?2:!strcmp(argv[2],"windows-disk")?3:!strcmp(argv[2],"windows-api")));free(f);free(bad);return result;}
     if(argc==3&&!strcmp(argv[2],"windows-reloc")){int result=test_windows_reloc(f,bad,n);free(f);free(bad);return result;}

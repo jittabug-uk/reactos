@@ -58,12 +58,12 @@ static int make_plan(const uint8_t *f,size_t n,struct plan *p){
 /* Restricted fixed-base and relocatable PE32+ profiles. The paired fixture admits one
  * no-entry DLL and bounded named imports; unsupported directories remain refused. */
 #define PE_DLL_BASE USER_IMAGE_WIN_DLL
-enum pe_kind { PE_STATIC, PE_IMPORT, PE_DLL, PE_RELOC, PE_IMPORT_RELOC, PE_DRIVER_RELOC, PE_DRIVER_DLL };
+enum pe_kind { PE_STATIC, PE_IMPORT, PE_DLL, PE_RELOC, PE_IMPORT_RELOC, PE_DRIVER_RELOC, PE_DRIVER_DLL, PE_DLL2 };
 struct pe_dirs {uint64_t rva[16],size[16],preferred;};
 static int make_pe_plan(const uint8_t *f,size_t n,struct plan *p,
                         enum pe_kind kind,struct pe_dirs *dirs){
     int driver=kind==PE_DRIVER_RELOC||kind==PE_DRIVER_DLL;
-    int is_dll=kind==PE_DLL||kind==PE_DRIVER_DLL;
+    int is_dll=kind==PE_DLL||kind==PE_DRIVER_DLL||kind==PE_DLL2;
     int reloc=kind==PE_RELOC||kind==PE_IMPORT_RELOC||kind==PE_DRIVER_RELOC;
     int imports=kind==PE_IMPORT||kind==PE_IMPORT_RELOC||kind==PE_DRIVER_RELOC;
     if(!f||n<64||n>MAX_FILE||le(f,2)!=0x5a4d)return 0;
@@ -78,7 +78,7 @@ static int make_pe_plan(const uint8_t *f,size_t n,struct plan *p,
     const uint8_t *o=f+opt;
     uint64_t base=le(o+24,8),entry=le(o+16,4),size=le(o+56,4),headers=le(o+60,4);
     uint64_t fa=le(o+36,4);
-    uint64_t expected=is_dll?PE_DLL_BASE:USER_IMAGE_BASE;
+    uint64_t expected=kind==PE_DLL2?USER_IMAGE_WIN_DLL2:is_dll?PE_DLL_BASE:USER_IMAGE_BASE;
     dirs->preferred=base;
     if(reloc){
         if(!base||base%65536||base>=UINT64_C(0x800000000000)||
@@ -174,7 +174,8 @@ static int pe_overlap(uint64_t a,uint64_t n,uint64_t b,uint64_t m){
     return a<b+m&&b<a+n;
 }
 #define PE_MAX_IMPORTS 16u
-struct pe_bindings {unsigned count;uint64_t iat[PE_MAX_IMPORTS],target[PE_MAX_IMPORTS],exports[PE_MAX_IMPORTS];};
+struct pe_bindings {unsigned count;uint64_t iat[PE_MAX_IMPORTS],target[PE_MAX_IMPORTS],exports[PE_MAX_IMPORTS];
+    uint64_t ilt_r,iat_r,table_bytes,module_r,module_bytes,hint[PE_MAX_IMPORTS],hint_bytes[PE_MAX_IMPORTS];};
 static int pe_allowed_name(const uint8_t *f,const struct plan *p,uint64_t base,uint64_t rva,
                            const char *const *allowed,unsigned count){
     for(unsigned i=0;i<count;i++)if(pe_name(f,p,base,rva,allowed[i]))return (int)i;
@@ -183,15 +184,17 @@ static int pe_allowed_name(const uint8_t *f,const struct plan *p,uint64_t base,u
 static int pe_bind_named(const uint8_t *exe,const struct plan *ep,const struct pe_dirs *ed,
                          const uint8_t *dll,const struct plan *dp,const struct pe_dirs *dd,
                          const char *module,const char *const *allowed,unsigned count,
-                         struct pe_bindings *bind){
+                         struct pe_bindings *bind,unsigned idx,unsigned descriptors,uint64_t dllbase){
     uint64_t er=ed->rva[1],ez=ed->size[1],dr=dd->rva[0],dz=dd->size[0],ts=ed->size[12];
     const uint8_t *imp=pe_view(exe,ep,USER_IMAGE_BASE,er,ez,PF_R);
-    const uint8_t *exp=pe_view(dll,dp,PE_DLL_BASE,dr,dz,PF_R);
-    if(!count||count>PE_MAX_IMPORTS||!imp||ez<40||!exp||dz<40)return 0;
-    for(unsigned i=20;i<40;i++)if(imp[i])return 0;
+    const uint8_t *exp=pe_view(dll,dp,dllbase,dr,dz,PF_R);
+    if(!count||count>PE_MAX_IMPORTS||!imp||!descriptors||descriptors>2||idx>=descriptors||ez<20u*(descriptors+1)||!exp||dz<40)return 0;
+    unsigned desc_bytes=20u*(descriptors+1);
+    for(unsigned i=20u*descriptors;i<desc_bytes;i++)if(imp[i])return 0;
+    imp+=20u*idx;
     if(le(imp+4,8))return 0;
     if(dd->rva[1]){
-        const uint8_t *empty=pe_view(dll,dp,PE_DLL_BASE,dd->rva[1],dd->size[1],PF_R);
+        const uint8_t *empty=pe_view(dll,dp,dllbase,dd->rva[1],dd->size[1],PF_R);
         if(!empty||dd->size[1]<20)return 0;
         for(uint64_t i=0;i<dd->size[1];i++)if(empty[i])return 0;
     }
@@ -206,8 +209,8 @@ static int pe_bind_named(const uint8_t *exe,const struct plan *ep,const struct p
     }
     if(!imports||imports>count)return 0;
     uint64_t bytes=8u*(imports+1);
-    if((ts&&(ir!=ed->rva[12]||ts!=bytes))||
-       pe_overlap(ir,bytes,er,40)||pe_overlap(ilt,bytes,er,40)||
+    if((descriptors==1&&ts&&(ir!=ed->rva[12]||ts!=bytes))||
+       pe_overlap(ir,bytes,er,desc_bytes)||pe_overlap(ilt,bytes,er,desc_bytes)||
        (ilt!=ir&&pe_overlap(ir,bytes,ilt,bytes))||
        pe_overlap(ir,bytes,module_rva,pe_strlen(module)+1)||
        pe_overlap(ilt,bytes,module_rva,pe_strlen(module)+1))return 0;
@@ -215,25 +218,25 @@ static int pe_bind_named(const uint8_t *exe,const struct plan *ep,const struct p
     const uint8_t *address=pe_view(exe,ep,USER_IMAGE_BASE,ir,bytes,PF_R);
     if(!lookup||!address||le(address+8*imports,8)||
        !pe_name_mode(exe,ep,USER_IMAGE_BASE,module_rva,module,1)||
-       !pe_name_mode(dll,dp,PE_DLL_BASE,le(exp+12,4),module,1)||
+       !pe_name_mode(dll,dp,dllbase,le(exp+12,4),module,1)||
        le(exp,4)||le(exp+20,4)!=count||le(exp+24,4)!=count)return 0;
     uint64_t eat_r=le(exp+28,4),name_r=le(exp+32,4),ord_r=le(exp+36,4);
     if(eat_r<dr||eat_r-dr>dz||4u*count>dz-(eat_r-dr)||
        name_r<dr||name_r-dr>dz||4u*count>dz-(name_r-dr)||
        ord_r<dr||ord_r-dr>dz||2u*count>dz-(ord_r-dr))return 0;
-    const uint8_t *eat=pe_view(dll,dp,PE_DLL_BASE,eat_r,4u*count,PF_R);
-    const uint8_t *names=pe_view(dll,dp,PE_DLL_BASE,name_r,4u*count,PF_R);
-    const uint8_t *ord=pe_view(dll,dp,PE_DLL_BASE,ord_r,2u*count,PF_R);
+    const uint8_t *eat=pe_view(dll,dp,dllbase,eat_r,4u*count,PF_R);
+    const uint8_t *names=pe_view(dll,dp,dllbase,name_r,4u*count,PF_R);
+    const uint8_t *ord=pe_view(dll,dp,dllbase,ord_r,2u*count,PF_R);
     if(!eat||!names||!ord)return 0;
     uint64_t exports[PE_MAX_IMPORTS]={0};unsigned seen_ord=0;
     for(unsigned i=0;i<count;i++){
-        int name=pe_allowed_name(dll,dp,PE_DLL_BASE,le(names+4*i,4),allowed,count);
+        int name=pe_allowed_name(dll,dp,dllbase,le(names+4*i,4),allowed,count);
         uint64_t ordinal=le(ord+2*i,2);
         if(name<0||exports[name]||ordinal>=count||(seen_ord&(1u<<ordinal)))return 0;
         seen_ord|=1u<<ordinal;
         uint64_t fn=le(eat+4*ordinal,4);
-        if((fn>=dr&&fn-dr<dz)||!pe_view(dll,dp,PE_DLL_BASE,fn,1,PF_R|PF_X))return 0;
-        exports[name]=PE_DLL_BASE+fn;
+        if((fn>=dr&&fn-dr<dz)||!pe_view(dll,dp,dllbase,fn,1,PF_R|PF_X))return 0;
+        exports[name]=dllbase+fn;
     }
     unsigned seen=0;
     for(unsigned i=0;i<imports;i++){
@@ -244,13 +247,15 @@ static int pe_bind_named(const uint8_t *exe,const struct plan *ep,const struct p
         if(name<0||!exports[name]||(seen&(1u<<name)))return 0;
         uint64_t name_bytes=3+pe_strlen(allowed[name]);
         if(pe_overlap(hint,name_bytes,ir,bytes)||pe_overlap(hint,name_bytes,ilt,bytes)||
-           pe_overlap(hint,name_bytes,er,40))return 0;
+           pe_overlap(hint,name_bytes,er,desc_bytes))return 0;
+        bind->hint[i]=hint;bind->hint_bytes[i]=name_bytes;
         seen|=1u<<name;
         bind->iat[i]=USER_IMAGE_BASE+ir+8*i;
         bind->target[i]=exports[name];
     }
     for(unsigned i=0;i<count;i++)bind->exports[i]=exports[i];
-    bind->count=imports;return 1;
+    bind->count=imports;bind->ilt_r=ilt;bind->iat_r=ir;bind->table_bytes=bytes;
+    bind->module_r=module_rva;bind->module_bytes=pe_strlen(module)+1;return 1;
 }
 /* Admit bounded AMD64 RUNTIME_FUNCTION and version-1 UNWIND_INFO
  * without performing an unwind. No handlers, chaining or machine frames.
@@ -378,14 +383,15 @@ static int stage_loads(struct user_image *s,const uint8_t *f,const struct plan *
     }
     return 1;
 }
-static int stage_plan_pair(struct user_image *s,const uint8_t *f,const struct user_allocator *a,
-        const struct plan *p,const uint8_t *dll,const struct plan *dp){
+static int stage_plan_modules(struct user_image *s,const uint8_t *f,const struct user_allocator *a,
+        const struct plan *p,const uint8_t *dll,const struct plan *dp,
+        const uint8_t *dll2,const struct plan *dp2){
     if(!s||s->count||s->ready||!a||!a->allocate||!a->release)return 0;
     s->allocator=*a;
     struct user_frame *root=new_frame(s);
     if(!root)goto fail;
     s->root=root->phys;
-    if(!stage_loads(s,f,p)||(dp&&!stage_loads(s,dll,dp)))goto fail;
+    if(!stage_loads(s,f,p)||(dp&&!stage_loads(s,dll,dp))||(dp2&&!stage_loads(s,dll2,dp2)))goto fail;
     for(uint64_t va=STACK_BASE;va<USER_IMAGE_LIMIT;va+=USER_IMAGE_PAGE)
         if(!map_page(s,va,PF_R|PF_W,0,0))goto fail;
     for(uint64_t va=USER_IMAGE_STACK2_TOP-USER_IMAGE_STACK_PAGES*USER_IMAGE_PAGE;va<USER_IMAGE_STACK2_TOP;va+=USER_IMAGE_PAGE)
@@ -397,6 +403,10 @@ static int stage_plan_pair(struct user_image *s,const uint8_t *f,const struct us
     s->entry=p->entry;s->stack_top=USER_IMAGE_LIMIT;s->ready=1;return 1;
 fail:
     (void)user_image_discard(s);return 0;
+}
+static int stage_plan_pair(struct user_image *s,const uint8_t *f,const struct user_allocator *a,
+        const struct plan *p,const uint8_t *dll,const struct plan *dp){
+    return stage_plan_modules(s,f,a,p,dll,dp,0,0);
 }
 int user_image_stage(struct user_image *s,const uint8_t *f,size_t n,const struct user_allocator *a){
     struct plan p;
@@ -473,7 +483,7 @@ static int stage_pe_named_pair(struct user_image *s,const uint8_t *exe,size_t en
        (!allow_reloc||!make_pe_plan(exe,en,&ep,PE_IMPORT_RELOC,&ed)||
         !pe_plan_fixups(exe,&ep,&ed,fix,&fixes)))return 0;
     if(!make_pe_plan(dll,dn,&dp,driver?PE_DRIVER_DLL:PE_DLL,&dd)||
-       !pe_bind_named(exe,&ep,&ed,dll,&dp,&dd,module,symbols,count,&bind)||
+       !pe_bind_named(exe,&ep,&ed,dll,&dp,&dd,module,symbols,count,&bind,0,1,PE_DLL_BASE)||
        !pe_validate_unwind(exe,&ep,&ed,&bind)||
        !stage_plan_pair(s,exe,a,&ep,dll,&dp)||!pe_apply_fixups(s,fix,fixes))return 0;
     for(unsigned i=0;i<bind.count;i++)
@@ -499,6 +509,58 @@ int user_image_stage_winapi_pair(struct user_image *s,const uint8_t *exe,size_t 
         const uint8_t *dll,size_t dn,const struct user_allocator *a){
     if(!stage_pe_named_pair(s,exe,en,dll,dn,a,"kernel32.dll",win_symbols,USER_IMAGE_WIN_EXPORTS,1,0))return 0;
     s->winapi=1;return 1;
+}
+/* Bounded two-module import graph. All writable-through-kernel IAT slots
+ * must be disjoint from BOTH modules' lookup tables, names and descriptors.
+ * No dependency loading, relocation of DLLs or initialization yet. */
+static int pe_disjoint_metadata(const struct pe_bindings *a,const struct pe_bindings *b){
+    const uint64_t ar[]={a->iat_r,a->ilt_r,a->module_r},az[]={a->table_bytes,a->table_bytes,a->module_bytes};
+    const uint64_t br[]={b->iat_r,b->ilt_r,b->module_r},bz[]={b->table_bytes,b->table_bytes,b->module_bytes};
+    for(unsigned i=0;i<3;i++){
+        for(unsigned j=0;j<3;j++)if(pe_overlap(ar[i],az[i],br[j],bz[j]))return 0;
+        for(unsigned j=0;j<b->count;j++)if(pe_overlap(ar[i],az[i],b->hint[j],b->hint_bytes[j]))return 0;
+    }
+    for(unsigned i=0;i<a->count;i++){
+        for(unsigned j=0;j<3;j++)if(pe_overlap(a->hint[i],a->hint_bytes[i],br[j],bz[j]))return 0;
+        for(unsigned j=0;j<b->count;j++)if(pe_overlap(a->hint[i],a->hint_bytes[i],b->hint[j],b->hint_bytes[j]))return 0;
+    }
+    return 1;
+}
+int user_image_stage_winapi_dual(struct user_image *s,const uint8_t *exe,size_t en,
+        const uint8_t *kernel32,size_t kn,const uint8_t *ntdll,size_t nn,const struct user_allocator *a){
+    static const char *const nt_symbols[]={"RtlInitUnicodeString"};
+    struct plan ep,kp,np;struct pe_dirs ed,kd,nd;
+    struct pe_bindings kb={0},nb={0},all;
+    if(!make_pe_plan(exe,en,&ep,PE_IMPORT,&ed)||
+       !make_pe_plan(kernel32,kn,&kp,PE_DLL,&kd)||
+       !make_pe_plan(ntdll,nn,&np,PE_DLL2,&nd))return 0;
+    for(unsigned i=0;i<kp.count;i++)if(kp.load[i].end>USER_IMAGE_WIN_DLL2)return 0;
+    /* Resolve descriptor order by name, not by linker order. */
+    if(!(pe_bind_named(exe,&ep,&ed,kernel32,&kp,&kd,"kernel32.dll",win_symbols,USER_IMAGE_WIN_EXPORTS,&kb,0,2,PE_DLL_BASE)&&
+         pe_bind_named(exe,&ep,&ed,ntdll,&np,&nd,"ntdll.dll",nt_symbols,1,&nb,1,2,USER_IMAGE_WIN_DLL2))&&
+       !(pe_bind_named(exe,&ep,&ed,kernel32,&kp,&kd,"kernel32.dll",win_symbols,USER_IMAGE_WIN_EXPORTS,&kb,1,2,PE_DLL_BASE)&&
+         pe_bind_named(exe,&ep,&ed,ntdll,&np,&nd,"ntdll.dll",nt_symbols,1,&nb,0,2,USER_IMAGE_WIN_DLL2)))return 0;
+    if(!pe_disjoint_metadata(&kb,&nb)||kb.count+nb.count>PE_MAX_IMPORTS)return 0;
+    if(ed.size[12]){
+        uint64_t start=kb.iat_r<nb.iat_r?kb.iat_r:nb.iat_r;
+        if((kb.iat_r+kb.table_bytes!=nb.iat_r&&nb.iat_r+nb.table_bytes!=kb.iat_r)||
+            ed.rva[12]!=start||ed.size[12]!=kb.table_bytes+nb.table_bytes)return 0;
+    }
+    all=kb;
+    for(unsigned i=0;i<nb.count;i++){
+        all.iat[all.count]=nb.iat[i];all.target[all.count++]=nb.target[i];
+    }
+    if(!pe_validate_unwind(exe,&ep,&ed,&all)||!stage_plan_modules(s,exe,a,&ep,kernel32,&kp,ntdll,&np))return 0;
+    const uint8_t *alias[PE_MAX_IMPORTS];uint64_t pte;
+    for(unsigned i=0;i<all.count;i++){
+        if(!user_image_lookup(s,all.iat[i],&pte,&alias[i])||(pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|5)){
+            (void)user_image_discard(s);return 0;
+        }
+    }
+    for(unsigned j=0;j<all.count;j++)for(unsigned i=0;i<8;i++)
+        ((uint8_t *)alias[j])[i]=(uint8_t)(all.target[j]>>(8*i));
+    /* Dormant until a matching three-module PEB and runtime exist. */
+    s->winapi=1;s->win_multi=1;return 1;
 }
 /* Driver format admission is deliberately dormant, with no kernel mappings,
  * no device or IRQ access, and no route to native/user task activation. */
@@ -576,7 +638,7 @@ int user_image_driver_environment(struct user_image *s){
 }
 int user_image_win_environment(struct user_image *s,uint64_t pid,uint64_t tid,
                                const char *path,const char *command_line){
-    if(!s||!s->ready||!s->winapi||s->win_environment||!pid||!tid||
+    if(!s||!s->ready||!s->winapi||s->win_multi||s->win_environment||!pid||!tid||
        pid>UINT32_MAX||tid>UINT32_MAX||s->stack_top!=USER_IMAGE_LIMIT)return 0;
     unsigned path_len=win_string_len(path),cmd_len=win_string_len(command_line);
     static const char dll_path[]="C:\\Ninja\\kernel32.dll";
