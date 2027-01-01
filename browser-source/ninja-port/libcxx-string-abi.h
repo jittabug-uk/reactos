@@ -1,6 +1,6 @@
 /* Private header for compiling the original libc++ string translation unit.
  * The integer routines are provided by pinned LLVM libc sources. Floating
- * parsing and snprintf remain declarations only; using them fails to link.
+ * parsing is also linked from pinned sources; snprintf remains unresolved.
  * errno values follow Ninja's existing Linux-compatible numeric ABI.
  */
 #pragma once

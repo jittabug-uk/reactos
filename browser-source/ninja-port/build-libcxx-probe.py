@@ -46,6 +46,7 @@ flags = ["--target=x86_64-unknown-none-elf", "-std=c++23", "-O2",
          "-fno-asynchronous-unwind-tables", "-nostdinc", "-D__ninja__",
          "-DOFFICIAL_BUILD", "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST"]
 for include in (out, config, libcxx / "include", libc / "include", resource / "include",
+                root / "browser-source/ninja-port/libcxx-overlay",
                 root / "browser-source/ninja-port/sdk/include"):
     flags += ["-isystem", str(include)]
 # Compile original upstream string.cpp unmodified; only the platform ABI
@@ -62,7 +63,7 @@ for source, name in ((root / "tests/helium-libcxx-probe.cc", "probe.o"),
 # This uses Ninja's existing thread-local errno, not a host library.
 libc_flags = [*flags, "-I", str(libc), "-DLIBC_NAMESPACE=__ninja_llvm_libc",
               "-DLIBC_COPT_PUBLIC_PACKAGING"]
-for name in ("div", "ldiv", "lldiv", "strtol", "strtoul", "strtoll", "strtoull"):
+for name in ("div", "ldiv", "lldiv", "strtol", "strtoul", "strtoll", "strtoull", "strtof", "strtod", "strtold"):
     subprocess.run([clang, *libc_flags, "-c", libc / f"src/stdlib/{name}.cpp",
                     "-o", out / f"libc-{name}.o"], check=True)
-print("Genuine Chromium libc++ and LLVM libc objects built (string and integer conversion)")
+print("Genuine Chromium libc++ and LLVM libc objects built (string, integer and floating-point parsing)")

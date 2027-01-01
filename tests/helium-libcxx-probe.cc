@@ -69,5 +69,17 @@ extern "C" int ninja_libcxx_probe(){
     auto large=std::lldiv(-43LL,5LL);
     if(quotient.quot!=-8 || quotient.rem!=-3 || large.quot!=-8 || large.rem!=-3)return 55;
     errno=0;
+    // Original LLVM libc FP parsing, including x87 long double and SSE.
+    if(std::stof(" -0.125x",&consumed)!=-0.125f || consumed!=7)return 56;
+    if(std::stod("0x1.8p+2!")!=6.0)return 57;
+    if(std::stold("1.125")!=1.125L)return 58;
+    const char tiny[]="1e-9999!";
+    end=nullptr;
+    if(std::strtod(tiny,&end)!=0.0 || end!=tiny+7 || errno!=ERANGE)return 59;
+    errno=0;
+    const char huge[]="1e9999!";
+    if(std::strtod(huge,&end)!=std::numeric_limits<double>::infinity() ||
+       end!=huge+6 || errno!=ERANGE)return 60;
+    errno=0;
     return 0;
 }
