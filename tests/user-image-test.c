@@ -627,7 +627,7 @@ static int test_windows_dual(uint8_t *f,uint8_t *bad,size_t n,const char *kp,con
         if(!strcmp(name,"RtlMoveMemory")){expected=move_target;forward_slot=kc;}
         assert(rd(lookup(USER_IMAGE_BASE+kslot+8*kc,USER_IMAGE_PTE_NX|5),8)==expected);
     }
-    assert(kc==6&&forward_slot);
+    assert(kc==(rd(f+eo+112+9*8,4)?12u:6u)&&forward_slot);
     assert(rd(lookup(USER_IMAGE_BASE+nslot,USER_IMAGE_PTE_NX|5),8)==USER_IMAGE_WIN_DLL2+fixture_export(nt,ne,"RtlInitUnicodeString"));
     assert(lookup(USER_IMAGE_WIN_DLL2,USER_IMAGE_PTE_NX|5)[0]=='M');
     size_t ko=rd(k+60,4)+24,kdesc=file_rva(k,rd(k+ko+120,4));
@@ -701,14 +701,50 @@ static int test_windows_dual(uint8_t *f,uint8_t *bad,size_t n,const char *kp,con
     }
     assert(user_task_frame_valid(&image,&frame));
     assert(!user_threads_init(&tasks,&image));
-    const uint8_t *peb=lookup(USER_IMAGE_WIN_PEB,USER_IMAGE_PTE_NX|7);
-    assert(rd(peb+0x120,8)==USER_IMAGE_WIN_PEB+0x210&&rd(peb+0x128,8)==USER_IMAGE_WIN_PEB+0xa10);
-    assert(rd(peb+0x210,8)==USER_IMAGE_WIN_PEB+0x310&&rd(peb+0x218,8)==USER_IMAGE_WIN_PEB+0x120);
-    assert(rd(peb+0x310,8)==USER_IMAGE_WIN_PEB+0xa10&&rd(peb+0x318,8)==USER_IMAGE_WIN_PEB+0x210);
-    assert(rd(peb+0xa10,8)==USER_IMAGE_WIN_PEB+0x120&&rd(peb+0xa18,8)==USER_IMAGE_WIN_PEB+0x310);
-    assert(rd(peb+0xa30,8)==USER_IMAGE_WIN_DLL2&&rd(peb+0xa50,8)==USER_IMAGE_WIN_PEB+0xb00);
+    const uint8_t *peb=lookup(USER_IMAGE_WIN_PEB_DUAL,USER_IMAGE_PTE_NX|7);
+    assert(rd(peb+0x120,8)==USER_IMAGE_WIN_PEB_DUAL+0x210&&rd(peb+0x128,8)==USER_IMAGE_WIN_PEB_DUAL+0xa10);
+    assert(rd(peb+0x210,8)==USER_IMAGE_WIN_PEB_DUAL+0x310&&rd(peb+0x218,8)==USER_IMAGE_WIN_PEB_DUAL+0x120);
+    assert(rd(peb+0x310,8)==USER_IMAGE_WIN_PEB_DUAL+0xa10&&rd(peb+0x318,8)==USER_IMAGE_WIN_PEB_DUAL+0x210);
+    assert(rd(peb+0xa10,8)==USER_IMAGE_WIN_PEB_DUAL+0x120&&rd(peb+0xa18,8)==USER_IMAGE_WIN_PEB_DUAL+0x310);
+    assert(rd(peb+0xa30,8)==USER_IMAGE_WIN_DLL2&&rd(peb+0xa50,8)==USER_IMAGE_WIN_PEB_DUAL+0xb00);
     assert(!user_image_win_environment(&image,2,2,"x","x"));
     struct user_syscall_state calls;user_syscall_init(&calls,&image);
+    /* 64 real TEB slots, all opaque values; allocation authority is
+     * kernel-owned and independent of the static PE TLS vector. */
+    const uint8_t *teb=lookup(USER_IMAGE_WIN_TEB,USER_IMAGE_PTE_NX|7);
+    uint8_t *slots=(uint8_t *)lookup(USER_IMAGE_WIN_TLS_SLOTS,USER_IMAGE_PTE_NX|7);
+    assert(rd(teb+0x60,8)==USER_IMAGE_WIN_PEB_DUAL);
+    assert(!user_win_tls_call(&calls,NINJA_SYS_WIN_TLS_GET,0,0)&&rd(teb+0x68,4)==87);
+    assert(!user_win_tls_call(&calls,NINJA_SYS_WIN_TLS_SET,0,1)&&rd(teb+0x68,4)==87);
+    assert(!user_win_tls_call(&calls,NINJA_SYS_WIN_TLS_FREE,64,0)&&rd(teb+0x68,4)==87);
+    wr(slots,0xdeadbeef,8);
+    assert(user_win_tls_call(&calls,NINJA_SYS_WIN_TLS_ALLOC,0,0)==0&&!rd(slots,8));
+    assert(!user_win_tls_call(&calls,NINJA_SYS_WIN_TLS_GET,0,0)&&!rd(teb+0x68,4));
+    assert(user_win_tls_call(&calls,NINJA_SYS_WIN_TLS_SET,0,UINT64_MAX)==1&&rd(slots,8)==UINT64_MAX);
+    assert(user_win_tls_call(&calls,NINJA_SYS_WIN_TLS_GET,0,0)==UINT64_MAX&&!rd(teb+0x68,4));
+    wr(slots,0x12345678,8);
+    assert(user_win_tls_call(&calls,NINJA_SYS_WIN_TLS_GET,0,0)==0x12345678);
+    assert(user_image_stage_winapi_dual(&other,f,n,k,kn,nt,nn,&a)&&
+           user_image_win_environment(&other,3,3,"C:\\Ninja","other"));
+    struct user_syscall_state second;user_syscall_init(&second,&other);
+    assert(user_win_tls_call(&second,NINJA_SYS_WIN_TLS_ALLOC,0,0)==0);
+    assert(!user_win_tls_call(&second,NINJA_SYS_WIN_TLS_GET,0,0));
+    assert(user_win_tls_call(&second,NINJA_SYS_WIN_TLS_SET,0,42)==1);
+    assert(user_win_tls_call(&calls,NINJA_SYS_WIN_TLS_GET,0,0)==0x12345678);
+    assert(user_win_tls_call(&second,NINJA_SYS_WIN_TLS_FREE,0,0)==1&&user_image_discard(&other));
+    for(unsigned i=1;i<USER_IMAGE_WIN_TLS_COUNT;i++)assert(user_win_tls_call(&calls,NINJA_SYS_WIN_TLS_ALLOC,0,0)==i);
+    assert(image.win_tls_allocated==UINT64_MAX);
+    assert(user_win_tls_call(&calls,NINJA_SYS_WIN_TLS_ALLOC,0,0)==UINT32_MAX&&rd(teb+0x68,4)==8);
+    assert(!user_win_tls_call(&calls,NINJA_SYS_WIN_TLS_GET,UINT64_MAX,0)&&rd(teb+0x68,4)==87);
+    for(unsigned i=0;i<USER_IMAGE_WIN_TLS_COUNT;i++){
+        assert(user_win_tls_call(&calls,NINJA_SYS_WIN_TLS_SET,i,(uint64_t)i+1)==1);
+        assert(rd(slots+8*i,8)==i+1);
+        assert(user_win_tls_call(&calls,NINJA_SYS_WIN_TLS_FREE,i,0)==1&&!rd(slots+8*i,8));
+        assert(!user_win_tls_call(&calls,NINJA_SYS_WIN_TLS_FREE,i,0));
+    }
+    assert(!image.win_tls_allocated&&user_win_tls_call(&calls,NINJA_SYS_WIN_TLS_ALLOC,0,0)==0);
+    assert(!user_win_tls_call(&calls,NINJA_SYS_WIN_TLS_GET,0,0)&&!rd(teb+0x68,4));
+    assert(user_win_tls_call(&calls,NINJA_SYS_WIN_TLS_FREE,0,0)==1&&!image.win_tls_allocated);
     uint64_t addr=image.stack_top-256;
     uint8_t *scratch=(uint8_t *)lookup(addr,USER_IMAGE_PTE_NX|7);
     const char mod[]="NTDLL.DLL",sym[]="RtlInitUnicodeString";
@@ -839,7 +875,7 @@ static int test_windows_dual(uint8_t *f,uint8_t *bad,size_t n,const char *kp,con
 #undef BAD_DUAL
     reset(N);assert(!user_image_stage_winapi_pair(&image,f,n,k,kn,&a)&&!pool.calls);
     reset(N);assert(!user_image_stage_winapi_dual(&image,f,n,k,kn,k,kn,&a)&&!pool.calls);
-    free(k);free(nt);puts("PASS: PE dependency IAT, real RX export forwarder, TLS directory and relocation, dynamic resolution and rollback");return 0;
+    free(k);free(nt);puts("PASS: PE dependency IAT, real RX export forwarder, static/dynamic TLS and relocation, dynamic resolution and rollback");return 0;
 }
 int main(int argc,char **argv){
     assert((argc==5&&!strcmp(argv[2],"windows-dual"))||argc==2||(argc==3&&(!strcmp(argv[2],"sdk-rodata")||!strcmp(argv[2],"windows-pe")||!strcmp(argv[2],"windows-reloc")))||

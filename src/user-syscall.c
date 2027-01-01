@@ -341,6 +341,43 @@ uint64_t user_win_file_call(struct user_syscall_state *s,uint64_t nr,uint64_t a,
     return failure;
 }
 
+/* Windows dynamic TLS: one private initial thread, the 64 standard
+ * TEB slots and a kernel-owned allocation bitmap. Values are opaque
+ * user data, never dereferenced by the kernel. No expansion slots. */
+uint64_t user_win_tls_call(struct user_syscall_state *s,uint64_t nr,uint64_t index,uint64_t value){
+    uint64_t failure=nr==NINJA_SYS_WIN_TLS_ALLOC?UINT32_MAX:0;
+    if(!s||!s->image||!s->image->win_environment||!s->image->win_multi)return failure;
+    struct user_image *im=s->image;
+    const uint8_t *teb,*slots;uint64_t pte;
+    if(!user_image_lookup(im,USER_IMAGE_WIN_TEB,&pte,&teb)||(pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7)||
+       !user_image_lookup(im,USER_IMAGE_WIN_TLS_SLOTS,&pte,&slots)||(pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7))return failure;
+    unsigned error=87; /* ERROR_INVALID_PARAMETER */
+    uint64_t result=failure;
+    if(nr==NINJA_SYS_WIN_TLS_ALLOC){
+        error=8; /* ERROR_NOT_ENOUGH_MEMORY */
+        for(unsigned i=0;i<USER_IMAGE_WIN_TLS_COUNT;i++)if(!(im->win_tls_allocated&(UINT64_C(1)<<i))){
+            index=i;im->win_tls_allocated|=UINT64_C(1)<<i;
+            for(unsigned j=0;j<8;j++)((uint8_t *)slots)[8*i+j]=0;
+            return index;
+        }
+    }else if(index<USER_IMAGE_WIN_TLS_COUNT&&(im->win_tls_allocated&(UINT64_C(1)<<index))){
+        uint8_t *slot=(uint8_t *)slots+8*index;
+        if(nr==NINJA_SYS_WIN_TLS_FREE){
+            for(unsigned j=0;j<8;j++)slot[j]=0;
+            im->win_tls_allocated&=~(UINT64_C(1)<<index);return 1;
+        }
+        if(nr==NINJA_SYS_WIN_TLS_SET){
+            for(unsigned j=0;j<8;j++)slot[j]=(uint8_t)(value>>(8*j));
+            return 1;
+        }
+        if(nr==NINJA_SYS_WIN_TLS_GET){
+            result=stack_arg(slot);error=0; /* Success clears LastError even for NULL. */
+        }
+    }
+    for(unsigned i=0;i<4;i++)((uint8_t *)teb)[0x68+i]=(uint8_t)(error>>(8*i));
+    return result;
+}
+
 /* Narrow process-local module discovery. Never trust user-writable PEB
  * module entries or caller-provided export tables for a callable address. */
 uint64_t user_win_module_call(struct user_syscall_state *s,uint64_t nr,uint64_t a,uint64_t b){

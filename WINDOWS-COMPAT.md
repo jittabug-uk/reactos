@@ -702,3 +702,30 @@ Windows and driver gates. This supports only the initial thread and
 one reviewed EXE TLS block/callback, not dynamic TLS APIs, multiple
 DLL TLS slots, thread notifications, CRT initialization in general
 or arbitrary Windows applications.
+
+## Dynamic TLS bridge and real TEB slots
+
+The dual compatibility image reserves two TEB pages and a separate
+third PEB page, leaving the original one-page TEB/PEB layout for
+legacy fixtures unchanged. The actual x64 TEB TLS slots at offset
+0x1480 are private RW/NX storage, separate from the static TLS
+vector at GS:0x58. Kernel-owned allocation state tracks 64 slots
+independently for each image. The four original Kernel32 exports
+TlsAlloc, TlsFree, TlsGetValue and TlsSetValue use the reviewed
+Microsoft x64 bridge. Values are opaque 64-bit user data, never
+dereferenced by the kernel. Allocation/reuse initializes to zero,
+free clears the slot, invalid indices fail with ERROR_INVALID_PARAMETER,
+exhaustion returns TLS_OUT_OF_INDEXES, and successful TlsGetValue
+clears LastError even when the value is NULL.
+
+The linked C PE exercises eight ordered TLS calls, checks direct
+GS:0x1480 visibility and stale-index rejection, preserves the static
+TLS callback lifecycle, and must free its allocation before exit.
+Host tests allocate all 64 slots, test exhaustion, invalid/repeated
+free, stale reads, direct slot updates, zero-on-reuse and two-image
+isolation; earlier single-module paths keep the original export
+count. The bounded import table capacity grows to 24, still with
+checked ordinal/name bitmap and strict metadata validation.
+QEMU must verify the new marker and 15 ordered Win32 calls.
+This covers only the initial thread's 64 ordinary dynamic TLS slots,
+not expansion slots, Windows thread creation, FLS or a general CRT.

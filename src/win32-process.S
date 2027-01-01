@@ -108,3 +108,29 @@ GetCommandLineW:
 SetLastError:
     mov %ecx,%gs:0x68
     ret
+
+#ifdef NINJA_DUAL_DEP
+.global TlsAlloc
+TlsAlloc:
+    mov $NINJA_SYS_WIN_TLS_ALLOC,%eax
+    int $0x80
+    ret
+.global TlsFree
+TlsFree:
+    mov %ecx,%ecx
+    mov $NINJA_SYS_WIN_TLS_FREE,%eax
+    int $0x80
+    ret
+.global TlsGetValue
+TlsGetValue:
+    mov %ecx,%ecx
+    mov $NINJA_SYS_WIN_TLS_GET,%eax
+    int $0x80
+    ret
+.global TlsSetValue
+TlsSetValue:
+    mov %ecx,%ecx
+    mov $NINJA_SYS_WIN_TLS_SET,%eax
+    int $0x80
+    ret
+#endif

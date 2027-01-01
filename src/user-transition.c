@@ -77,8 +77,9 @@ int user_probe_syscall(struct syscall_frame *f){
             static const uint64_t pid_sequence[]={NINJA_SYS_GETPID};
             static const uint64_t disk_sequence[]={NINJA_SYS_WIN_CREATE,NINJA_SYS_WIN_READ,NINJA_SYS_WIN_READ,NINJA_SYS_WIN_CLOSE,NINJA_SYS_EXIT};
             static const uint64_t write_sequence[]={NINJA_SYS_WIN_CREATE,NINJA_SYS_WIN_WRITE,NINJA_SYS_WIN_CLOSE,NINJA_SYS_EXIT};
-            static const uint64_t dual_sequence[]={NINJA_SYS_WIN_MODULE,NINJA_SYS_WIN_PROC,NINJA_SYS_WIN_PROC,NINJA_SYS_WIN_PROC,NINJA_SYS_WIN_PROC,NINJA_SYS_GETPID,NINJA_SYS_EXIT};
-            unsigned count=winapi_active==5?7u:winapi_active==4?4u:winapi_active==3?5u:winapi_active==2?sizeof(sequence)/sizeof(sequence[0]):1u;
+            static const uint64_t dual_sequence[]={NINJA_SYS_WIN_TLS_ALLOC,NINJA_SYS_WIN_TLS_GET,NINJA_SYS_WIN_TLS_SET,NINJA_SYS_WIN_TLS_GET,
+                NINJA_SYS_WIN_TLS_FREE,NINJA_SYS_WIN_TLS_GET,NINJA_SYS_WIN_TLS_ALLOC,NINJA_SYS_WIN_TLS_FREE,NINJA_SYS_WIN_MODULE,NINJA_SYS_WIN_PROC,NINJA_SYS_WIN_PROC,NINJA_SYS_WIN_PROC,NINJA_SYS_WIN_PROC,NINJA_SYS_GETPID,NINJA_SYS_EXIT};
+            unsigned count=winapi_active==5?15u:winapi_active==4?4u:winapi_active==3?5u:winapi_active==2?sizeof(sequence)/sizeof(sequence[0]):1u;
             const uint64_t *seq=winapi_active==5?dual_sequence:winapi_active==4?write_sequence:winapi_active==3?disk_sequence:winapi_active==2?sequence:pid_sequence;
             if(pid_requests>=count||f->rax!=seq[pid_requests])return 1;
             pid_requests++;
@@ -543,7 +544,7 @@ static int win_loader_callback(struct user_image *pe,uint64_t old,unsigned reaso
     for(unsigned i=0;i<40;i++)((uint8_t *)alias)[i]=0;
     for(unsigned i=0;i<8;i++)((uint8_t *)alias)[i]=(uint8_t)(sentinel>>(8*i));
     user_syscall_init(&syscall_state,0);
-    user_probe_enter_ms3(pe->root,entry,sp,module,reason,tls?0:USER_IMAGE_WIN_PEB);
+    user_probe_enter_ms3(pe->root,entry,sp,module,reason,tls?0:USER_IMAGE_WIN_PEB_DUAL);
     if(cr3()!=old)return 0;
     for(unsigned i=0;i<40;i++)((uint8_t *)alias)[i]=0;
     return !probe_active&&probe_result.cr3==pe->root&&probe_result.vector==14&&probe_result.error==20&&
@@ -605,10 +606,10 @@ static int transition_win_test(struct user_image *dormant,struct user_image *pe,
         user_probe_enter(pe->root,pe->entry,pe->stack_top-40,0);
         tasks_active=winapi_active=0;
         if(cr3()!=old)return 0;
-        good=!probe_active&&pid_requests==(dual?7u:writing?4u:5u)&&probe_result.cs==0x1b&&probe_result.vector==128&&
+        good=!probe_active&&pid_requests==(dual?15u:writing?4u:5u)&&probe_result.cs==0x1b&&probe_result.vector==128&&
             probe_result.error==0&&probe_result.cr3==pe->root&&probe_result.rax==NINJA_SYS_EXIT&&
             probe_result.rdi==expected&&tasks.task[1].state==TASK_EXITED&&
-            tasks.task[1].calls.exit_status==expected&&!tasks.win_files[1].handle[0].id;
+            tasks.task[1].calls.exit_status==expected&&!tasks.win_files[1].handle[0].id&&!pe->win_tls_allocated;
     }
     if(good&&dual){
         const uint8_t *block;uint64_t pte;

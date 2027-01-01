@@ -16,6 +16,12 @@ const u16 name[]={78,84,0},module[]={78,84,68,76,76,46,68,76,76,0};
 const char symbol[]="RtlInitUnicodeString",move_symbol[]="RtlMoveMemory";
 const u16 *volatile relocated_name=name;
 extern volatile u32 ninja_tls_index;
+extern u32 (*__imp_TlsAlloc)(void);
+extern int (*__imp_TlsFree)(u32);
+extern void *(*__imp_TlsGetValue)(u32);
+extern int (*__imp_TlsSetValue)(u32,void *);
+extern u32 (*__imp_GetLastError)(void);
+extern void (*__imp_SetLastError)(u32);
 static u64 gs60(void){u64 p;__asm__("mov %%gs:0x60,%0":"=r"(p));return p;}
 static u64 gs40(void){u64 p;__asm__("mov %%gs:0x40,%0":"=r"(p));return p;}
 static u64 read64(u64 p){return *(const volatile u64 *)p;}
@@ -25,6 +31,17 @@ void windows_dual_entry(void){
     volatile u64 *tls=*(volatile u64 **)vector;
     if(!tls||tls[0]!=NINJA_WIN_TLS_INIT||tls[1]!=NINJA_WIN_TLS_ATTACHED)goto fail;
     tls[1]=NINJA_WIN_TLS_RAN;
+    u32 slot=__imp_TlsAlloc();
+    if(slot!=0)goto fail;
+    __imp_SetLastError(123);
+    if(__imp_TlsGetValue(slot)||__imp_GetLastError())goto fail;
+    if(!__imp_TlsSetValue(slot,(void *)tls))goto fail;
+    u64 raw;__asm__ volatile("mov %%gs:0x1480,%0":"=r"(raw));
+    if(raw!=(u64)tls||__imp_TlsGetValue(slot)!=(void *)tls)goto fail;
+    if(!__imp_TlsFree(slot))goto fail;
+    __asm__ volatile("mov %%gs:0x1480,%0":"=r"(raw));
+    if(raw||__imp_TlsGetValue(slot)||__imp_GetLastError()!=87)goto fail;
+    if(__imp_TlsAlloc()!=slot||!__imp_TlsFree(slot))goto fail;
     u64 peb=gs60();
     if(!peb)goto fail;
     u64 head=read64(peb+0x18)+0x20,third=read64(read64(read64(head)));

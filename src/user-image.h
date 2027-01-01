@@ -19,6 +19,9 @@
 #define USER_IMAGE_TLS_BASE (USER_IMAGE_HEAP_END+USER_IMAGE_PAGE)
 #define USER_IMAGE_WIN_TEB USER_IMAGE_TLS_BASE
 #define USER_IMAGE_WIN_PEB (USER_IMAGE_TLS_BASE+USER_IMAGE_PAGE)
+#define USER_IMAGE_WIN_PEB_DUAL (USER_IMAGE_TLS_BASE+2*USER_IMAGE_PAGE)
+#define USER_IMAGE_WIN_TLS_SLOTS (USER_IMAGE_WIN_TEB+0x1480)
+#define USER_IMAGE_WIN_TLS_COUNT 64u
 #define USER_IMAGE_WIN_TLS_VECTOR (USER_IMAGE_WIN_TEB+0x100)
 #define USER_IMAGE_WIN_TLS_BLOCK (USER_IMAGE_WIN_TEB+0x200)
 #define USER_IMAGE_WIN_TLS_MAX 256u
@@ -32,7 +35,7 @@
 #define USER_IMAGE_WIN_DLL (USER_IMAGE_BASE+UINT64_C(0x80000))
 #define USER_IMAGE_WIN_DLL2 (USER_IMAGE_BASE+UINT64_C(0xc0000))
 #define USER_IMAGE_WIN_LEGACY_EXPORTS 14u
-#define USER_IMAGE_WIN_EXPORTS 15u
+#define USER_IMAGE_WIN_EXPORTS 19u
 #define USER_IMAGE_NT_EXPORTS 2u
 #define USER_IMAGE_HEAP_CONT UINT16_MAX
 #define USER_IMAGE_MAX_PAGES 256u
@@ -62,6 +65,7 @@ struct user_image {
     unsigned win_ordinal_base,win_nt_ordinal;
     uint64_t win_tls_template,win_tls_index,win_tls_callback;
     unsigned win_tls_bytes,win_tls_zero;
+    uint64_t win_tls_allocated;
     uint16_t heap_runs[USER_IMAGE_HEAP_PAGES];
     int heap_failed;
     void (*invalidate)(uint64_t va);

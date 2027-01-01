@@ -44,7 +44,7 @@ static int make_plan(const uint8_t *f,size_t n,struct plan *p){
            align!=USER_IMAGE_PAGE||off%USER_IMAGE_PAGE||va%USER_IMAGE_PAGE||
            va<USER_IMAGE_BASE||va>=GUARD_BASE||ms>GUARD_BASE-va)return 0;
         uint64_t end=(va+ms+USER_IMAGE_PAGE-1)&~(uint64_t)(USER_IMAGE_PAGE-1);
-        if(va<USER_IMAGE_TLS_BASE+2*USER_IMAGE_PAGE&&end>USER_IMAGE_HEAP_BASE)return 0;
+        if(va<USER_IMAGE_TLS_BASE+3*USER_IMAGE_PAGE&&end>USER_IMAGE_HEAP_BASE)return 0;
         uint64_t add=(end-va)/USER_IMAGE_PAGE;
         if(add>USER_IMAGE_MAX_PAGES-pages)return 0;
         pages+=(unsigned)add;
@@ -174,7 +174,7 @@ static uint64_t pe_strlen(const char *name){
 static int pe_overlap(uint64_t a,uint64_t n,uint64_t b,uint64_t m){
     return a<b+m&&b<a+n;
 }
-#define PE_MAX_IMPORTS 16u
+#define PE_MAX_IMPORTS 24u
 struct pe_bindings {unsigned count;uint64_t iat[PE_MAX_IMPORTS],target[PE_MAX_IMPORTS],exports[PE_MAX_IMPORTS];
     uint64_t ilt_r,iat_r,table_bytes,module_r,module_bytes,hint[PE_MAX_IMPORTS],hint_bytes[PE_MAX_IMPORTS];
     uint64_t ordinal_targets[PE_MAX_IMPORTS];unsigned ordinal_base;};
@@ -437,7 +437,7 @@ static int stage_plan_modules(struct user_image *s,const uint8_t *f,const struct
         if(!map_page(s,va,PF_R|PF_W,0,0))goto fail;
     for(unsigned i=0;i<USER_IMAGE_HEAP_PAGES;i++)
         if(!page_leaf(s,USER_IMAGE_HEAP_BASE+i*USER_IMAGE_PAGE,1))goto fail;
-    for(unsigned i=0;i<2;i++)
+    for(unsigned i=0;i<(dp2?3u:2u);i++)
         if(!map_page(s,USER_IMAGE_TLS_BASE+i*USER_IMAGE_PAGE,PF_R|PF_W,0,0))goto fail;
     s->entry=p->entry;s->stack_top=USER_IMAGE_LIMIT;s->ready=1;return 1;
 fail:
@@ -592,7 +592,7 @@ int user_image_stage_pe_pair(struct user_image *s,const uint8_t *exe,size_t en,
     static const char *const symbols[]={"NinjaProbeAdd"};
     return stage_pe_named_pair(s,exe,en,dll,dn,a,"ninjaprobe.dll",symbols,1,0,0);
 }
-static const char *const win_symbols[]={"GetCurrentProcessId","GetCurrentThreadId","ExitProcess","VirtualAlloc","VirtualFree","GetLastError","CreateFileW","ReadFile","WriteFile","CloseHandle","GetModuleHandleW","GetProcAddress","GetCommandLineW","SetLastError","RtlMoveMemory"};
+static const char *const win_symbols[]={"GetCurrentProcessId","GetCurrentThreadId","ExitProcess","VirtualAlloc","VirtualFree","GetLastError","CreateFileW","ReadFile","WriteFile","CloseHandle","GetModuleHandleW","GetProcAddress","GetCommandLineW","SetLastError","RtlMoveMemory","TlsAlloc","TlsFree","TlsGetValue","TlsSetValue"};
 _Static_assert(sizeof(win_symbols)/sizeof(*win_symbols)==USER_IMAGE_WIN_EXPORTS,"export count");
 int user_image_stage_winapi_pair(struct user_image *s,const uint8_t *exe,size_t en,
         const uint8_t *dll,size_t dn,const struct user_allocator *a){
@@ -755,17 +755,17 @@ static unsigned win_string_len(const char *s){
     }
     return 0;
 }
-static void win_unicode(uint8_t *page,unsigned descriptor,unsigned buffer,const char *s,unsigned n){
+static void win_unicode(uint8_t *page,uint64_t base,unsigned descriptor,unsigned buffer,const char *s,unsigned n){
     uint8_t *d=page+descriptor;
     unsigned len=n*2,max=len+2;
     d[0]=(uint8_t)len;d[1]=(uint8_t)(len>>8);
     d[2]=(uint8_t)max;d[3]=(uint8_t)(max>>8);
-    put64(d+8,USER_IMAGE_WIN_PEB+buffer);
+    put64(d+8,base+buffer);
     for(unsigned i=0;i<n;i++)page[buffer+2*i]=(uint8_t)s[i];
 }
-static void win_list_link(uint8_t *page,unsigned entry,unsigned next,unsigned prev){
-    put64(page+entry,USER_IMAGE_WIN_PEB+next);
-    put64(page+entry+8,USER_IMAGE_WIN_PEB+prev);
+static void win_list_link(uint8_t *page,uint64_t base,unsigned entry,unsigned next,unsigned prev){
+    put64(page+entry,base+next);
+    put64(page+entry+8,base+prev);
 }
 /* Synthetic DRIVER_OBJECT and UNICODE_STRING only, in the private
  * fixture page. No kernel pointers or device capabilities are exposed. */
@@ -803,7 +803,8 @@ int user_image_win_environment(struct user_image *s,uint64_t pid,uint64_t tid,
     static const char dll_path[]="C:\\Ninja\\kernel32.dll";
     static const char nt_path[]="C:\\Ninja\\ntdll.dll";
     if(!path_len||!cmd_len)return 0;
-    uint64_t pte;const uint8_t *teb,*peb,*module;
+    uint64_t pte,peb_base=s->win_multi?USER_IMAGE_WIN_PEB_DUAL:USER_IMAGE_WIN_PEB;
+    const uint8_t *teb,*peb,*module,*teb2=0;
     if(!user_image_lookup(s,USER_IMAGE_BASE,&pte,&module)||
        (pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|5)||le(module,2)!=0x5a4d||
        !user_image_lookup(s,PE_DLL_BASE,&pte,&module)||
@@ -812,9 +813,11 @@ int user_image_win_environment(struct user_image *s,uint64_t pid,uint64_t tid,
        (pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|5)||le(module,2)!=0x5a4d))return 0;
     if(!user_image_lookup(s,USER_IMAGE_WIN_TEB,&pte,&teb)||
        (pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7)||
-       !user_image_lookup(s,USER_IMAGE_WIN_PEB,&pte,&peb)||
+       !user_image_lookup(s,peb_base,&pte,&peb)||
        (pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7)||teb==peb)return 0;
-    for(unsigned i=0;i<USER_IMAGE_PAGE;i++)if(teb[i]||peb[i])return 0;
+    if(s->win_multi&&(!user_image_lookup(s,USER_IMAGE_WIN_TEB+USER_IMAGE_PAGE,&pte,&teb2)||
+       (pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7)||teb2==teb||teb2==peb))return 0;
+    for(unsigned i=0;i<USER_IMAGE_PAGE;i++)if(teb[i]||peb[i]||(teb2&&teb2[i]))return 0;
     const uint8_t *tls_index=0,*tls_template=0;
     if(s->win_tls_bytes){
         if(!s->win_multi||s->win_tls_bytes>USER_IMAGE_WIN_TLS_MAX||
@@ -834,29 +837,29 @@ int user_image_win_environment(struct user_image *s,uint64_t pid,uint64_t tid,
     put64((uint8_t *)teb+0x30,USER_IMAGE_WIN_TEB);
     put64((uint8_t *)teb+0x40,pid);
     put64((uint8_t *)teb+0x48,tid);
-    put64((uint8_t *)teb+0x60,USER_IMAGE_WIN_PEB);
+    put64((uint8_t *)teb+0x60,peb_base);
     uint8_t *page=(uint8_t *)peb;
     /* PEB +0x18 Ldr, +0x20 ProcessParameters. Documented InMemoryOrder
      * links are embedded at +0x10 in each LDR entry. No dynamic loads. */
     put64(page+0x10,USER_IMAGE_BASE);
-    put64(page+0x18,USER_IMAGE_WIN_PEB+0x100);
-    put64(page+0x20,USER_IMAGE_WIN_PEB+0x400);
+    put64(page+0x18,peb_base+0x100);
+    put64(page+0x20,peb_base+0x400);
     page[0x100]=0x58;page[0x104]=1;
-    win_list_link(page,0x120,0x210,s->win_multi?0xa10:0x310);
-    win_list_link(page,0x210,0x310,0x120);
-    win_list_link(page,0x310,s->win_multi?0xa10:0x120,0x210);
+    win_list_link(page,peb_base,0x120,0x210,s->win_multi?0xa10:0x310);
+    win_list_link(page,peb_base,0x210,0x310,0x120);
+    win_list_link(page,peb_base,0x310,s->win_multi?0xa10:0x120,0x210);
     if(s->win_multi){
-        win_list_link(page,0xa10,0x120,0x310);
+        win_list_link(page,peb_base,0xa10,0x120,0x310);
         put64(page+0xa30,USER_IMAGE_WIN_DLL2);
-        win_unicode(page,0xa48,0xb00,nt_path,sizeof(nt_path)-1);
+        win_unicode(page,peb_base,0xa48,0xb00,nt_path,sizeof(nt_path)-1);
     }
     put64(page+0x230,USER_IMAGE_BASE);
     put64(page+0x330,PE_DLL_BASE);
-    win_unicode(page,0x248,0x600,path,path_len);
-    win_unicode(page,0x348,0x700,dll_path,sizeof(dll_path)-1);
+    win_unicode(page,peb_base,0x248,0x600,path,path_len);
+    win_unicode(page,peb_base,0x348,0x700,dll_path,sizeof(dll_path)-1);
     /* Minimal process parameter prefix: the two public UNICODE_STRING fields. */
-    win_unicode(page,0x460,0x800,path,path_len);
-    win_unicode(page,0x470,0x900,command_line,cmd_len);
+    win_unicode(page,peb_base,0x460,0x800,path,path_len);
+    win_unicode(page,peb_base,0x470,0x900,command_line,cmd_len);
     s->win_environment=1;return 1;
 }
 int user_image_lookup(const struct user_image *s,uint64_t va,uint64_t *pte,const uint8_t **bytes){
