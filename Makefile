@@ -74,9 +74,20 @@ $(BUILD)/helium-thread-test: tests/helium-thread-test.cc $(BUILD)/helium-thread-
 	$(CXX) -std=c++20 -O2 -Wall -Wextra -Werror -no-pie -pthread -fsanitize=undefined,bounds -fno-sanitize-recover=all -Isrc $(filter %.cc %.o,$^) -o $@
 $(BUILD)/helium-thread-probe.o: tests/helium-thread-probe.cc $(HELIUM_HEADERS) src/user-abi.h Makefile | $(BUILD)
 	$(CXX) $(HELIUM_SDK_FLAGS) -c $< -o $@
+HELIUM_STREAM_HOST_FLAGS := -Dfopen=ninja_stream_fopen -Dfclose=ninja_stream_fclose -Dfread=ninja_stream_fread -Dfwrite=ninja_stream_fwrite -Dfflush=ninja_stream_fflush -Dfseek=ninja_stream_fseek -Dftell=ninja_stream_ftell -Dfeof=ninja_stream_feof -Dferror=ninja_stream_ferror -Dclearerr=ninja_stream_clearerr -Dfgetc=ninja_stream_fgetc -Dfputc=ninja_stream_fputc -Dopen=ninja_stream_open -Dread=ninja_stream_read -Dwrite=ninja_stream_write -Dlseek=ninja_stream_lseek -Dclose=ninja_stream_close
+$(BUILD)/helium-stream-host.o: $(HELIUM_PORT)/sdk/stream.cc $(HELIUM_HEADERS) Makefile | $(BUILD)
+	$(CXX) $(HELIUM_SDK_FLAGS) $(HELIUM_STREAM_HOST_FLAGS) -fsanitize=undefined,bounds -fno-sanitize-recover=all -c $< -o $@
+$(BUILD)/helium-stream-host-probe.o: tests/helium-stream-probe.cc $(HELIUM_HEADERS) Makefile | $(BUILD)
+	$(CXX) $(HELIUM_SDK_FLAGS) $(HELIUM_STREAM_HOST_FLAGS) -fsanitize=undefined,bounds -fno-sanitize-recover=all -c $< -o $@
+$(BUILD)/helium-stream-test: tests/helium-stream-test.cc $(BUILD)/helium-stream-host.o $(BUILD)/helium-stream-host-probe.o
+	$(CXX) -std=c++20 -O2 -Wall -Wextra -Werror -no-pie -fsanitize=undefined,bounds -fno-sanitize-recover=all $(filter %.cc %.o,$^) -o $@
+$(BUILD)/helium-stream.o: $(HELIUM_PORT)/sdk/stream.cc $(HELIUM_HEADERS) Makefile | $(BUILD)
+	$(CXX) $(HELIUM_SDK_FLAGS) -c $< -o $@
+$(BUILD)/helium-stream-probe.o: tests/helium-stream-probe.cc $(HELIUM_HEADERS) Makefile | $(BUILD)
+	$(CXX) $(HELIUM_SDK_FLAGS) -c $< -o $@
 $(BUILD)/helium-compat-probe.o: tests/helium-compat-probe.cc $(HELIUM_HEADERS) src/user-abi.h Makefile | $(BUILD)
 	$(CXX) $(HELIUM_SDK_FLAGS) -c $< -o $@
-$(BUILD)/user-probe.elf: $(BUILD)/user-probe-app.o $(BUILD)/helium-sdk.o $(BUILD)/helium-memory.o $(BUILD)/helium-cxx-runtime.o $(BUILD)/helium-thread.o $(BUILD)/helium-thread-probe.o $(BUILD)/helium-compat-probe.o tests/user-probe.ld
+$(BUILD)/user-probe.elf: $(BUILD)/user-probe-app.o $(BUILD)/helium-sdk.o $(BUILD)/helium-memory.o $(BUILD)/helium-cxx-runtime.o $(BUILD)/helium-thread.o $(BUILD)/helium-thread-probe.o $(BUILD)/helium-stream.o $(BUILD)/helium-stream-probe.o $(BUILD)/helium-compat-probe.o tests/user-probe.ld
 	$(LD) -m elf_x86_64 -nostdlib -z max-page-size=0x1000 -T tests/user-probe.ld -o $@ $(filter %.o,$^)
 $(BUILD)/user-probe.o: $(BUILD)/user-probe.elf
 $(BUILD)/user-transition-asm.o: src/user-transition.S | $(BUILD)
@@ -139,10 +150,11 @@ $(BUILD)/browser-test: tests/browser-test.c src/browser.c src/browser.h | $(BUIL
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/browser-test.c src/browser.c -o $@
 $(BUILD)/wpa2-test: tests/wpa2-test.c src/wpa2.c src/wpa2.h src/wifi-crypto.c src/wifi-crypto.h $(BEAR_SRC) $(BEAR_HEADERS) Makefile | $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -fno-sanitize-recover=all -Isrc $(BEAR_FLAGS) tests/wpa2-test.c src/wpa2.c src/wifi-crypto.c $(BEAR_SRC) -lcrypto -o $@
-test: $(BUILD)/helium-thread-test $(BUILD)/helium-memory-test $(BUILD)/user-image-test $(BUILD)/user-probe.elf $(BUILD)/ninja-tls-test $(BUILD)/entropy-test $(BUILD)/keyboard-test $(BUILD)/ar9287-tx-test $(BUILD)/wpa2-test $(BUILD)/browser-test $(BUILD)/ar9287-scan-test $(BUILD)/bcm57785-reset-test $(BUILD)/ar9287-eeprom-test $(BUILD)/bcm57785-hw-test $(BUILD)/bcm57785-control-test $(BUILD)/bcm57785-rings-test $(BUILD)/usb-hub-test $(BUILD)/rtl8139-test $(BUILD)/network-test $(BUILD)/appstore-test $(BUILD)/NINJAAPP.BIN $(BUILD)/fatread-test $(BUILD)/desktop-test $(BUILD)/install-test $(BUILD)/console-test $(BUILD)/logstore-test $(BUILD)/NINJALOG.BIN $(BUILD)/ntfs-test $(BUILD)/kernel.elf $(BUILD)/report-test $(BUILD)/memory-test $(BUILD)/partition-test $(BUILD)/fat32-test $(BUILD)/recipe-test
+test: $(BUILD)/helium-stream-test $(BUILD)/helium-thread-test $(BUILD)/helium-memory-test $(BUILD)/user-image-test $(BUILD)/user-probe.elf $(BUILD)/ninja-tls-test $(BUILD)/entropy-test $(BUILD)/keyboard-test $(BUILD)/ar9287-tx-test $(BUILD)/wpa2-test $(BUILD)/browser-test $(BUILD)/ar9287-scan-test $(BUILD)/bcm57785-reset-test $(BUILD)/ar9287-eeprom-test $(BUILD)/bcm57785-hw-test $(BUILD)/bcm57785-control-test $(BUILD)/bcm57785-rings-test $(BUILD)/usb-hub-test $(BUILD)/rtl8139-test $(BUILD)/network-test $(BUILD)/appstore-test $(BUILD)/NINJAAPP.BIN $(BUILD)/fatread-test $(BUILD)/desktop-test $(BUILD)/install-test $(BUILD)/console-test $(BUILD)/logstore-test $(BUILD)/NINJALOG.BIN $(BUILD)/ntfs-test $(BUILD)/kernel.elf $(BUILD)/report-test $(BUILD)/memory-test $(BUILD)/partition-test $(BUILD)/fat32-test $(BUILD)/recipe-test
 	python3 tests/helium-port-test.py
 	$(BUILD)/helium-memory-test
 	$(BUILD)/helium-thread-test
+	$(BUILD)/helium-stream-test
 	$(BUILD)/user-image-test $(BUILD)/user-probe.elf
 	cd third_party/lwip && sha256sum -c SOURCE-SHA256.txt
 	cd third_party/bearssl && sha256sum -c SOURCE-SHA256.txt
@@ -194,10 +206,10 @@ clean:
 # Opt-in: requires the verified prepared Helium/Chromium tree and pinned Clang.
 # Never downloads sources or changes the regular kernel/ISO target.
 .PHONY: helium-libcxx-test
-helium-libcxx-test: $(BUILD)/user-probe-app.o $(BUILD)/helium-sdk.o $(BUILD)/helium-memory.o $(BUILD)/helium-cxx-runtime.o $(BUILD)/helium-thread.o $(BUILD)/helium-thread-probe.o $(BUILD)/user-image-test $(filter-out $(BUILD)/user-probe.o,$(OBJS))
+helium-libcxx-test: $(BUILD)/user-probe-app.o $(BUILD)/helium-sdk.o $(BUILD)/helium-memory.o $(BUILD)/helium-cxx-runtime.o $(BUILD)/helium-thread.o $(BUILD)/helium-thread-probe.o $(BUILD)/helium-stream.o $(BUILD)/helium-stream-probe.o $(BUILD)/user-image-test $(filter-out $(BUILD)/user-probe.o,$(OBJS))
 	python3 $(HELIUM_PORT)/build-libcxx-probe.py "$(HELIUM_LIBCXX_TREE)" "$(HELIUM_CLANGXX)" $(BUILD)/helium-libcxx
 	$(CXX) $(HELIUM_SDK_FLAGS) -DNINJA_REAL_LIBCXX_PROBE -c tests/helium-compat-probe.cc -o $(BUILD)/helium-libcxx/compat.o
-	$(LD) -m elf_x86_64 -nostdlib -z max-page-size=0x1000 -T tests/user-probe.ld -o $(BUILD)/user-probe-libcxx.elf $(filter $(BUILD)/user-probe-app.o $(BUILD)/helium-sdk.o $(BUILD)/helium-memory.o $(BUILD)/helium-cxx-runtime.o $(BUILD)/helium-thread.o $(BUILD)/helium-thread-probe.o,$^) $(BUILD)/helium-libcxx/compat.o $(BUILD)/helium-libcxx/probe.o $(BUILD)/helium-libcxx/algorithm.o
+	$(LD) -m elf_x86_64 -nostdlib -z max-page-size=0x1000 -T tests/user-probe.ld -o $(BUILD)/user-probe-libcxx.elf $(filter $(BUILD)/user-probe-app.o $(BUILD)/helium-sdk.o $(BUILD)/helium-memory.o $(BUILD)/helium-cxx-runtime.o $(BUILD)/helium-thread.o $(BUILD)/helium-thread-probe.o $(BUILD)/helium-stream.o $(BUILD)/helium-stream-probe.o,$^) $(BUILD)/helium-libcxx/compat.o $(BUILD)/helium-libcxx/probe.o $(BUILD)/helium-libcxx/algorithm.o
 	$(BUILD)/user-image-test $(BUILD)/user-probe-libcxx.elf
 	$(CC) -m64 -ffreestanding -fno-pie -DNINJA_USER_PROBE_FILE='"$(BUILD)/user-probe-libcxx.elf"' -c src/user-probe.S -o $(BUILD)/user-probe-libcxx.o
 	$(LD) $(LDFLAGS) -o $(BUILD)/kernel-libcxx.elf $(filter-out $(BUILD)/user-probe.o,$(OBJS)) $(BUILD)/user-probe-libcxx.o

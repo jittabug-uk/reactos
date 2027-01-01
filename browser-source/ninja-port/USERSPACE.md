@@ -433,3 +433,22 @@ executed until the QEMU boot jobs pass. This is a cooperative, one-child
 thread API, not POSIX pthread nor full std::thread/std::mutex support.
 Timed waits, TLS destructors, preemptive/SMP operation, additional
 threads, and libc++ integration remain outstanding.
+
+## Unbuffered native C stream subset
+
+The SDK implements fopen (existing files, read or update), fclose,
+fread/fwrite, fseek/ftell, fgetc/fputc, fflush, feof/ferror and clearerr.
+Transfers are split into native 256-byte calls and preserve complete-item
+counts, sticky errors, and EOF semantics. The host regression executes
+the actual stream adapter and same fixture against temporary host files
+with bounded low-level calls; the ring-3 fixture runs against the native
+read-only boot file and process-local runtime RAM file. It checks partial
+items, read-only refusal, unsupported modes, overflow, and a 300-byte
+round trip across the syscall boundary. The kernel checks every byte and
+that no descriptor remains open at exit.
+
+This is not a full libc stdio or C++ iostream implementation. The file
+service is limited to two named objects, with 512 bytes of writable RAM;
+creation, append, truncation, directory traversal, persistent storage,
+formatted I/O, buffering, and libc++ filesystem/iostream integration
+remain unsupported. Native execution requires a passing QEMU boot job.

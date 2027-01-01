@@ -389,6 +389,9 @@ _start:
     call helium_thread_probe
     test %eax,%eax
     jne .Llife_fail
+    call helium_stream_probe
+    test %eax,%eax
+    jne .Llife_fail
     mov $0x126,%edi
     mov $NINJA_SYS_EXIT,%eax
     int $0x80
