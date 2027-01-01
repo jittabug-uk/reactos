@@ -91,8 +91,8 @@ $(BUILD)/user-probe.elf: $(BUILD)/user-probe-app.o $(BUILD)/helium-sdk.o $(BUILD
 	$(LD) -m elf_x86_64 -nostdlib -z max-page-size=0x1000 -T tests/user-probe.ld -o $@ $(filter %.o,$^)
 $(BUILD)/windows-probe.o: tests/windows-probe.S | $(BUILD)
 	$(CC) -m64 -ffreestanding -fno-pie -c $< -o $@
-$(BUILD)/windows-probe.exe: $(BUILD)/windows-probe.o tests/windows-probe.ld
-	$(LD) -mi386pep --image-base 0x100000000000 --disable-reloc-section --subsystem console --entry windows_entry --no-insert-timestamp -T tests/windows-probe.ld -o $@ $<
+$(BUILD)/windows-probe.exe: $(BUILD)/windows-probe.o tests/windows-probe.ld Makefile
+	$(LD) -mi386pep --image-base 0x100000000000 --disable-reloc-section --disable-dynamicbase --nxcompat --build-id=none --file-alignment 0x200 --section-alignment 0x1000 --subsystem console --entry windows_entry --no-insert-timestamp -T tests/windows-probe.ld -o $@ $<
 $(BUILD)/user-probe.o: $(BUILD)/user-probe.elf
 $(BUILD)/user-transition-asm.o: src/user-transition.S | $(BUILD)
 	$(CC) -m64 -march=x86-64 -mtune=generic -ffreestanding -fno-pie -c $< -o $@
@@ -160,6 +160,9 @@ test: $(BUILD)/windows-probe.exe $(BUILD)/helium-stream-test $(BUILD)/helium-thr
 	$(BUILD)/helium-thread-test
 	$(BUILD)/helium-stream-test
 	$(BUILD)/user-image-test $(BUILD)/user-probe.elf
+	$(LD) --version
+	objdump -p -h $(BUILD)/windows-probe.exe
+	od -Ax -tx1 -N 1024 $(BUILD)/windows-probe.exe
 	$(BUILD)/user-image-test $(BUILD)/windows-probe.exe windows-pe
 	cd third_party/lwip && sha256sum -c SOURCE-SHA256.txt
 	cd third_party/bearssl && sha256sum -c SOURCE-SHA256.txt
