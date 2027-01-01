@@ -47,7 +47,14 @@ flags = ["--target=x86_64-unknown-none-elf", "-std=c++23", "-O2",
 for include in (out, config, libcxx / "include", resource / "include",
                 root / "browser-source/ninja-port/sdk/include"):
     flags += ["-isystem", str(include)]
+# Compile original upstream string.cpp unmodified; only the platform ABI
+# declarations are supplied here. Unused numeric functions must not become
+# callable until their original libc providers are linked.
+flags += ["-ffunction-sections", "-fdata-sections", "-include",
+          str(root / "browser-source/ninja-port/libcxx-string-abi.h")]
 for source, name in ((root / "tests/helium-libcxx-probe.cc", "probe.o"),
-                     (libcxx / "src/algorithm.cpp", "algorithm.o")):
+                     (libcxx / "src/algorithm.cpp", "algorithm.o"),
+                     (libcxx / "src/string.cpp", "string.o"),
+                     (root / "browser-source/ninja-port/libcxx-platform.cc", "platform.o")):
     subprocess.run([clang, *flags, "-c", source, "-o", out / name], check=True)
-print("Genuine Chromium libc++ native objects built (containers and algorithms)")
+print("Genuine Chromium libc++ native objects built (containers, algorithms and string)")
