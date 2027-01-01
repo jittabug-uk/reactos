@@ -1,5 +1,6 @@
 /* Original bounded test export; not Microsoft's ntoskrnl or a driver runtime.
  * The fixture is never activated. x64 UNICODE_STRING has 16-byte layout. */
+#include "user-abi.h"
 .text
 .global RtlInitUnicodeString
 RtlInitUnicodeString:
@@ -21,4 +22,15 @@ store:
     mov %ax,2(%rcx)
     movl $0,4(%rcx)
     mov %rdx,8(%rcx)
+    ret
+
+.global IoCreateDevice
+IoCreateDevice:
+    mov $NINJA_SYS_NT_DEVICE_CREATE,%eax
+    int $0x80
+    ret
+.global IoDeleteDevice
+IoDeleteDevice:
+    mov $NINJA_SYS_NT_DEVICE_DELETE,%eax
+    int $0x80
     ret

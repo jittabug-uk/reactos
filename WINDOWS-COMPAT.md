@@ -386,3 +386,24 @@ An ordinary host executable runs the original assembly under the
 Microsoft x64 ABI (including error cases) independently of the
 PE-staging test. This tests the first DriverEntry ABI, not ring-0
 third-party driver execution, PnP, WDM or KMDF.
+
+## First bounded NT device-object services
+
+The original native driver fixture now imports IoCreateDevice and
+IoDeleteDevice as well as RtlInitUnicodeString. The restricted kernel
+bridge accepts one unnamed FILE_DEVICE_UNKNOWN object, with at most
+64 bytes of extension data, no characteristics/exclusive mode, and a
+checked output slot on the private driver stack. It creates the device
+prefix, links DriverObject.DeviceObject and zeroes the extension.
+A duplicate create returns STATUS_INSUFFICIENT_RESOURCES; deleting
+the exact live device scrubs both object and extension and clears the
+link. The live state is kernel-owned, not inferred from writable fields.
+The reviewed DriverEntry fixture calls create twice and delete once,
+checks the returned object and zero extension, writes a test byte,
+checks status and cleanup. The CPL3 test admits only these three calls
+in order, then checks the object/extension bytes are zero and NTSTATUS
+is zero. Host tests separately exercise the kernel service with invalid
+parameters, output pointers, duplicate creation and incorrect deletion;
+the original assembled DriverEntry also runs against a host stand-in.
+This is a bounded private device-object test, not a general I/O manager,
+device registration, IRPs, PnP, WDM/KMDF, or real hardware driver support.

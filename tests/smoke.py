@@ -160,6 +160,7 @@ with (out/"qemu.log").open("wb") as qlog:
                        "[OK] WIN32 CreateFileW WriteFile ReadFile CloseHandle PRIVATE RAM",
                        "[OK] WINDOWS PE32+ DIR64 RELOCATION RING 3 RETURN 110",
                        "[OK] WINDOWS SYS DriverEntry RING 3 NTSTATUS 0 AND UNLOAD POINTER",
+                       "[OK] WINDOWS SYS IoCreateDevice IoDeleteDevice PRIVATE OBJECT CLEANUP",
                        "[OK] PS/2 KEYBOARD INITIALIZED","[OK] TIMER INTERRUPTS RECEIVED",
                        "[OK] PCI HARDWARE ENUMERATED:","VERIFIED NTFS FORMAT RECIPES: 2",
                        "[OK] HIGH MEMORY ABOVE 4 GiB SELF TEST" if a.memory>=4096 else "NO USABLE RAM ABOVE 4 GiB",

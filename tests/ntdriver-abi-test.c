@@ -30,6 +30,24 @@ _Static_assert(sizeof(struct unicode_string)==16,"unicode size");
 extern uint32_t MS DriverEntry(struct driver_object *,const struct unicode_string *);
 extern void MS RtlInitUnicodeString(struct unicode_string *,const uint16_t *);
 void (MS *__imp_RtlInitUnicodeString)(struct unicode_string *,const uint16_t *)=RtlInitUnicodeString;
+/* Host stand-in for the kernel test service: actual kernel state and
+ * negative paths are separately tested in user-image-test. */
+static uint8_t device[0x150],extension[64];
+static struct driver_object *owner;
+static uint32_t MS host_create(struct driver_object *d,uint32_t bytes,const void *name,uint32_t type,uint32_t chars,uint8_t exclusive,void **out){
+    assert(d&&bytes==32&&!name&&type==0x22&&!chars&&!exclusive&&out);
+    if(owner)return UINT32_C(0xc000009a);
+    memset(device,0,sizeof(device));memset(extension,0,sizeof(extension));
+    device[0]=3;device[0x48]=0x22;
+    memcpy(device+8,&d,8);void *ext=extension;memcpy(device+0x40,&ext,8);
+    owner=d;d->device=device;*out=device;return 0;
+}
+static void MS host_delete(void *p){
+    assert(owner&&p==device&&extension[0]==0x5a);
+    owner->device=0;owner=0;memset(device,0,sizeof(device));memset(extension,0,sizeof(extension));
+}
+uint32_t (MS *__imp_IoCreateDevice)(struct driver_object *,uint32_t,const void *,uint32_t,uint32_t,uint8_t,void **)=host_create;
+void (MS *__imp_IoDeleteDevice)(void *)=host_delete;
 int main(void){
     static const uint8_t mz[]={'M','Z'};
     static const uint16_t path[]={92,82,101,103,105,115,116,114,121,92,77,97,99,104,105,110,101,92,83,121,115,116,101,109,92,78,105,110,106,97,80,114,111,98,101,0};

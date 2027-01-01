@@ -381,3 +381,48 @@ uint64_t user_win_module_call(struct user_syscall_state *s,uint64_t nr,uint64_t 
     for(unsigned i=0;i<4;i++)((uint8_t *)teb)[0x68+i]=(uint8_t)(error>>(8*i));
     return 0;
 }
+
+/* Kernel-owned, single unnamed synthetic device associated only with the
+ * reviewed DriverEntry fixture. No dispatch, hardware or kernel pointers. */
+static void nt_put(uint8_t *p,uint64_t v,unsigned n){
+    for(unsigned i=0;i<n;i++)p[i]=(uint8_t)(v>>(8*i));
+}
+uint64_t user_nt_device_call(struct user_image *im,uint64_t nr,uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t sp){
+    const uint64_t invalid=UINT64_C(0xc000000d),resource=UINT64_C(0xc000009a);
+    if(!im||!im->ready||!im->driver_probe||!im->driver_environment||im->winapi)return invalid;
+    uint64_t pte;const uint8_t *alias;
+    if(!user_image_lookup(im,USER_IMAGE_DRIVER_OBJECT,&pte,&alias)||
+       (pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7))return invalid;
+    uint8_t *page=(uint8_t *)alias;
+    if(nr==NINJA_SYS_NT_DEVICE_CREATE){
+        uint8_t args[24],value[8];
+        if(a!=USER_IMAGE_DRIVER_OBJECT||b>64||c||d!=0x22||
+           sp<im->stack_top-USER_IMAGE_STACK_PAGES*USER_IMAGE_PAGE||sp>im->stack_top-64||
+           !user_copy(im,sp+40,args,24,0)||stack_arg(args)||stack_arg(args+8))return invalid;
+        uint64_t out=stack_arg(args+16);
+        if(out<sp+64||out>im->stack_top-8||
+           (out&7)||!user_range(im,out,8,1))return invalid;
+        if(im->driver_device_live)return resource;
+        /* Device prefix and dedicated extension are kept inside the one
+         * private object page. Kernel state is not inferred from fields. */
+        for(unsigned i=0x500;i<0x740;i++)page[i]=0;
+        uint8_t *dev=page+0x500;
+        nt_put(dev,3,2);nt_put(dev+2,0x150,2);
+        nt_put(dev+8,USER_IMAGE_DRIVER_OBJECT,8);
+        nt_put(dev+0x30,0x80,4); /* DO_DEVICE_INITIALIZING */
+        if(b)nt_put(dev+0x40,USER_IMAGE_DRIVER_EXTENSION,8);
+        nt_put(dev+0x48,0x22,4);dev[0x4c]=1;
+        nt_put(value,USER_IMAGE_DRIVER_DEVICE,8);
+        if(!user_copy(im,out,value,8,1)){
+            for(unsigned i=0x500;i<0x740;i++)page[i]=0;
+            return invalid;
+        }
+        nt_put(page+8,USER_IMAGE_DRIVER_DEVICE,8);
+        im->driver_device_live=1;return 0;
+    }
+    if(nr==NINJA_SYS_NT_DEVICE_DELETE&&a==USER_IMAGE_DRIVER_DEVICE&&im->driver_device_live){
+        for(unsigned i=0x500;i<0x740;i++)page[i]=0;
+        nt_put(page+8,0,8);im->driver_device_live=0;return 0;
+    }
+    return invalid;
+}

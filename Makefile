@@ -132,8 +132,8 @@ $(BUILD)/windows-write-probe.obj: $(BUILD)/windows-write-probe.o
 	objcopy -O pe-x86-64 $< $@
 $(BUILD)/windows-write-probe.exe: $(BUILD)/windows-write-probe.obj $(BUILD)/kernel32.a Makefile
 	$(LD) -mi386pep --image-base 0x140000000 --enable-reloc-section --dynamicbase --nxcompat --build-id=none --file-alignment 0x200 --section-alignment 0x1000 --subsystem console --entry windows_write_entry --no-insert-timestamp -o $@ $(filter %.obj %.a,$^)
-$(BUILD)/windows-ntkernel-probe.o: tests/windows-ntkernel-probe.S | $(BUILD)
-	$(CC) -m64 -ffreestanding -fno-pie -c $< -o $@
+$(BUILD)/windows-ntkernel-probe.o: tests/windows-ntkernel-probe.S src/user-abi.h | $(BUILD)
+	$(CC) -m64 -ffreestanding -fno-pie -Isrc -c $< -o $@
 $(BUILD)/ntoskrnl.exe $(BUILD)/ntoskrnl.a &: $(BUILD)/windows-ntkernel-probe.o Makefile
 	$(LD) $(PE_LINK_FLAGS) --shared --entry 0 --subsystem native --image-base 0x100000080000 --export-all-symbols --out-implib $(BUILD)/ntoskrnl.a -o $(BUILD)/ntoskrnl.exe $<
 $(BUILD)/windows-driver-probe.o: tests/windows-driver-probe.S | $(BUILD)

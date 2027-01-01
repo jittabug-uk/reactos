@@ -21,6 +21,8 @@
 #define USER_IMAGE_WIN_PEB (USER_IMAGE_TLS_BASE+USER_IMAGE_PAGE)
 #define USER_IMAGE_DRIVER_OBJECT USER_IMAGE_TLS_BASE
 #define USER_IMAGE_DRIVER_REGISTRY (USER_IMAGE_TLS_BASE+0x200)
+#define USER_IMAGE_DRIVER_DEVICE (USER_IMAGE_TLS_BASE+0x500)
+#define USER_IMAGE_DRIVER_EXTENSION (USER_IMAGE_TLS_BASE+0x700)
 #define USER_IMAGE_WIN_DLL (USER_IMAGE_BASE+UINT64_C(0x80000))
 #define USER_IMAGE_WIN_EXPORTS 14u
 #define USER_IMAGE_HEAP_CONT UINT16_MAX
@@ -46,7 +48,7 @@ struct user_image {
     unsigned count;
     uint64_t root,entry,stack_top;
     int ready;
-    int winapi,win_environment,driver_probe,driver_environment;
+    int winapi,win_environment,driver_probe,driver_environment,driver_device_live;
     uint64_t win_exports[USER_IMAGE_WIN_EXPORTS];
     uint16_t heap_runs[USER_IMAGE_HEAP_PAGES];
     int heap_failed;

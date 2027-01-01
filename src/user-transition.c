@@ -29,6 +29,8 @@ static struct user_syscall_state syscall_state;
 static struct user_tasks tasks;
 static int tasks_active,winapi_active;
 static unsigned pid_requests;
+static struct user_image *driver_active;
+static unsigned driver_requests;
 static uint64_t cr3(void);
 static _Alignas(16) uint8_t kernel_fx[512];
 static uint64_t read_fs(void){
@@ -52,6 +54,15 @@ static void invalidate(uint64_t va){__asm__ volatile("invlpg (%0)"::"r"(va):"mem
 /* Called only on the dedicated ring-0 entry stack with IF=0. A terminal
  * return preserves the original syscall registers for probe diagnostics. */
 int user_probe_syscall(struct syscall_frame *f){
+    if(driver_active){
+        static const uint64_t seq[]={NINJA_SYS_NT_DEVICE_CREATE,NINJA_SYS_NT_DEVICE_CREATE,NINJA_SYS_NT_DEVICE_DELETE};
+        if(!probe_active||cr3()!=driver_active->root||f->vector!=128||f->error||
+           f->cs!=0x1b||f->ss!=0x23||f->flags&((3u<<12)|(1u<<9)|(1u<<14))||
+           driver_requests>=sizeof(seq)/sizeof(seq[0])||f->rax!=seq[driver_requests])return 1;
+        driver_requests++;
+        f->rax=user_nt_device_call(driver_active,f->rax,f->rcx,f->rdx,f->r8,f->r9,f->rsp);
+        return 0;
+    }
     if(tasks_active){
         if(!probe_active||tasks.current>=USER_TASK_COUNT||
            cr3()!=tasks.task[tasks.current].calls.image->root)return 1;
@@ -455,13 +466,19 @@ int user_transition_driver_test(struct user_image *pe){
     idt[128]=make_gate(user_probe_int,0xee);
     user_syscall_init(&syscall_state,0);
     __asm__ volatile("":::"memory");
+    driver_requests=0;driver_active=pe;
     user_probe_enter_ms(pe->root,pe->entry,pe->stack_top-40,USER_IMAGE_DRIVER_OBJECT,USER_IMAGE_DRIVER_REGISTRY);
+    driver_active=0;
     if(cr3()!=old)return 0;
     idt[128]=old_int;idt[14]=old_pf;idt[13]=old_gp;root[0]=0;
     __asm__ volatile("":::"memory");
     write_efer(efer);__asm__ volatile("mov %0,%%cr2"::"r"(c2):"memory");
-    uint64_t unload=0;for(unsigned i=0;i<8;i++)unload|=(uint64_t)object[0x68+i]<<(8*i);
-    return !probe_active&&read_efer()==efer&&cr3()==old&&
+    uint64_t unload=0;for(unsigned i=0;i<8;i++){
+        unload|=(uint64_t)object[0x68+i]<<(8*i);
+        if(object[8+i])return 0;
+    }
+    for(unsigned i=0x500;i<0x740;i++)if(object[i])return 0;
+    return !probe_active&&driver_requests==3&&!pe->driver_device_live&&read_efer()==efer&&cr3()==old&&
         probe_result.cr3==pe->root&&probe_result.vector==14&&probe_result.error==20&&
         probe_result.rip==sentinel&&probe_result.cr2==sentinel&&probe_result.cs==0x1b&&
         probe_result.rsp==pe->stack_top-32&&probe_result.rax==0&&

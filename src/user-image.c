@@ -504,8 +504,8 @@ int user_image_stage_winapi_pair(struct user_image *s,const uint8_t *exe,size_t 
  * no device or IRQ access, and no route to native/user task activation. */
 int user_image_stage_ntdriver_pair(struct user_image *s,const uint8_t *exe,size_t en,
         const uint8_t *dll,size_t dn,const struct user_allocator *a){
-    static const char *const symbols[]={"RtlInitUnicodeString"};
-    if(!stage_pe_named_pair(s,exe,en,dll,dn,a,"ntoskrnl.exe",symbols,1,1,1))return 0;
+    static const char *const symbols[]={"RtlInitUnicodeString","IoCreateDevice","IoDeleteDevice"};
+    if(!stage_pe_named_pair(s,exe,en,dll,dn,a,"ntoskrnl.exe",symbols,3,1,1))return 0;
     s->driver_probe=1;return 1;
 }
 uint64_t user_image_win_export(const struct user_image *s,const char *name){

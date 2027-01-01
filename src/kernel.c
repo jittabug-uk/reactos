@@ -2236,6 +2236,7 @@ static void initialize_memory(const uint8_t *mbi,uint32_t total,const uint8_t *m
         logstr("[OK] WIN32 CreateFileW WriteFile ReadFile CloseHandle PRIVATE RAM\n");
         logstr("[OK] WINDOWS PE32+ DIR64 RELOCATION RING 3 RETURN 110\n");
         logstr("[OK] WINDOWS SYS DriverEntry RING 3 NTSTATUS 0 AND UNLOAD POINTER\n");
+        logstr("[OK] WINDOWS SYS IoCreateDevice IoDeleteDevice PRIVATE OBJECT CLEANUP\n");
         if(!vm_mmio_slots_test())panic("MMIO SLOT ISOLATION SELF TEST FAILED");
         logstr("[OK] MMIO SLOT ISOLATION SELF TEST\n");
     }
