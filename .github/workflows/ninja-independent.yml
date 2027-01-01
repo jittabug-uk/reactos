@@ -243,3 +243,41 @@ jobs:
           path: diagnostics/
           retention-days: 30
 
+  helium-upstream:
+    # This is an actual upstream-library gate, separate from the normal
+    # prototype SDK and ISO. Do not claim Helium itself is built by it.
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Ninja-OS-independent-v0.23-dev
+          path: upstream-boot-inputs
+      - name: Install cross-build and native boot tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc g++ binutils make python3 curl git xz-utils libssl-dev grub-pc-bin grub-efi-amd64-bin grub-common grub2-common xorriso mtools qemu-system-x86 dosfstools ntfs-3g
+      - name: Obtain exact Chromium runtime sources and verified Clang
+        run: bash browser-source/ninja-port/provision-upstream.sh "$RUNNER_TEMP/ninja-upstream"
+      - name: Build and execute genuine libc++ target objects
+        run: |
+          make -j2 helium-libcxx-test HELIUM_LIBCXX_TREE="$RUNNER_TEMP/ninja-upstream/chromium" HELIUM_CLANGXX="$RUNNER_TEMP/ninja-upstream/clang/bin/clang++"
+          test -s build/kernel-libcxx.elf
+          test -s build/user-probe-libcxx.elf
+      - name: Boot kernel containing genuine libc++ ring-3 fixture
+        run: |
+          python3 tests/make-iso.py build/kernel-libcxx.elf build/helium-libcxx-test.iso normal upstream-boot-inputs/ntfs-small.ntr upstream-boot-inputs/ntfs-acer.ntr upstream-boot-inputs/boot.nbr
+          python3 tests/smoke.py build/helium-libcxx-test.iso bios normal 4096 helium-diagnostics
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Ninja-OS-genuine-libcxx-test-diagnostics
+          path: |
+            helium-diagnostics/
+            build/kernel-libcxx.elf
+            build/user-probe-libcxx.elf
+            ${{ runner.temp }}/ninja-upstream/revisions.txt
+            ${{ runner.temp }}/ninja-upstream/compiler-version.txt
+          retention-days: 30

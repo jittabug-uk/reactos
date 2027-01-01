@@ -493,3 +493,21 @@ temporary bytes and descriptors have been reclaimed. This is a private
 volatile RAM namespace, not an on-disk filesystem, directory API or
 full C++ filesystem/iostream port. File permissions are process-private,
 not a general POSIX mode/ownership implementation.
+
+## Reproducible genuine upstream library CI
+
+The independent-kernel workflow includes a separate helium-upstream job.
+It obtains only the original Chromium-pinned libc++, libc++abi, libunwind
+and LLVM libc source repositories at exact DEPS revisions. It verifies
+Chromium's configuration SHA-256 and the matching 58,862,184-byte Clang
+package SHA-256 and revision before running the existing
+helium-libcxx-test target, then boots the alternate kernel in QEMU with
+the same tested ISO fixtures. Source licenses remain in the original
+checkouts. There is no upload of the downloaded third-party compiler.
+Regular release ISO and existing tests are unchanged.
+
+The currently linked upstream subset still tests containers and algorithms;
+libc++abi, libunwind and LLVM libc are provisioned for subsequent integration,
+not yet linked. Neither the complete hosted runtime, full std::string nor
+Helium browser is claimed by this gate. Any download, compilation or boot
+failure fails this job independently; it is not silently treated as success.
