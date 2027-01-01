@@ -156,6 +156,7 @@ with (out/"qemu.log").open("wb") as qlog:
                        "[OK] WIN32 MULTI IMPORT PID TID ExitProcess STATUS 514",
                        "[OK] WIN32 X64 GS TEB PEB PID TID STACK",
                        "[OK] WIN32 PEB MODULE LIST AND UTF16 PROCESS PARAMETERS",
+                       "[OK] WIN32 TWO DLL IMPORTS NTDLL DYNAMIC EXPORT AND THREE MODULE PEB",
                        "[OK] WIN32 VirtualAlloc VirtualFree GetLastError RW NX ZERO REUSE",
                        "[OK] WIN32 CreateFileW WriteFile ReadFile CloseHandle PRIVATE RAM",
                        "[OK] WINDOWS PE32+ DIR64 RELOCATION RING 3 RETURN 110",

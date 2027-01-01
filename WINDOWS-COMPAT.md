@@ -470,3 +470,30 @@ Windows 11 x64 apps and drivers remain the primary target. Run locally
 validated related changes as integration batches, retain complete CI
 gates, and prepare subsequent changes off the active branch. A passing
 development ISO is not a Windows-11-compatible release.
+
+## Two-module Windows execution and dynamic discovery checkpoint
+
+The existing dual DLL fixture now initializes a bounded three-entry
+InMemoryOrder module list (EXE, Kernel32, NTDLL) in the private PEB, with
+UTF-16 paths and mapped module bases. The fixed NTDLL base is admitted
+only for an image with both validated modules and a completed process
+environment; native thread admission remains refused. GetModuleHandleW
+recognizes the NTDLL basename case-insensitively and GetProcAddress
+resolves the already validated NTDLL named export from kernel-owned
+metadata, not the writable PEB. Existing Kernel32 dynamic exports remain
+available. The host checks the complete doubly-linked list, actual
+IATs, dynamic lookup, malicious PEB edits, wrong module/ordinal/pointer
+and previous rollback cases.
+
+The QEMU-only boot fixture uses both independently linked PE DLLs,
+reads the third module from the actual GS-relative PEB, calls
+RtlInitUnicodeString through the IAT and then through an address obtained
+with GetModuleHandleW and GetProcAddress, compares results, queries the
+actual PID matching the TEB, and calls ExitProcess with status 0x4e54.
+The separate controlled transition verifies four ordered kernel calls,
+restores GS, EFER, CR2, IDT and CR3, and discards all pages. Both normal and
+upstream kernel fixture builds embed the new PE files. Host regression
+and changed freestanding objects pass; QEMU execution must be confirmed
+by CI before claiming success. This is still an original reviewed test
+fixture, not an external Windows application, general NTDLL, arbitrary
+DLL loads, recursive module dependencies, full loader lifecycle or SEH.

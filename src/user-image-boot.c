@@ -9,6 +9,7 @@ extern const uint8_t windows_api_start[],windows_api_end[],windows_kernel32_star
 extern const uint8_t windows_lifecycle_start[],windows_lifecycle_end[];
 extern const uint8_t windows_reloc_start[],windows_reloc_end[];
 extern const uint8_t windows_driver_start[],windows_driver_end[],windows_ntkernel_start[],windows_ntkernel_end[];
+extern const uint8_t windows_dual_start[],windows_dual_end[],windows_ntdll_start[],windows_ntdll_end[];
 static struct user_image image,other,windows,linked,api[2],lifecycle,reloc;
 static int allocate(void *ctx,struct user_frame *out){
     (void)ctx;uint64_t pa=pmm_alloc_range(0,PMM_LOW_LIMIT);
@@ -67,6 +68,16 @@ int user_image_boot_test(void){
             (size_t)((uintptr_t)windows_driver_end-(uintptr_t)windows_driver_start),
             windows_ntkernel_start,(size_t)((uintptr_t)windows_ntkernel_end-(uintptr_t)windows_ntkernel_start),&a)&&
             user_image_driver_environment(&reloc)&&user_transition_driver_test(&reloc);
+        __asm__ volatile("mov %%cr3,%0":"=r"(new_cr3));
+        if(old_cr3!=new_cr3)return 0;
+        if(!user_image_discard(&reloc))good=0;
+    }
+    if(good){
+        good=user_image_stage_winapi_dual(&reloc,windows_dual_start,
+            (size_t)((uintptr_t)windows_dual_end-(uintptr_t)windows_dual_start),
+            windows_kernel32_start,(size_t)((uintptr_t)windows_kernel32_end-(uintptr_t)windows_kernel32_start),
+            windows_ntdll_start,(size_t)((uintptr_t)windows_ntdll_end-(uintptr_t)windows_ntdll_start),&a)&&
+            user_transition_dual_test(&api[0],&reloc);
         __asm__ volatile("mov %%cr3,%0":"=r"(new_cr3));
         if(old_cr3!=new_cr3)return 0;
         if(!user_image_discard(&reloc))good=0;

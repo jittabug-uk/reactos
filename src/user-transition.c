@@ -76,8 +76,9 @@ int user_probe_syscall(struct syscall_frame *f){
             static const uint64_t pid_sequence[]={NINJA_SYS_GETPID};
             static const uint64_t disk_sequence[]={NINJA_SYS_WIN_CREATE,NINJA_SYS_WIN_READ,NINJA_SYS_WIN_READ,NINJA_SYS_WIN_CLOSE,NINJA_SYS_EXIT};
             static const uint64_t write_sequence[]={NINJA_SYS_WIN_CREATE,NINJA_SYS_WIN_WRITE,NINJA_SYS_WIN_CLOSE,NINJA_SYS_EXIT};
-            unsigned count=winapi_active==4?4u:winapi_active==3?5u:winapi_active==2?sizeof(sequence)/sizeof(sequence[0]):1u;
-            const uint64_t *seq=winapi_active==4?write_sequence:winapi_active==3?disk_sequence:winapi_active==2?sequence:pid_sequence;
+            static const uint64_t dual_sequence[]={NINJA_SYS_WIN_MODULE,NINJA_SYS_WIN_PROC,NINJA_SYS_GETPID,NINJA_SYS_EXIT};
+            unsigned count=winapi_active==5?4u:winapi_active==4?4u:winapi_active==3?5u:winapi_active==2?sizeof(sequence)/sizeof(sequence[0]):1u;
+            const uint64_t *seq=winapi_active==5?dual_sequence:winapi_active==4?write_sequence:winapi_active==3?disk_sequence:winapi_active==2?sequence:pid_sequence;
             if(pid_requests>=count||f->rax!=seq[pid_requests])return 1;
             pid_requests++;
         }
@@ -518,7 +519,7 @@ int user_transition_driver_test(struct user_image *pe){
  * caller supplies a read-only snapshot or receives captured RAM output,
  * never a device callback.
  * The early boot test has already installed the persistent TSS/GDT. */
-int user_transition_disk_test(struct user_image *dormant,struct user_image *pe,const uint8_t *data,unsigned length,uint32_t expected,uint8_t *output,unsigned *out_len){
+static int transition_win_test(struct user_image *dormant,struct user_image *pe,const uint8_t *data,unsigned length,uint32_t expected,uint8_t *output,unsigned *out_len,int dual){
     int writing=output&&out_len;
     if(writing)*out_len=0;
     uint64_t flags,old=cr3(),c2;
@@ -526,11 +527,15 @@ int user_transition_disk_test(struct user_image *dormant,struct user_image *pe,c
     __asm__ volatile("mov %%cr2,%0":"=r"(c2));
     if(!installed||probe_active||(flags&(1u<<9))||old!=(uintptr_t)pml4||
        !pe||!pe->ready||!pe->count||pe->root==old||pe->frames[0].phys!=pe->root||
-       !user_tasks_init(&tasks,dormant,pe))return 0;
-    if(!user_image_win_environment(pe,tasks.task[1].pid,tasks.task[1].tid,
+       !!pe->win_multi!=!!dual)return 0;
+    if(dual){
+        if(!user_image_win_environment(pe,2,2,"C:\\Ninja\\windows-dual-probe.exe","windows-dual-probe.exe"))return 0;
+    }
+    if(!user_tasks_init(&tasks,dormant,pe))return 0;
+    if(!dual&&(!user_image_win_environment(pe,tasks.task[1].pid,tasks.task[1].tid,
         writing?"C:\\Ninja\\windows-write-probe.exe":"C:\\Ninja\\windows-storage-probe.exe",
         writing?"windows-write-probe.exe":"windows-storage-probe.exe")||
-       (!writing&&!user_files_seed_readonly(&tasks.win_files[1],data,length)))return 0;
+       (!writing&&!user_files_seed_readonly(&tasks.win_files[1],data,length))))return 0;
     uint64_t *root=(uint64_t *)pe->frames[0].bytes;
     for(unsigned i=0;i<512;i++)if((i==32)!=!!root[i])return 0;
     if((root[32]&7)!=7||(pml4[0]&7)!=3)return 0;
@@ -547,12 +552,12 @@ int user_transition_disk_test(struct user_image *dormant,struct user_image *pe,c
     idt[13]=make_gate(user_probe_gp,0x8e);idt[14]=make_gate(user_probe_pf,0x8e);
     idt[128]=make_gate(user_probe_int,0xee);
     tasks.current=1;tasks.task[0].state=TASK_EXITED;tasks.task[1].state=TASK_RUNNING;
-    stage=14;mode_attempt=writing?16:15;tasks_active=1;winapi_active=writing?4:3;pid_requests=0;
+    stage=dual?16:14;mode_attempt=dual?20:writing?16:15;tasks_active=1;winapi_active=dual?5:writing?4:3;pid_requests=0;
     write_gs(USER_IMAGE_WIN_TEB);
     user_probe_enter(pe->root,pe->entry,pe->stack_top-40,0);
     write_gs(gs);tasks_active=winapi_active=0;
     if(cr3()!=old)return 0;
-    int good=!probe_active&&pid_requests==(writing?4u:5u)&&probe_result.cs==0x1b&&probe_result.vector==128&&
+    int good=!probe_active&&pid_requests==((dual||writing)?4u:5u)&&probe_result.cs==0x1b&&probe_result.vector==128&&
         probe_result.error==0&&probe_result.cr3==pe->root&&probe_result.rax==NINJA_SYS_EXIT&&
         probe_result.rdi==expected&&tasks.task[1].state==TASK_EXITED&&
         tasks.task[1].calls.exit_status==expected&&!tasks.win_files[1].handle[0].id;
@@ -569,4 +574,11 @@ int user_transition_disk_test(struct user_image *dormant,struct user_image *pe,c
     }
     tasks=(struct user_tasks){0};
     return good;
+}
+
+int user_transition_disk_test(struct user_image *dormant,struct user_image *pe,const uint8_t *data,unsigned length,uint32_t expected,uint8_t *output,unsigned *out_len){
+    return transition_win_test(dormant,pe,data,length,expected,output,out_len,0);
+}
+int user_transition_dual_test(struct user_image *dormant,struct user_image *pe){
+    return transition_win_test(dormant,pe,0,0,0x4e54,0,0,1);
 }

@@ -2,7 +2,7 @@
 
 static int frame_valid(const struct user_image *im,const struct syscall_frame *f,uint64_t top){
     uint64_t pte;const uint8_t *alias;
-    return im&&im->ready&&!im->driver_probe&&!im->win_multi&&f&&f->vector==128&&!f->error&&
+    return im&&im->ready&&!im->driver_probe&&(!im->win_multi||im->win_environment)&&f&&f->vector==128&&!f->error&&
         f->cs==0x1b&&f->ss==0x23&&
         f->rsp>=top-USER_IMAGE_STACK_PAGES*USER_IMAGE_PAGE&&
         f->rsp<=top&&
@@ -81,7 +81,7 @@ static int64_t start_thread(struct user_tasks *t,const struct syscall_frame *f){
     return (int64_t)q.tid;
 }
 int user_tasks_init(struct user_tasks *t,struct user_image *a,struct user_image *b){
-    if(!t||!a||!b||a==b||!a->ready||!b->ready||a->driver_probe||b->driver_probe||a->win_multi||b->win_multi||!a->root||!b->root||
+    if(!t||!a||!b||a==b||!a->ready||!b->ready||a->driver_probe||b->driver_probe||(a->win_multi&&!a->win_environment)||(b->win_multi&&!b->win_environment)||!a->root||!b->root||
        a->root==b->root||!a->count||!b->count||
        a->count>USER_IMAGE_MAX_FRAMES||b->count>USER_IMAGE_MAX_FRAMES)return 0;
     /* Refuse shared allocator frames, even when the roots differ. */

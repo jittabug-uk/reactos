@@ -351,16 +351,18 @@ uint64_t user_win_module_call(struct user_syscall_state *s,uint64_t nr,uint64_t 
     unsigned error=126; /* ERROR_MOD_NOT_FOUND */
     if(nr==NINJA_SYS_WIN_MODULE){
         if(!a)return USER_IMAGE_BASE;
-        static const char name[]="kernel32.dll";
-        unsigned i;
-        for(i=0;i<sizeof(name);i++){
-            uint8_t w[2];
-            if(a>UINT64_MAX-2*i||!user_copy(im,a+2*i,w,2,0)){error=998;break;}
-            unsigned c=w[0];if(c>='A'&&c<='Z')c+=32;
-            if(w[1]||c!=(uint8_t)name[i])break;
+        static const char *const names[]={"kernel32.dll","ntdll.dll"};
+        for(unsigned m=0;m<(im->win_multi?2u:1u);m++){
+            const char *name=names[m];unsigned i;
+            for(i=0;;i++){
+                uint8_t w[2];
+                if(a>UINT64_MAX-2*i||!user_copy(im,a+2*i,w,2,0)){error=998;break;}
+                unsigned c=w[0];if(c>='A'&&c<='Z')c+=32;
+                if(w[1]||c!=(uint8_t)name[i])break;
+                if(!c)return m?USER_IMAGE_WIN_DLL2:USER_IMAGE_WIN_DLL;
+            }
         }
-        if(i==sizeof(name))return USER_IMAGE_WIN_DLL;
-    }else if(nr==NINJA_SYS_WIN_PROC&&a==USER_IMAGE_WIN_DLL){
+    }else if(nr==NINJA_SYS_WIN_PROC&&(a==USER_IMAGE_WIN_DLL||(im->win_multi&&a==USER_IMAGE_WIN_DLL2))){
         error=127; /* ERROR_PROC_NOT_FOUND: including unsupported ordinal lookups */
         if(b>65535){
             char name[64];unsigned i;
@@ -369,7 +371,7 @@ uint64_t user_win_module_call(struct user_syscall_state *s,uint64_t nr,uint64_t 
                 if(b>UINT64_MAX-i||!user_copy(im,b+i,&c,1,0)){error=998;break;}
                 name[i]=(char)c;
                 if(!c){
-                    uint64_t address=user_image_win_export(im,name);
+                    uint64_t address=a==USER_IMAGE_WIN_DLL2?user_image_win_nt_export(im,name):user_image_win_export(im,name);
                     const uint8_t *code;
                     if(address&&user_image_lookup(im,address,&pte,&code)&&
                        (pte&(USER_IMAGE_PTE_NX|7))==5)return address;

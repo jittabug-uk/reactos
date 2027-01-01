@@ -559,7 +559,9 @@ int user_image_stage_winapi_dual(struct user_image *s,const uint8_t *exe,size_t 
     }
     for(unsigned j=0;j<all.count;j++)for(unsigned i=0;i<8;i++)
         ((uint8_t *)alias[j])[i]=(uint8_t)(all.target[j]>>(8*i));
-    /* Dormant until a matching three-module PEB and runtime exist. */
+    for(unsigned i=0;i<USER_IMAGE_WIN_EXPORTS;i++)s->win_exports[i]=kb.exports[i];
+    s->win_nt_export=nb.exports[0];
+    /* Still dormant until the matching three-module PEB is initialized. */
     s->winapi=1;s->win_multi=1;return 1;
 }
 /* Driver format admission is deliberately dormant, with no kernel mappings,
@@ -578,6 +580,12 @@ uint64_t user_image_win_export(const struct user_image *s,const char *name){
         if(!name[j]&&!win_symbols[i][j])return s->win_exports[i];
     }
     return 0;
+}
+uint64_t user_image_win_nt_export(const struct user_image *s,const char *name){
+    static const char symbol[]="RtlInitUnicodeString";
+    if(!s||!s->ready||!s->win_environment||!s->win_multi||!name)return 0;
+    unsigned i=0;while(name[i]&&name[i]==symbol[i])i++;
+    return !name[i]&&!symbol[i]?s->win_nt_export:0;
 }
 /* Windows x64 TEB/PEB prefixes only, not complete Windows structures.
  * Reuse the two reserved RW/NX pages exclusively in a private Win32 image.
@@ -638,16 +646,19 @@ int user_image_driver_environment(struct user_image *s){
 }
 int user_image_win_environment(struct user_image *s,uint64_t pid,uint64_t tid,
                                const char *path,const char *command_line){
-    if(!s||!s->ready||!s->winapi||s->win_multi||s->win_environment||!pid||!tid||
+    if(!s||!s->ready||!s->winapi||s->win_environment||!pid||!tid||
        pid>UINT32_MAX||tid>UINT32_MAX||s->stack_top!=USER_IMAGE_LIMIT)return 0;
     unsigned path_len=win_string_len(path),cmd_len=win_string_len(command_line);
     static const char dll_path[]="C:\\Ninja\\kernel32.dll";
+    static const char nt_path[]="C:\\Ninja\\ntdll.dll";
     if(!path_len||!cmd_len)return 0;
     uint64_t pte;const uint8_t *teb,*peb,*module;
     if(!user_image_lookup(s,USER_IMAGE_BASE,&pte,&module)||
        (pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|5)||le(module,2)!=0x5a4d||
        !user_image_lookup(s,PE_DLL_BASE,&pte,&module)||
        (pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|5)||le(module,2)!=0x5a4d)return 0;
+    if(s->win_multi&&(!user_image_lookup(s,USER_IMAGE_WIN_DLL2,&pte,&module)||
+       (pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|5)||le(module,2)!=0x5a4d))return 0;
     if(!user_image_lookup(s,USER_IMAGE_WIN_TEB,&pte,&teb)||
        (pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7)||
        !user_image_lookup(s,USER_IMAGE_WIN_PEB,&pte,&peb)||
@@ -666,9 +677,14 @@ int user_image_win_environment(struct user_image *s,uint64_t pid,uint64_t tid,
     put64(page+0x18,USER_IMAGE_WIN_PEB+0x100);
     put64(page+0x20,USER_IMAGE_WIN_PEB+0x400);
     page[0x100]=0x58;page[0x104]=1;
-    win_list_link(page,0x120,0x210,0x310);
+    win_list_link(page,0x120,0x210,s->win_multi?0xa10:0x310);
     win_list_link(page,0x210,0x310,0x120);
-    win_list_link(page,0x310,0x120,0x210);
+    win_list_link(page,0x310,s->win_multi?0xa10:0x120,0x210);
+    if(s->win_multi){
+        win_list_link(page,0xa10,0x120,0x310);
+        put64(page+0xa30,USER_IMAGE_WIN_DLL2);
+        win_unicode(page,0xa48,0xb00,nt_path,sizeof(nt_path)-1);
+    }
     put64(page+0x230,USER_IMAGE_BASE);
     put64(page+0x330,PE_DLL_BASE);
     win_unicode(page,0x248,0x600,path,path_len);

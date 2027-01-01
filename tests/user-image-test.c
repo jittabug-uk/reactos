@@ -582,10 +582,39 @@ static int test_windows_dual(uint8_t *f,uint8_t *bad,size_t n,const char *kp,con
     static struct user_tasks tasks;
     assert(!user_threads_init(&tasks,&image));
     assert(!user_thread_session_init(&tasks,&image));
-    assert(rd(lookup(USER_IMAGE_BASE+kslot,USER_IMAGE_PTE_NX|5),8)==USER_IMAGE_WIN_DLL+fixture_export(k,ke,"GetCurrentProcessId"));
+    size_t kl=file_rva(f,rd(f+desc,4));
+    unsigned kc=0;
+    for(;rd(f+kl+8*kc,8);kc++){
+        const char *name=(const char *)f+file_rva(f,rd(f+kl+8*kc,8)+2);
+        assert(rd(lookup(USER_IMAGE_BASE+kslot+8*kc,USER_IMAGE_PTE_NX|5),8)==USER_IMAGE_WIN_DLL+fixture_export(k,ke,name));
+    }
+    assert(kc==4);
     assert(rd(lookup(USER_IMAGE_BASE+nslot,USER_IMAGE_PTE_NX|5),8)==USER_IMAGE_WIN_DLL2+fixture_export(nt,ne,"RtlInitUnicodeString"));
     assert(lookup(USER_IMAGE_WIN_DLL2,USER_IMAGE_PTE_NX|5)[0]=='M');
-    assert(!user_image_win_environment(&image,1,1,"C:\\Ninja","test"));
+    assert(user_image_win_environment(&image,2,2,"C:\\Ninja","test"));
+    assert(user_task_frame_valid(&image,&frame));
+    assert(!user_threads_init(&tasks,&image));
+    const uint8_t *peb=lookup(USER_IMAGE_WIN_PEB,USER_IMAGE_PTE_NX|7);
+    assert(rd(peb+0x120,8)==USER_IMAGE_WIN_PEB+0x210&&rd(peb+0x128,8)==USER_IMAGE_WIN_PEB+0xa10);
+    assert(rd(peb+0x210,8)==USER_IMAGE_WIN_PEB+0x310&&rd(peb+0x218,8)==USER_IMAGE_WIN_PEB+0x120);
+    assert(rd(peb+0x310,8)==USER_IMAGE_WIN_PEB+0xa10&&rd(peb+0x318,8)==USER_IMAGE_WIN_PEB+0x210);
+    assert(rd(peb+0xa10,8)==USER_IMAGE_WIN_PEB+0x120&&rd(peb+0xa18,8)==USER_IMAGE_WIN_PEB+0x310);
+    assert(rd(peb+0xa30,8)==USER_IMAGE_WIN_DLL2&&rd(peb+0xa50,8)==USER_IMAGE_WIN_PEB+0xb00);
+    assert(!user_image_win_environment(&image,2,2,"x","x"));
+    struct user_syscall_state calls;user_syscall_init(&calls,&image);
+    uint64_t addr=image.stack_top-256;
+    uint8_t *scratch=(uint8_t *)lookup(addr,USER_IMAGE_PTE_NX|7);
+    const char mod[]="NTDLL.DLL",sym[]="RtlInitUnicodeString";
+    for(unsigned i=0;i<sizeof(mod);i++)scratch[i*2]=(uint8_t)mod[i];
+    memcpy(scratch+32,sym,sizeof(sym));
+    assert(user_win_module_call(&calls,NINJA_SYS_WIN_MODULE,addr,0)==USER_IMAGE_WIN_DLL2);
+    uint64_t target=USER_IMAGE_WIN_DLL2+fixture_export(nt,ne,sym);
+    assert(user_win_module_call(&calls,NINJA_SYS_WIN_PROC,USER_IMAGE_WIN_DLL2,addr+32)==target);
+    wr((uint8_t *)peb+0xa30,0,8); /* writable PEB is not authoritative */
+    assert(user_win_module_call(&calls,NINJA_SYS_WIN_PROC,USER_IMAGE_WIN_DLL2,addr+32)==target);
+    assert(!user_win_module_call(&calls,NINJA_SYS_WIN_PROC,USER_IMAGE_WIN_DLL2,1));
+    assert(!user_win_module_call(&calls,NINJA_SYS_WIN_PROC,USER_IMAGE_WIN_DLL,addr+32));
+    assert(!user_win_module_call(&calls,NINJA_SYS_WIN_MODULE,USER_IMAGE_LIMIT,0));
     assert(user_image_discard(&image));
     for(unsigned i=0;i<frames;i++){
         reset(i);assert(!user_image_stage_winapi_dual(&image,f,n,k,kn,nt,nn,&a));
@@ -605,7 +634,7 @@ static int test_windows_dual(uint8_t *f,uint8_t *bad,size_t n,const char *kp,con
 #undef BAD_DUAL
     reset(N);assert(!user_image_stage_winapi_pair(&image,f,n,k,kn,&a)&&!pool.calls);
     reset(N);assert(!user_image_stage_winapi_dual(&image,f,n,k,kn,k,kn,&a)&&!pool.calls);
-    free(k);free(nt);puts("PASS: two genuine PE import descriptors, separate RX DLLs, checked IATs and atomic rollback; dormant only");return 0;
+    free(k);free(nt);puts("PASS: two genuine PE import descriptors, separate RX DLLs, checked IATs, three-module PEB, dynamic NTDLL resolution and rollback");return 0;
 }
 int main(int argc,char **argv){
     assert((argc==5&&!strcmp(argv[2],"windows-dual"))||argc==2||(argc==3&&(!strcmp(argv[2],"sdk-rodata")||!strcmp(argv[2],"windows-pe")||!strcmp(argv[2],"windows-reloc")))||

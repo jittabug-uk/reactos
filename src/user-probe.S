@@ -48,4 +48,11 @@ windows_driver_end:
 windows_ntkernel_start:
 .incbin "build/ntoskrnl.exe"
 windows_ntkernel_end:
+.global windows_dual_start,windows_dual_end,windows_ntdll_start,windows_ntdll_end
+windows_dual_start:
+.incbin "build/windows-dual-probe.exe"
+windows_dual_end:
+windows_ntdll_start:
+.incbin "build/ntdll.dll"
+windows_ntdll_end:
 .section .note.GNU-stack,"",@progbits
