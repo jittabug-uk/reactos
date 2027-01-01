@@ -1,0 +1,41 @@
+#define _GNU_SOURCE
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <asm/prctl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#define MS __attribute__((ms_abi))
+#define MODULE UINT64_C(0x1000000c0000)
+struct unicode_string {uint16_t length,maximum;uint32_t padding;const uint16_t *buffer;};
+extern int MS NinjaDllEntry(uint64_t,unsigned,uint64_t);
+extern void MS RtlInitUnicodeString(struct unicode_string *,const uint16_t *);
+
+int main(void){
+    unsigned long old_gs;
+    uint64_t teb[16]={0},peb[4]={0};
+    uint64_t reserved=(uintptr_t)peb;
+    teb[12]=reserved;
+    assert(syscall(SYS_arch_prctl,ARCH_GET_GS,&old_gs)==0);
+    assert(syscall(SYS_arch_prctl,ARCH_SET_GS,teb)==0);
+    const uint16_t value[]={'N','T',0};
+    struct unicode_string result={1,1,1,value};
+    RtlInitUnicodeString(&result,value);
+    assert(!result.length&&!result.maximum&&!result.buffer&&!result.padding);
+    assert(!NinjaDllEntry(MODULE,0,reserved));
+    assert(!NinjaDllEntry(MODULE+1,1,reserved));
+    assert(!NinjaDllEntry(MODULE,1,0));
+    assert(!NinjaDllEntry(MODULE,1,reserved+1));
+    assert(!NinjaDllEntry(MODULE,2,reserved));
+    assert(NinjaDllEntry(MODULE,1,reserved)==1);
+    assert(!NinjaDllEntry(MODULE,1,reserved));
+    RtlInitUnicodeString(&result,value);
+    assert(result.length==4&&result.maximum==6&&result.buffer==value&&!result.padding);
+    assert(NinjaDllEntry(MODULE,0,reserved)==1);
+    assert(!NinjaDllEntry(MODULE,0,reserved));
+    RtlInitUnicodeString(&result,value);
+    assert(!result.length&&!result.maximum&&!result.buffer&&!result.padding);
+    assert(syscall(SYS_arch_prctl,ARCH_SET_GS,old_gs)==0);
+    puts("PASS: original NTDLL Microsoft x64 attach, detach, GS context and initialization state");
+}

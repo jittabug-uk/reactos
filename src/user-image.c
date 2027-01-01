@@ -66,6 +66,7 @@ static int make_pe_plan(const uint8_t *f,size_t n,struct plan *p,
     int is_dll=kind==PE_DLL||kind==PE_DRIVER_DLL||kind==PE_DLL2||kind==PE_DLL_RELOC||kind==PE_DLL2_RELOC;
     int reloc=kind==PE_RELOC||kind==PE_IMPORT_RELOC||kind==PE_DRIVER_RELOC||kind==PE_DLL_RELOC||kind==PE_DLL2_RELOC;
     int imports=kind==PE_IMPORT||kind==PE_IMPORT_RELOC||kind==PE_DRIVER_RELOC;
+    int dll_entry=kind==PE_DLL2_RELOC; /* Reviewed dual-module DLL lifecycle only. */
     if(!f||n<64||n>MAX_FILE||le(f,2)!=0x5a4d)return 0;
     uint64_t pe=le(f+60,4);
     if(pe<64||!span(pe,24,n)||le(f+pe,4)!=0x4550||le(f+pe+4,2)!=0x8664)return 0;
@@ -90,7 +91,7 @@ static int make_pe_plan(const uint8_t *f,size_t n,struct plan *p,
        fa<512||fa>4096||(fa&(fa-1))||!size||size%USER_IMAGE_PAGE||
        size>USER_IMAGE_MAX_PAGES*USER_IMAGE_PAGE||size>limit-base||
        !headers||headers>USER_IMAGE_PAGE||headers%fa||headers<sections+40u*count||headers>n||
-       (is_dll?entry!=0:(entry<USER_IMAGE_PAGE||entry>=size))||
+       (is_dll?(!dll_entry&&entry!=0)||(entry&&(entry<USER_IMAGE_PAGE||entry>=size)):(entry<USER_IMAGE_PAGE||entry>=size))||
        le(o+68,2)!=(driver?1u:3u)||!(le(o+70,2)&0x100)||
        le(o+108,4)!=16)return 0;
     for(unsigned i=0;i<16;i++){
@@ -134,7 +135,7 @@ static int make_pe_plan(const uint8_t *f,size_t n,struct plan *p,
             if(raw&&l->filesz&&off<l->offset+l->filesz&&l->offset<off+raw)return 0;
         }
         p->load[p->count++]=(struct load){base+rva,off,raw,vs,base+end,flags};
-        if((flags&PF_X)&&(is_dll||(entry>=rva&&entry-rva<vs&&entry-rva<raw)))found=1;
+        if((flags&PF_X)&&((is_dll&&!entry)||(entry>=rva&&entry-rva<vs&&entry-rva<raw)))found=1;
     }
     return found;
 }
@@ -531,7 +532,7 @@ int user_image_stage_winapi_pair(struct user_image *s,const uint8_t *exe,size_t 
 }
 /* Bounded two-module import graph. All writable-through-kernel IAT slots
  * must be disjoint from BOTH modules' lookup tables, names and descriptors.
- * No recursive dependency loading or DLL initialization yet. */
+ * No recursive dependency loading; only the reviewed second DLL may have an entry. */
 static int pe_disjoint_metadata(const struct pe_bindings *a,const struct pe_bindings *b){
     const uint64_t ar[]={a->iat_r,a->ilt_r,a->module_r},az[]={a->table_bytes,a->table_bytes,a->module_bytes};
     const uint64_t br[]={b->iat_r,b->ilt_r,b->module_r},bz[]={b->table_bytes,b->table_bytes,b->module_bytes};
@@ -586,6 +587,7 @@ int user_image_stage_winapi_dual(struct user_image *s,const uint8_t *exe,size_t 
         ((uint8_t *)alias[j])[i]=(uint8_t)(all.target[j]>>(8*i));
     for(unsigned i=0;i<USER_IMAGE_WIN_EXPORTS;i++)s->win_exports[i]=kb.exports[i];
     s->win_nt_export=nb.exports[0];
+    s->win_nt_dll_entry=np.entry==USER_IMAGE_WIN_DLL2?0:np.entry;
     s->win_ordinal_base=kb.ordinal_base;s->win_nt_ordinal=nb.ordinal_base;
     for(unsigned i=0;i<USER_IMAGE_WIN_EXPORTS;i++)s->win_ordinal_exports[i]=kb.ordinal_targets[i];
     /* Still dormant until the matching three-module PEB is initialized. */

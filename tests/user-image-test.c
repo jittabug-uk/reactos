@@ -605,12 +605,15 @@ static int test_windows_dual(uint8_t *f,uint8_t *bad,size_t n,const char *kp,con
      * pointer must both reach the relocated limit value. */
     size_t no=rd(nt+60,4)+24,nt_reloc=file_rva(nt,rd(nt+no+152,4));
     assert(rd(nt+no+24,8)==UINT64_C(0x180000000)&&rd(nt+ne+16,4)==7);
+    assert(rd(nt+no+16,4)&&image.win_nt_dll_entry==USER_IMAGE_WIN_DLL2+rd(nt+no+16,4));
+    assert(lookup(image.win_nt_dll_entry,5));
     assert(rd(nt+no+156,4)==24&&rd(nt+nt_reloc+4,4)==12&&rd(nt+nt_reloc+16,4)==12);
     uint64_t nrx=rd(nt+nt_reloc,4)+(rd(nt+nt_reloc+8,2)&4095);
     uint64_t nrw=rd(nt+nt_reloc+12,4)+(rd(nt+nt_reloc+20,2)&4095);
     assert(rd(lookup(USER_IMAGE_WIN_DLL2+nrx,5),8)==USER_IMAGE_WIN_DLL2+nrw);
     uint64_t limit=rd(lookup(USER_IMAGE_WIN_DLL2+nrw,USER_IMAGE_PTE_NX|7),8);
     assert(limit==USER_IMAGE_WIN_DLL2+nrw+8&&rd(lookup(limit,USER_IMAGE_PTE_NX|7),4)==65532);
+    assert(!rd(lookup(limit+4,USER_IMAGE_PTE_NX|7),4));
     uint64_t reloc=rd(f+eo+112+5*8,4),reloc_size=rd(f+eo+116+5*8,4);
     size_t reloc_file=0;uint64_t first_target=0;
     if(reloc){
@@ -684,6 +687,11 @@ static int test_windows_dual(uint8_t *f,uint8_t *bad,size_t n,const char *kp,con
     memcpy(bad,f,n);wr(bad+nlookup,ordinal,8);wr(bad+niat,ordinal+1,8);
     reset(N);assert(!user_image_stage_winapi_dual(&image,bad,n,k,kn,nt,nn,&a)&&!pool.calls);
     uint8_t *dbad=malloc(nn);assert(dbad);
+    const uint64_t bad_entry[]={16,nrw,rd(nt+no+112,4),rd(nt+no+56,4)};
+    for(unsigned i=0;i<sizeof(bad_entry)/sizeof(bad_entry[0]);i++){
+        memcpy(dbad,nt,nn);wr(dbad+no+16,bad_entry[i],4);
+        reset(N);assert(!user_image_stage_winapi_dual(&image,f,n,k,kn,dbad,nn,&a)&&!pool.calls);
+    }
     memcpy(dbad,nt,nn);wr(dbad+nt_reloc+8,0x3000,2);
     reset(N);assert(!user_image_stage_winapi_dual(&image,f,n,k,kn,dbad,nn,&a)&&!pool.calls);
     memcpy(dbad,nt,nn);wr(dbad+file_rva(nt,nrw),0,8);

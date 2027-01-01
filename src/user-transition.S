@@ -44,6 +44,14 @@ user_probe_enter:
 .type user_probe_enter_ms,@function
 /* rdi = private CR3, rsi = entry, rdx = user stack, rcx = first MS x64 argument, r8 = second. */
 user_probe_enter_ms:
+    xor %r9d,%r9d
+    jmp user_probe_enter_ms3
+.size user_probe_enter_ms,.-user_probe_enter_ms
+
+.global user_probe_enter_ms3
+.type user_probe_enter_ms3,@function
+/* SysV sixth argument R9 is Microsoft x64 third argument R8. */
+user_probe_enter_ms3:
     cli
     pushq %rbx
     pushq %rbp
@@ -67,7 +75,7 @@ user_probe_enter_ms:
     xor %ebx,%ebx
     xor %esi,%esi
     xor %ebp,%ebp
-    xor %r8d,%r8d
+    mov %r9,%r8
     xor %r9d,%r9d
     xor %r10d,%r10d
     xor %r11d,%r11d
@@ -76,7 +84,7 @@ user_probe_enter_ms:
     xor %r14d,%r14d
     xor %r15d,%r15d
     iretq
-.size user_probe_enter_ms,.-user_probe_enter_ms
+.size user_probe_enter_ms3,.-user_probe_enter_ms3
 
 .global user_probe_int
 user_probe_int:

@@ -574,3 +574,24 @@ This is bounded support for relocated reviewed DLLs and ordinal
 resolution, not general Windows API-set forwarding, recursive DLL
 dependency loading, DLL initialization or third-party application
 execution. Full QEMU verification is required before claiming success.
+
+## Bounded DLL process lifecycle
+
+The reviewed relocatable NTDLL fixture now has an actual PE entry
+point. It must point to initialized executable bytes, never a
+header, data, export table or unmapped address. The isolated CPL3
+transition invokes it using the Microsoft x64 three-argument ABI
+before the C application runs, and after its verified ExitProcess.
+A private nonzero static-load reserved argument, module base and GS
+TEB context are checked by the fixture. Its string routine refuses
+to initialize until attachment succeeds. Each callback must return
+through an exact unmapped sentinel with the expected stack and
+boolean result, with native and Win32 kernel calls disabled.
+The ordinary driver callback ABI and existing smoke gates remain.
+Host tests exercise malformed entry addresses and the original
+assembly under the Microsoft ABI. QEMU must verify the real
+privilege transitions and the separate attach/detach marker.
+
+This does not yet implement recursive dependency initialization,
+thread notifications, dynamic LoadLibrary/FreeLibrary, TLS callbacks,
+or general third-party DLL or driver loading.
