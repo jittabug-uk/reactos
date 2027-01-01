@@ -274,3 +274,21 @@ Existing PE/Win32/native host tests pass. This is the first controlled
 disk-loading checkpoint, not arbitrary third-party Windows EXE support;
 the original bridge DLL remains bundled and only reviewed fixture
 execution is authorized.
+
+## Relocatable PE with genuine Windows API imports
+
+The controlled disk writer now links at the conventional x64 preferred
+base 0x140000000, with DYNAMIC_BASE and six DIR64 relocations. It requires
+both relocation and named kernel32 import resolution to run at the
+existing private Ninja-OS user address. The complete fixup table is
+checked before allocating an image, including sorted nonoverlapping
+in-image pointers and initialized targets. Imported-image relocations
+are limited to RX or RW section bytes, never the read-only import
+metadata or IAT. Both relocation and IAT patches use private kernel
+aliases without granting user write access to executable pages.
+Host tests verify the actual path, payload and imported call operands
+after relocation, IAT permissions, malformed blocks and targets,
+and allocation rollback. Existing disk execution and persistence QEMU
+gates now exercise this same relocated writer fixture. This is still a
+restricted one-module, reviewed-fixture profile, not general ASLR or
+arbitrary third-party Windows application execution.

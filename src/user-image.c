@@ -55,20 +55,22 @@ static int make_plan(const uint8_t *f,size_t n,struct plan *p){
     }
     return p->count&&entry;
 }
-/* Restricted fixed-base PE32+ profiles. The paired fixture admits one
+/* Restricted fixed-base and relocatable PE32+ profiles. The paired fixture admits one
  * no-entry DLL and bounded named imports; unsupported directories remain refused. */
 #define PE_DLL_BASE (USER_IMAGE_BASE+UINT64_C(0x80000))
-enum pe_kind { PE_STATIC, PE_IMPORT, PE_DLL, PE_RELOC };
+enum pe_kind { PE_STATIC, PE_IMPORT, PE_DLL, PE_RELOC, PE_IMPORT_RELOC };
 struct pe_dirs {uint64_t rva[16],size[16],preferred;};
 static int make_pe_plan(const uint8_t *f,size_t n,struct plan *p,
                         enum pe_kind kind,struct pe_dirs *dirs){
+    int reloc=kind==PE_RELOC||kind==PE_IMPORT_RELOC;
+    int imports=kind==PE_IMPORT||kind==PE_IMPORT_RELOC;
     if(!f||n<64||n>MAX_FILE||le(f,2)!=0x5a4d)return 0;
     uint64_t pe=le(f+60,4);
     if(pe<64||!span(pe,24,n)||le(f+pe,4)!=0x4550||le(f+pe+4,2)!=0x8664)return 0;
     unsigned count=(unsigned)le(f+pe+6,2), optsize=(unsigned)le(f+pe+20,2);
     unsigned coff=(unsigned)le(f+pe+22,2);
     if(!count||count>=MAX_PHDR||optsize!=240||!(coff&2)||
-       (!!(coff&0x2000)!=(kind==PE_DLL))||(kind==PE_RELOC?(coff&1):(kind!=PE_DLL&&!(coff&1))))return 0;
+       (!!(coff&0x2000)!=(kind==PE_DLL))||(reloc?(coff&1):(kind!=PE_DLL&&!(coff&1))))return 0;
     uint64_t opt=pe+24, sections=opt+optsize;
     if(!span(opt,optsize,n)||!span(sections,40u*count,n))return 0;
     const uint8_t *o=f+opt;
@@ -76,12 +78,12 @@ static int make_pe_plan(const uint8_t *f,size_t n,struct plan *p,
     uint64_t fa=le(o+36,4);
     uint64_t expected=kind==PE_DLL?PE_DLL_BASE:USER_IMAGE_BASE;
     dirs->preferred=base;
-    if(kind==PE_RELOC){
+    if(reloc){
         if(!base||base%65536||base>=UINT64_C(0x800000000000)||
            size>UINT64_C(0x800000000000)-base||base==expected||!(le(o+70,2)&0x40))return 0;
         base=expected;
     }
-    uint64_t limit=kind==PE_IMPORT?PE_DLL_BASE:USER_IMAGE_HEAP_BASE;
+    uint64_t limit=imports?PE_DLL_BASE:USER_IMAGE_HEAP_BASE;
     if(le(o,2)!=0x20b||base!=expected||le(o+32,4)!=USER_IMAGE_PAGE||
        fa<512||fa>4096||(fa&(fa-1))||!size||size%USER_IMAGE_PAGE||
        size>USER_IMAGE_MAX_PAGES*USER_IMAGE_PAGE||size>limit-base||
@@ -91,12 +93,12 @@ static int make_pe_plan(const uint8_t *f,size_t n,struct plan *p,
        le(o+108,4)!=16)return 0;
     for(unsigned i=0;i<16;i++){
         uint64_t r=le(o+112+i*8,4),z=le(o+116+i*8,4);
-        int allowed=(kind==PE_IMPORT&&(i==1||i==12))||
-                    (kind==PE_DLL&&(i==0||i==1))||(kind==PE_RELOC&&i==5);
+        int allowed=(imports&&(i==1||i==12))||
+                    (kind==PE_DLL&&(i==0||i==1))||(reloc&&i==5);
         if((r||z)&&(!allowed||!r||!z||r>=size||z>size-r))return 0;
         dirs->rva[i]=r;dirs->size[i]=z;
     }
-    if(kind==PE_RELOC&&!dirs->size[5])return 0;
+    if(reloc&&!dirs->size[5])return 0;
     p->count=1;p->entry=base+entry;
     p->load[0]=(struct load){base,0,headers,headers,base+USER_IMAGE_PAGE,PF_R};
     unsigned pages=1;int found=0;
@@ -108,7 +110,7 @@ static int make_pe_plan(const uint8_t *f,size_t n,struct plan *p,
          * and require the known CODE, initialized DATA or BSS profile. */
         unsigned section_kind=ch&0xe0;
         /* A relocation table may be marked discardable; map it read-only. */
-        if(kind==PE_RELOC&&ch==0x42000040u&&rva==dirs->rva[5]&&
+        if(reloc&&ch==0x42000040u&&rva==dirs->rva[5]&&
            vs==dirs->size[5])ch &= ~0x02000000u;
         if(le(h+24,8)||le(h+32,4)||(ch&~0xe00000e0u)||!(ch&0x40000000u)||
            (section_kind!=0x20&&section_kind!=0x40&&section_kind!=0x80)||!vs||
@@ -317,17 +319,16 @@ int user_image_stage_pe(struct user_image *s,const uint8_t *f,size_t n,const str
     struct plan p;struct pe_dirs dirs;
     return make_pe_plan(f,n,&p,PE_STATIC,&dirs)&&stage_plan_pair(s,f,a,&p,0,0);
 }
-/* Narrow initial DIR64 relocation profile: standalone executable, bounded
+/* Narrow DIR64 relocation profile: standalone or named-import executable, bounded
  * sorted fixups, initialized targets, and in-image original pointers only.
  * Validate the entire table before allocating or changing the image. */
 #define PE_MAX_RELOCS 64u
 struct pe_fixup {uint64_t va,value;};
-int user_image_stage_pe_reloc(struct user_image *s,const uint8_t *f,size_t n,const struct user_allocator *a){
-    struct plan p;struct pe_dirs d;struct pe_fixup fix[PE_MAX_RELOCS];
+static int pe_plan_fixups(const uint8_t *f,const struct plan *p,const struct pe_dirs *d,
+                          struct pe_fixup *fix,unsigned *out){
     unsigned count=0;uint64_t last=0;
-    if(!make_pe_plan(f,n,&p,PE_RELOC,&d))return 0;
-    uint64_t r=d.rva[5],len=d.size[5];
-    const uint8_t *tab=pe_view(f,&p,USER_IMAGE_BASE,r,len,PF_R);
+    uint64_t r=d->rva[5],len=d->size[5];
+    const uint8_t *tab=pe_view(f,p,USER_IMAGE_BASE,r,len,PF_R);
     if(!tab||len>4096)return 0;
     for(uint64_t at=0;at<len;){
         if(len-at<8)return 0;
@@ -339,22 +340,25 @@ int user_image_stage_pe_reloc(struct user_image *s,const uint8_t *f,size_t n,con
             uint64_t target=page+(item&4095);
             if(type!=10||count==PE_MAX_RELOCS||(item&4095)>4088||
                (count&&target<last+8)||(target<r+len&&r<target+8))return 0;
-            const uint8_t *b=pe_view(f,&p,USER_IMAGE_BASE,target,8,PF_R|PF_X);
-            if(!b)b=pe_view(f,&p,USER_IMAGE_BASE,target,8,PF_R|PF_W);
-            if(!b)b=pe_view(f,&p,USER_IMAGE_BASE,target,8,PF_R);
+            const uint8_t *b=pe_view(f,p,USER_IMAGE_BASE,target,8,PF_R|PF_X);
+            if(!b)b=pe_view(f,p,USER_IMAGE_BASE,target,8,PF_R|PF_W);
+            /* Imported metadata is read-only and never a relocation target. */
+            if(!b&&!d->size[1])b=pe_view(f,p,USER_IMAGE_BASE,target,8,PF_R);
             if(!b)return 0;
             uint64_t old=le(b,8);
-            if(old<d.preferred)return 0;
-            uint64_t value=old-d.preferred;int valid=0;
-            for(unsigned j=1;j<p.count;j++)
-                if(value>=p.load[j].va-USER_IMAGE_BASE&&value-(p.load[j].va-USER_IMAGE_BASE)<p.load[j].memsz)valid=1;
+            if(old<d->preferred)return 0;
+            uint64_t value=old-d->preferred;int valid=0;
+            for(unsigned j=1;j<p->count;j++)
+                if(value>=p->load[j].va-USER_IMAGE_BASE&&value-(p->load[j].va-USER_IMAGE_BASE)<p->load[j].memsz)valid=1;
             if(!valid)return 0;
             fix[count++]=(struct pe_fixup){USER_IMAGE_BASE+target,USER_IMAGE_BASE+value};
             last=target;
         }
         at+=block;
     }
-    if(!count||!stage_plan_pair(s,f,a,&p,0,0))return 0;
+    *out=count;return count!=0;
+}
+static int pe_apply_fixups(struct user_image *s,const struct pe_fixup *fix,unsigned count){
     for(unsigned i=0;i<count;i++){
         uint64_t pte;const uint8_t *alias;
         if(!user_image_lookup(s,fix[i].va,&pte,&alias)){
@@ -364,16 +368,24 @@ int user_image_stage_pe_reloc(struct user_image *s,const uint8_t *f,size_t n,con
     }
     return 1;
 }
+int user_image_stage_pe_reloc(struct user_image *s,const uint8_t *f,size_t n,const struct user_allocator *a){
+    struct plan p;struct pe_dirs d;struct pe_fixup fix[PE_MAX_RELOCS];unsigned count=0;
+    return make_pe_plan(f,n,&p,PE_RELOC,&d)&&pe_plan_fixups(f,&p,&d,fix,&count)&&
+           stage_plan_pair(s,f,a,&p,0,0)&&pe_apply_fixups(s,fix,count);
+}
 
 static int stage_pe_named_pair(struct user_image *s,const uint8_t *exe,size_t en,
         const uint8_t *dll,size_t dn,const struct user_allocator *a,
-        const char *module,const char *const *symbols,unsigned count){
+        const char *module,const char *const *symbols,unsigned count,int allow_reloc){
     struct plan ep,dp;struct pe_dirs ed,dd;struct pe_bindings bind;uint64_t pte;
     const uint8_t *alias[PE_MAX_IMPORTS];
-    if(!make_pe_plan(exe,en,&ep,PE_IMPORT,&ed)||
-       !make_pe_plan(dll,dn,&dp,PE_DLL,&dd)||
+    struct pe_fixup fix[PE_MAX_RELOCS];unsigned fixes=0;
+    if(!make_pe_plan(exe,en,&ep,PE_IMPORT,&ed)&&
+       (!allow_reloc||!make_pe_plan(exe,en,&ep,PE_IMPORT_RELOC,&ed)||
+        !pe_plan_fixups(exe,&ep,&ed,fix,&fixes)))return 0;
+    if(!make_pe_plan(dll,dn,&dp,PE_DLL,&dd)||
        !pe_bind_named(exe,&ep,&ed,dll,&dp,&dd,module,symbols,count,&bind)||
-       !stage_plan_pair(s,exe,a,&ep,dll,&dp))return 0;
+       !stage_plan_pair(s,exe,a,&ep,dll,&dp)||!pe_apply_fixups(s,fix,fixes))return 0;
     for(unsigned i=0;i<bind.count;i++)
         if(!user_image_lookup(s,bind.iat[i],&pte,&alias[i])||
            (pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|5)){
@@ -388,12 +400,12 @@ static int stage_pe_named_pair(struct user_image *s,const uint8_t *exe,size_t en
 int user_image_stage_pe_pair(struct user_image *s,const uint8_t *exe,size_t en,
         const uint8_t *dll,size_t dn,const struct user_allocator *a){
     static const char *const symbols[]={"NinjaProbeAdd"};
-    return stage_pe_named_pair(s,exe,en,dll,dn,a,"ninjaprobe.dll",symbols,1);
+    return stage_pe_named_pair(s,exe,en,dll,dn,a,"ninjaprobe.dll",symbols,1,0);
 }
 int user_image_stage_winapi_pair(struct user_image *s,const uint8_t *exe,size_t en,
         const uint8_t *dll,size_t dn,const struct user_allocator *a){
     static const char *const symbols[]={"GetCurrentProcessId","GetCurrentThreadId","ExitProcess","VirtualAlloc","VirtualFree","GetLastError","CreateFileW","ReadFile","WriteFile","CloseHandle"};
-    if(!stage_pe_named_pair(s,exe,en,dll,dn,a,"kernel32.dll",symbols,10))return 0;
+    if(!stage_pe_named_pair(s,exe,en,dll,dn,a,"kernel32.dll",symbols,10,1))return 0;
     s->winapi=1;return 1;
 }
 /* Windows x64 TEB/PEB prefixes only, not complete Windows structures.

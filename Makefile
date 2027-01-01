@@ -127,8 +127,10 @@ $(BUILD)/windows-storage-probe.exe: $(BUILD)/windows-storage-probe.o $(BUILD)/ke
 	$(LD) $(PE_LINK_FLAGS) --image-base 0x100000000000 --subsystem console --entry windows_storage_entry -o $@ $(filter %.o %.a,$^)
 $(BUILD)/windows-write-probe.o: tests/windows-write-probe.S | $(BUILD)
 	$(CC) -m64 -ffreestanding -fno-pie -c $< -o $@
-$(BUILD)/windows-write-probe.exe: $(BUILD)/windows-write-probe.o $(BUILD)/kernel32.a Makefile
-	$(LD) $(PE_LINK_FLAGS) --image-base 0x100000000000 --subsystem console --entry windows_write_entry -o $@ $(filter %.o %.a,$^)
+$(BUILD)/windows-write-probe.obj: $(BUILD)/windows-write-probe.o
+	objcopy -O pe-x86-64 $< $@
+$(BUILD)/windows-write-probe.exe: $(BUILD)/windows-write-probe.obj $(BUILD)/kernel32.a Makefile
+	$(LD) -mi386pep --image-base 0x140000000 --enable-reloc-section --dynamicbase --nxcompat --build-id=none --file-alignment 0x200 --section-alignment 0x1000 --subsystem console --entry windows_write_entry --no-insert-timestamp -o $@ $(filter %.obj %.a,$^)
 $(BUILD)/user-probe.o: $(BUILD)/windows-write-probe.exe $(BUILD)/windows-storage-probe.exe $(BUILD)/windows-reloc-probe.exe $(BUILD)/user-probe.elf $(BUILD)/windows-probe.exe $(BUILD)/windows-import-probe.exe $(BUILD)/ninjaprobe.dll $(BUILD)/windows-api-probe.exe $(BUILD)/windows-lifecycle-probe.exe $(BUILD)/kernel32.dll
 $(BUILD)/user-transition-asm.o: src/user-transition.S | $(BUILD)
 	$(CC) -m64 -march=x86-64 -mtune=generic -ffreestanding -fno-pie -c $< -o $@

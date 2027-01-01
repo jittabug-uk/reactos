@@ -2,35 +2,40 @@
  * passed through imported WriteFile, and captured only after CloseHandle. */
 .text
 .global windows_write_entry
+.global path,payload
 windows_write_entry:
     sub $72,%rsp
-    lea path(%rip),%rcx
+    movabs $path,%rcx
     mov $0x40000000,%edx
     xor %r8d,%r8d
     xor %r9d,%r9d
     movq $1,32(%rsp)
     movq $0x80,40(%rsp)
     movq $0,48(%rsp)
-    call *__imp_CreateFileW(%rip)
+    movabs $__imp_CreateFileW,%rax
+    call *(%rax)
     cmp $-1,%rax
     je bad
     mov %rax,%r12
     mov %r12,%rcx
-    lea payload(%rip),%rdx
+    movabs $payload,%rdx
     mov $payload_end-payload,%r8d
     lea 56(%rsp),%r9
     movq $0,32(%rsp)
-    call *__imp_WriteFile(%rip)
+    movabs $__imp_WriteFile,%rax
+    call *(%rax)
     cmp $1,%eax
     jne bad
     cmpl $payload_end-payload,56(%rsp)
     jne bad
     mov %r12,%rcx
-    call *__imp_CloseHandle(%rip)
+    movabs $__imp_CloseHandle,%rax
+    call *(%rax)
     cmp $1,%eax
     jne bad
     mov $0x57494e43,%ecx
-    call *__imp_ExitProcess(%rip)
+    movabs $__imp_ExitProcess,%rax
+    call *(%rax)
 bad:
     ud2
 .balign 2

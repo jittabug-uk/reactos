@@ -164,6 +164,36 @@ static int test_windows_pair(uint8_t *f,uint8_t *bad,size_t n,const char *dllpat
         const char *name=(const char *)f+file_rva(f,rd(f+ilt+8*i,8)+2);
         assert(rd(lookup(USER_IMAGE_BASE+iat+8*i,USER_IMAGE_PTE_NX|5),8)==module+fixture_export(dll,exp,name));
     }
+    uint64_t preferred=rd(f+eo+24,8),rel=rd(f+eo+112+5*8,4);
+    if(rel){
+        assert(api==3&&preferred==UINT64_C(0x140000000));
+        size_t tab=file_rva(f,rel);
+        unsigned fixups=0;uint64_t resolved[6]={0};
+        for(size_t at=0;at<rd(f+eo+116+5*8,4);){
+            uint64_t page=rd(f+tab+at,4),block=rd(f+tab+at+4,4);
+            assert(block>=8);
+            for(size_t j=8;j<block;j+=2){
+                uint64_t item=rd(f+tab+at+j,2);
+                if(!(item>>12))continue;
+                assert((item>>12)==10);
+                uint64_t rva=page+(item&4095);
+                assert(rd(lookup(USER_IMAGE_BASE+rva,5),8)==
+                       USER_IMAGE_BASE+rd(f+file_rva(f,rva),8)-preferred);
+                assert(fixups<6);resolved[fixups++]=rd(lookup(USER_IMAGE_BASE+rva,5),8);
+            }
+            at+=block;
+        }
+        assert(fixups==6);
+        /* Check actual writer operands, not only relocation arithmetic. */
+        static const uint8_t path_prefix[]={67,0,58,0,92,0,78,0};
+        static const char payload[]="ninja-os native resident file";
+        assert(!memcmp(lookup(resolved[0],5),path_prefix,sizeof(path_prefix)));
+        assert(!memcmp(lookup(resolved[2],5),payload,sizeof(payload)-1));
+        assert(resolved[1]==USER_IMAGE_BASE+iat+8);
+        assert(resolved[3]==USER_IMAGE_BASE+iat+24);
+        assert(resolved[4]==USER_IMAGE_BASE+iat);
+        assert(resolved[5]==USER_IMAGE_BASE+iat+16);
+    }
     assert(lookup(module,USER_IMAGE_PTE_NX|5)[0]=='M');
     assert(lookup(module+fn,5)[0]==(api?0xb8:0x8d));
     if(api){
@@ -344,6 +374,16 @@ static int test_windows_pair(uint8_t *f,uint8_t *bad,size_t n,const char *dllpat
     BADPAIR(dbad,dll,dn,eat,rd(dll+doff+112,4),4,f,dbad);
     BADPAIR(dbad,dll,dn,eat,0x2000,4,f,dbad);
     BADPAIR(dbad,dll,dn,eat,0x1100,4,f,dbad); /* raw section padding is not code */
+    if(rel){
+        size_t tab=file_rva(f,rel),target=file_rva(f,rd(f+tab,4)+(rd(f+tab+8,2)&4095));
+        BADPAIR(bad,f,n,tab+8,0x3006,2,bad,dll);
+        BADPAIR(bad,f,n,tab+4,7,4,bad,dll);
+        BADPAIR(bad,f,n,tab+10,rd(f+tab+8,2),2,bad,dll);
+        BADPAIR(bad,f,n,target,preferred-1,8,bad,dll);
+        BADPAIR(bad,f,n,tab,iat&~UINT64_C(4095),4,bad,dll);
+        BADPAIR(bad,f,n,eo+116+5*8,0,4,bad,dll);
+        puts("PASS: relocated imported PE six DIR64 patches and malformed relocation refusal");
+    }
     if(api==2){
         size_t names=file_rva(dll,rd(dll+exp+32,4)),ord=file_rva(dll,rd(dll+exp+36,4));
         BADPAIR(dbad,dll,dn,names+4,rd(dll+names,4),4,f,dbad);
