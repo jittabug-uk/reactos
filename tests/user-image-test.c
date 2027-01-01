@@ -154,7 +154,7 @@ static int test_windows_pair(uint8_t *f,uint8_t *bad,size_t n,const char *dllpat
     size_t exp=file_rva(dll,rd(dll+doff+112,4)),eat=file_rva(dll,rd(dll+exp+28,4));
     uint64_t fn=fixture_export(dll,exp,api?"GetCurrentProcessId":"NinjaProbeAdd"),module=USER_IMAGE_BASE+0x80000;
     unsigned imports=(unsigned)(rd(f+eo+116+12*8,4)/8-1);
-    assert(imports==(api==2?10u:1u));
+    assert(imports==(api==2?10u:api==3?4u:1u));
     reset(N);assert(!user_image_stage_pe(&image,f,n,&a)&&!pool.calls);
     reset(N);assert(!wrong(&image,f,n,dll,dn,&a)&&!pool.calls);
     reset(N);assert(stage(&image,f,n,dll,dn,&a));
@@ -353,20 +353,20 @@ static int test_windows_pair(uint8_t *f,uint8_t *bad,size_t n,const char *dllpat
     }
 #undef BADPAIR
     free(dll);free(dbad);
-    puts(api==2?"PASS: ten genuine Win32 imports, PID/TID, guarded memory allocation/release and process exit":api?"PASS: genuine Kernel32 GetCurrentProcessId import, two process contexts, RO/NX IAT and negative cases":
+    puts(api==3?"PASS: genuine disk fixture four Win32 imports, image geometry, protected IAT and rollback":api==2?"PASS: ten genuine Win32 imports, PID/TID, guarded memory allocation/release and process exit":api?"PASS: genuine Kernel32 GetCurrentProcessId import, two process contexts, RO/NX IAT and negative cases":
              "PASS: genuine PE32+ DLL named import bound to RX export; IAT RO/NX, malformed tables and allocation rollback");
     return 0;
 }
 int main(int argc,char **argv){
     assert(argc==2||(argc==3&&(!strcmp(argv[2],"sdk-rodata")||!strcmp(argv[2],"windows-pe")||!strcmp(argv[2],"windows-reloc")))||
-           (argc==4&&(!strcmp(argv[2],"windows-pair")||!strcmp(argv[2],"windows-api")||!strcmp(argv[2],"windows-lifecycle"))));
+           (argc==4&&(!strcmp(argv[2],"windows-pair")||!strcmp(argv[2],"windows-api")||!strcmp(argv[2],"windows-lifecycle")||!strcmp(argv[2],"windows-disk"))));
     const int windows_pe=argc==3&&!strcmp(argv[2],"windows-pe");
     const int sdk_ro=argc==3&&!windows_pe;
     FILE *in=fopen(argv[1],"rb");assert(in);
     assert(!fseek(in,0,SEEK_END));long len=ftell(in);assert(len>0&&len<1000000);
     rewind(in);size_t n=(size_t)len;uint8_t *f=malloc(n),*bad=malloc(n);assert(f&&bad);
     assert(fread(f,1,n,in)==n);fclose(in);
-    if(argc==4){int result=test_windows_pair(f,bad,n,argv[3],(!strcmp(argv[2],"windows-lifecycle")?2:!strcmp(argv[2],"windows-api")));free(f);free(bad);return result;}
+    if(argc==4){int result=test_windows_pair(f,bad,n,argv[3],(!strcmp(argv[2],"windows-lifecycle")?2:!strcmp(argv[2],"windows-disk")?3:!strcmp(argv[2],"windows-api")));free(f);free(bad);return result;}
     if(argc==3&&!strcmp(argv[2],"windows-reloc")){int result=test_windows_reloc(f,bad,n);free(f);free(bad);return result;}
     if(windows_pe){int result=test_windows_pe(f,bad,n);free(f);free(bad);return result;}
     reset(N);assert(user_image_stage(&image,f,n,&a));unsigned frames=image.count;

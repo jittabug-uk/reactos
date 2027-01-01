@@ -63,8 +63,13 @@ int user_image_boot_test(void){
 }
 
 extern const uint8_t windows_storage_start[],windows_storage_end[];
-int user_image_disk_test(const uint8_t *data,unsigned length,uint32_t expected){
-    if(!data||length>NINJA_IO_LIMIT)return 0;
+extern const uint8_t windows_write_start[],windows_write_end[];
+static int disk_test(const uint8_t *data,unsigned length,uint32_t expected,uint8_t *output,unsigned *out_len){
+    int writing=output&&out_len;
+    if((!writing&&!data)||length>NINJA_IO_LIMIT)return 0;
+    if(writing)*out_len=0;
+    const uint8_t *start=writing?windows_write_start:windows_storage_start;
+    const uint8_t *end=writing?windows_write_end:windows_storage_end;
     uint32_t before=pmm_free_count();
     uint64_t old,new;
     __asm__ volatile("mov %%cr3,%0":"=r"(old));
@@ -72,12 +77,19 @@ int user_image_disk_test(const uint8_t *data,unsigned length,uint32_t expected){
     size_t dll=(size_t)((uintptr_t)windows_kernel32_end-(uintptr_t)windows_kernel32_start);
     int good=user_image_stage_winapi_pair(&api[0],windows_api_start,
         (size_t)((uintptr_t)windows_api_end-(uintptr_t)windows_api_start),windows_kernel32_start,dll,&a);
-    if(good)good=user_image_stage_winapi_pair(&lifecycle,windows_storage_start,
-        (size_t)((uintptr_t)windows_storage_end-(uintptr_t)windows_storage_start),windows_kernel32_start,dll,&a);
-    if(good)good=user_transition_disk_test(&api[0],&lifecycle,data,length,expected);
+    if(good)good=user_image_stage_winapi_pair(&lifecycle,start,
+        (size_t)((uintptr_t)end-(uintptr_t)start),windows_kernel32_start,dll,&a);
+    if(good)good=user_transition_disk_test(&api[0],&lifecycle,data,length,expected,output,out_len);
     __asm__ volatile("mov %%cr3,%0":"=r"(new));
     if(old!=new)return 0;
     if(!user_image_discard(&lifecycle))good=0;
     if(!user_image_discard(&api[0]))good=0;
     return good&&pmm_free_count()==before;
+}
+
+int user_image_disk_test(const uint8_t *data,unsigned length,uint32_t expected){
+    return disk_test(data,length,expected,0,0);
+}
+int user_image_disk_write_test(uint8_t *output,unsigned *out_len){
+    return output&&out_len&&disk_test(0,0,0x57494e43,output,out_len);
 }

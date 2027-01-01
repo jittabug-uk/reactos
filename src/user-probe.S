@@ -37,4 +37,8 @@ windows_reloc_end:
 windows_storage_start:
 .incbin "build/windows-storage-probe.exe"
 windows_storage_end:
+.global windows_write_start,windows_write_end
+windows_write_start:
+.incbin "build/windows-write-probe.exe"
+windows_write_end:
 .section .note.GNU-stack,"",@progbits

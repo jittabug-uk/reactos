@@ -227,3 +227,27 @@ or larger file, and retains the existing exact disk-image comparisons.
 QEMU must pass before claiming persistent NTFS read execution.
 This is a bounded snapshot bridge, NOT direct/general NTFS access,
 persistent WriteFile, arbitrary PE loading from disk or an installer.
+
+## Confirmed persistent Windows file creation checkpoint
+
+WINCREATE DISK PART PATH is an explicit QEMU-only command. It stages a
+separately linked genuine PE32+ writer using CreateFileW, WriteFile,
+CloseHandle and ExitProcess. The application writes into its own private
+RAM object; only after successful termination and closure does the
+kernel capture the bounded output. It passes those bytes through the
+existing read-only NTFS create preview and identity/metadata checks.
+Disk writes still require the existing one-use CREATE token and retain
+all partition/flush/metadata constraints; physical WINCREATE is refused.
+Neither a disk pointer nor an NTFS writer is exposed to user mode.
+
+The native-file-create CI scenario now uses WINCREATE for HELLO.TXT,
+first rejects a wrong token, then confirms a fresh preview. Independent
+NTFS tools compare the exact file contents and existing full-image
+comparison checks all disk sectors against the native reference. A new
+boot reads it via the Windows reader checkpoint. Local host tests load
+both four-import PE disk fixtures and verify IAT permissions and
+rollback; existing host tests validate RAM WriteFile and native/Win32
+regressions. QEMU confirmation is required. This is staged creation of
+a new bounded file with explicit trusted confirmation, not ordinary
+persistent WriteFile, arbitrary overwrite, concurrent I/O, or broad
+application filesystem compatibility.

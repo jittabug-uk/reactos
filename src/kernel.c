@@ -1289,7 +1289,17 @@ static void create_preview(char *args,int directory,int generated){
     while(name[n]&&n<25)n++;
     while(*args==' ')args++;
     if(name[n]){logstr("PATH TOO LONG - NO WRITES\n");return;}
-    if(generated){
+    if(generated==2){
+        if(!qemu_debugcon||*args){logstr("WINCREATE REFUSED - QEMU TEST MODE AND ONE PATH REQUIRED\n");return;}
+        uint64_t flags;
+        __asm__ volatile("pushfq; popq %0; cli":"=r"(flags)::"memory");
+        int good=user_image_disk_write_test(pending_create.text,&len);
+        if(flags&(1u<<9))__asm__ volatile("sti":::"memory");
+        if(!good||!len||len>NINJA_IO_LIMIT){logstr("WINCREATE PE EXECUTION FAILED - NO WRITES\n");return;}
+        uint32_t hash=2166136261u;
+        for(unsigned i=0;i<len;i++)hash=(hash^pending_create.text[i])*16777619u;
+        logstr("[OK] WIN32 WRITEFILE CAPTURED RAM CHECKSUM ");short_hex(hash,8);emit('\n');
+    }else if(generated){
         if(!number(next_word(&args),&len)||next_word(&args)||len<=NTFS_CREATE_MAX||len>NTFS_LARGE_MAX){
             logstr("MKDATA SIZE MUST BE 513 TO 4096 BYTES - NO WRITES\n");return;
         }
@@ -2002,6 +2012,7 @@ static void command_execute(char *line){
     pending.active=0; /* any other command cancels the prior preview */
     if(equal(cmd,"create")){create_confirm(args);return;}
     pending_create.active=0;
+    if(equal(cmd,"wincreate")){create_preview(args,0,2);return;}
     if(equal(cmd,"mkfile")||equal(cmd,"mkdir")||equal(cmd,"mkdata")){create_preview(args,equal(cmd,"mkdir"),equal(cmd,"mkdata"));return;}
     if(equal(cmd,"format")){format_preview(args);return;}
     if(equal(cmd,"install")){install_preview(args);return;}

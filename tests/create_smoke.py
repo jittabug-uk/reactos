@@ -119,7 +119,12 @@ def boot(path,stage):
                         wrong="00000000" if match[1]!="00000000" else "00000001"
                         command("create "+wrong,["CREATE DENIED - NO WRITES"])
                         command("create "+match[1].lower(),["CREATE DENIED - NO WRITES"])
-                        text=command("mkfile 0 2 hello.txt "+payload.decode(),["CREATE PREVIEW ONLY - NO WRITES","OR TYPE CANCEL."])
+                        text=command("wincreate 0 2 hello.txt",["[OK] WIN32 WRITEFILE CAPTURED RAM CHECKSUM "+fnv(payload),"CREATE PREVIEW ONLY - NO WRITES","OR TYPE CANCEL."])
+                        match=re.search(r"CREATE ([0-9A-F]{8})",text);assert match
+                        wrong="00000000" if match[1]!="00000000" else "00000001"
+                        command("create "+wrong,["CREATE DENIED - NO WRITES"])
+                        command("dir 0 2",["DIRECTORY INDEX VALIDATED"])
+                        text=command("wincreate 0 2 hello.txt",["[OK] WIN32 WRITEFILE CAPTURED RAM CHECKSUM "+fnv(payload),"CREATE PREVIEW ONLY - NO WRITES","OR TYPE CANCEL."])
                     elif stage==2:
                         command("dir 0 2",["FILE HELLO.TXT","DIRECTORY INDEX VALIDATED"])
                         command("cat 0 2 32",[payload.decode(),"FILE BYTES: 29"])
