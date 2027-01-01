@@ -57,7 +57,9 @@ static void refused(uint8_t *f,size_t n){
     assert(!pool.calls&&!image.count&&!image.root);
 }
 int main(int argc,char **argv){
-    assert(argc==2);FILE *in=fopen(argv[1],"rb");assert(in);
+    assert(argc==2||(argc==3&&!strcmp(argv[2],"sdk-rodata")));
+    const int sdk_ro=argc==3;
+    FILE *in=fopen(argv[1],"rb");assert(in);
     assert(!fseek(in,0,SEEK_END));long len=ftell(in);assert(len>0&&len<1000000);
     rewind(in);size_t n=(size_t)len;uint8_t *f=malloc(n),*bad=malloc(n);assert(f&&bad);
     assert(fread(f,1,n,in)==n);fclose(in);
@@ -66,10 +68,30 @@ int main(int argc,char **argv){
     assert(lookup(image.entry,5)[0]==0x90);
     /* Additional SDK text must stay RX and never displace legacy data. */
     const size_t sdk_ph=(size_t)rd(f+32,8)+4*56;
-    assert(rd(f+56,2)==5&&rd(f+sdk_ph,4)==1&&rd(f+sdk_ph+4,4)==5);
+    assert(rd(f+56,2)==(uint64_t)(sdk_ro?6:5)&&rd(f+sdk_ph,4)==1&&rd(f+sdk_ph+4,4)==5);
     const uint64_t sdk_va=rd(f+sdk_ph+16,8);
     assert(sdk_va>=USER_IMAGE_BASE+5*4096);
     assert(lookup(sdk_va,5)[0]==f[rd(f+sdk_ph+8,8)]);
+    const size_t sdk_ro_ph=sdk_ph+56;
+    if(sdk_ro){
+        assert(rd(f+sdk_ro_ph,4)==1&&rd(f+sdk_ro_ph+4,4)==4);
+        const uint64_t va=rd(f+sdk_ro_ph+16,8), off=rd(f+sdk_ro_ph+8,8);
+        const uint64_t size=rd(f+sdk_ro_ph+32,8), mem=rd(f+sdk_ro_ph+40,8);
+        assert(va>=sdk_va+rd(f+sdk_ph+40,8)&&va%4096==0);
+        assert(size>0&&size<=mem&&off<=n&&size<=n-off);
+        for(uint64_t at=0;at<mem;at+=4096){
+            const uint8_t *page=lookup(va+at,USER_IMAGE_PTE_NX|5);
+            const uint64_t bytes=at>=size?0:(size-at>4096?4096:size-at);
+            assert(!memcmp(page,f+off+(at<size?at:size),(size_t)bytes));
+            for(uint64_t i=bytes;i<4096;i++)assert(!page[i]);
+        }
+        struct user_syscall_state ro_calls;
+        user_syscall_init(&ro_calls,&image);
+        assert(user_syscall_dispatch(&ro_calls,NINJA_SYS_WRITE,1,va,1)==1);
+        assert(user_syscall_dispatch(&ro_calls,NINJA_SYS_READ,0,va,1)==-NINJA_EFAULT);
+        assert(!ro_calls.consumed);
+        puts("PASS: isolated multi-page upstream constants mapped read-only/NX");
+    }
     assert(!memcmp(lookup(USER_IMAGE_BASE+4096,USER_IMAGE_PTE_NX|5),"NINJA-USER",10));
     const uint8_t *data=lookup(USER_IMAGE_BASE+8192,USER_IMAGE_PTE_NX|7);
     assert(rd(data,8)==UINT64_C(0x1122334455667788));for(unsigned i=8;i<4096;i++)assert(!data[i]);
@@ -464,6 +486,7 @@ int main(int argc,char **argv){
     BAD(ph+16,USER_IMAGE_LIMIT-4096,8); BAD(ph+32,UINT64_MAX,8); BAD(ph+40,UINT64_MAX,8);
     BAD(ph+40,257*4096,8); BAD(ph+48,8192,8); BAD(ph+56+16,USER_IMAGE_BASE,8);
     BAD(ph+3*56+4,7,4); BAD(sdk_ph+4,7,4);
+    if(sdk_ro){BAD(sdk_ro_ph+4,7,4);BAD(sdk_ro_ph+16,sdk_va,8);}
     /* Truncation of initialized data is rejected before any physical allocation. */
     refused(f,(size_t)rd(f+ph+2*56+8,8)+7);
     free(f);free(bad);
