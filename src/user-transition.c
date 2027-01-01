@@ -157,7 +157,7 @@ static int run_windows_fixture(struct user_image *pe,uint64_t old){
         !(probe_result.flags&((3u<<12)|(1u<<9)|(1u<<14)))&&
         probe_result.rax==110;
 }
-int user_transition_boot_test(struct user_image *s,struct user_image *other,struct user_image *windows){
+int user_transition_boot_test(struct user_image *s,struct user_image *other,struct user_image *windows,struct user_image *linked){
     stage=1;mode_attempt=~0u;
     if(!s||!s->ready||s->entry!=USER_IMAGE_BASE||s->stack_top!=USER_IMAGE_LIMIT||
        !s->count||s->frames[0].phys!=s->root||probe_active||installed)return 0;
@@ -166,6 +166,9 @@ int user_transition_boot_test(struct user_image *s,struct user_image *other,stru
     if(!windows||!windows->ready||!windows->count||windows->stack_top!=USER_IMAGE_LIMIT||
        windows->frames[0].phys!=windows->root||windows->root==s->root||
        windows->root==other->root)return 0;
+    if(!linked||!linked->ready||!linked->count||linked->stack_top!=USER_IMAGE_LIMIT||
+       linked->frames[0].phys!=linked->root||linked->root==s->root||
+       linked->root==other->root||linked->root==windows->root)return 0;
     uint64_t flags,c0,c4,c2,old=cr3();
     __asm__ volatile("pushfq; popq %0":"=r"(flags));
     __asm__ volatile("mov %%cr0,%0":"=r"(c0));
@@ -182,8 +185,10 @@ int user_transition_boot_test(struct user_image *s,struct user_image *other,stru
     uint64_t *root2=(uint64_t *)other->frames[0].bytes;
     for(unsigned i=0;i<512;i++)if((i==32)!=!!root[i]||(i==32)!=!!root2[i])return 0;
     uint64_t *root3=(uint64_t *)windows->frames[0].bytes;
-    for(unsigned i=0;i<512;i++)if((i==32)!=!!root3[i])return 0;
-    if((root[32]&7)!=7||(root2[32]&7)!=7||(root3[32]&7)!=7||windows->root==old)return 0;
+    uint64_t *root4=(uint64_t *)linked->frames[0].bytes;
+    for(unsigned i=0;i<512;i++)if((i==32)!=!!root3[i]||(i==32)!=!!root4[i])return 0;
+    if((root[32]&7)!=7||(root2[32]&7)!=7||(root3[32]&7)!=7||(root4[32]&7)!=7||
+       windows->root==old||linked->root==old)return 0;
     struct gdtr id;__asm__ volatile("sidt %0":"=m"(id));
     if(id.limit<sizeof(struct gate)*129-1||id.base>=PMM_LOW_LIMIT)return 0;
     struct gate *idt=(struct gate *)(uintptr_t)id.base;
@@ -198,7 +203,7 @@ int user_transition_boot_test(struct user_image *s,struct user_image *other,stru
     /* Only the existing supervisor identity branch is borrowed, and only
      * for this synchronous test. User mappings are in a different slot.
      * No device interrupts, drivers or user-provided page tables are active. */
-    root3[0]=root2[0]=root[0]=pml4[0]&~USER_IMAGE_PTE_USER;
+    root4[0]=root3[0]=root2[0]=root[0]=pml4[0]&~USER_IMAGE_PTE_USER;
     idt[13]=make_gate(user_probe_gp,0x8e);
     idt[14]=make_gate(user_probe_pf,0x8e);
     idt[128]=make_gate(user_probe_int,0xee);
@@ -292,10 +297,15 @@ int user_transition_boot_test(struct user_image *s,struct user_image *other,stru
         ok=run_windows_fixture(windows,old);
         if(cr3()!=old)return 0;
     }
+    if(ok){
+        stage=10;mode_attempt=11;
+        ok=run_windows_fixture(linked,old);
+        if(cr3()!=old)return 0;
+    }
     tasks=(struct user_tasks){0};
     user_syscall_init(&syscall_state,0);
     idt[128]=old_int;idt[14]=old_pf;idt[13]=old_gp;
-    root3[0]=root2[0]=root[0]=0;
+    root4[0]=root3[0]=root2[0]=root[0]=0;
     __asm__ volatile("":::"memory");
     write_efer(efer);
     __asm__ volatile("mov %0,%%cr2"::"r"(c2):"memory");

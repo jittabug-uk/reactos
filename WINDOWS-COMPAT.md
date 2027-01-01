@@ -33,6 +33,21 @@ or a Windows system-call implementation. QEMU results are required before
 claiming the execution checkpoint.
 The existing ELF loader and user-mode tests remain required.
 
+## Second PE32+ checkpoint
+
+Build 147 passed 17/17 CI jobs, including the standalone PE user-mode return.
+The next checkpoint links a genuine fixed-base PE32+ EXE against a separately
+linked, no-entry `ninjaprobe.dll` using a real import library. A restricted
+pair loader checks each module's geometry, one import descriptor, matching
+module/function names, named export and executable target before allocating.
+It patches the IAT via the owned kernel alias while preserving RO/NX, and
+stages both images in one private address space. Host tests exercise malformed
+tables, forwarders, non-code targets and allocation rollback. The QEMU smoke
+test must verify the imported DLL function returns 110 before claiming success.
+This is an original test DLL, not a replacement for a Windows system DLL.
+Relocation, DLL initialization, ordinal imports, arbitrary modules and Windows
+APIs remain unsupported.
+
 ## Next steps, in order
 
 1. Execute the fixed PE fixture through the new QEMU ring-3 return-boundary regression;

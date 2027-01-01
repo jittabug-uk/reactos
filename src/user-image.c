@@ -55,31 +55,41 @@ static int make_plan(const uint8_t *f,size_t n,struct plan *p){
     }
     return p->count&&entry;
 }
-/* Restricted PE32+ adapter for a fixed-base, import-free AMD64 test EXE.
- * It translates section geometry into the same private-page plan as ELF.
- * No relocation, DLL loading, TLS, Windows services or execution yet.
- * The deliberately narrow profile is not a general Windows PE validator. */
-static int make_pe_plan(const uint8_t *f,size_t n,struct plan *p){
+/* Restricted fixed-base PE32+ profiles. The paired fixture admits one
+ * no-entry DLL and one named import; unsupported directories remain refused. */
+#define PE_DLL_BASE (USER_IMAGE_BASE+UINT64_C(0x80000))
+enum pe_kind { PE_STATIC, PE_IMPORT, PE_DLL };
+struct pe_dirs {uint64_t rva[16],size[16];};
+static int make_pe_plan(const uint8_t *f,size_t n,struct plan *p,
+                        enum pe_kind kind,struct pe_dirs *dirs){
     if(!f||n<64||n>MAX_FILE||le(f,2)!=0x5a4d)return 0;
     uint64_t pe=le(f+60,4);
     if(pe<64||!span(pe,24,n)||le(f+pe,4)!=0x4550||le(f+pe+4,2)!=0x8664)return 0;
     unsigned count=(unsigned)le(f+pe+6,2), optsize=(unsigned)le(f+pe+20,2);
     unsigned coff=(unsigned)le(f+pe+22,2);
-    if(!count||count>=MAX_PHDR||optsize!=240||!(coff&2)||(coff&0x2000)||!(coff&1))return 0;
+    if(!count||count>=MAX_PHDR||optsize!=240||!(coff&2)||
+       (!!(coff&0x2000)!=(kind==PE_DLL))||(kind!=PE_DLL&&!(coff&1)))return 0;
     uint64_t opt=pe+24, sections=opt+optsize;
     if(!span(opt,optsize,n)||!span(sections,40u*count,n))return 0;
     const uint8_t *o=f+opt;
     uint64_t base=le(o+24,8),entry=le(o+16,4),size=le(o+56,4),headers=le(o+60,4);
     uint64_t fa=le(o+36,4);
-    if(le(o,2)!=0x20b||base!=USER_IMAGE_BASE||le(o+32,4)!=USER_IMAGE_PAGE||
+    uint64_t expected=kind==PE_DLL?PE_DLL_BASE:USER_IMAGE_BASE;
+    uint64_t limit=kind==PE_IMPORT?PE_DLL_BASE:USER_IMAGE_HEAP_BASE;
+    if(le(o,2)!=0x20b||base!=expected||le(o+32,4)!=USER_IMAGE_PAGE||
        fa<512||fa>4096||(fa&(fa-1))||!size||size%USER_IMAGE_PAGE||
-       size>USER_IMAGE_MAX_PAGES*USER_IMAGE_PAGE||size>USER_IMAGE_HEAP_BASE-base||
+       size>USER_IMAGE_MAX_PAGES*USER_IMAGE_PAGE||size>limit-base||
        !headers||headers>USER_IMAGE_PAGE||headers%fa||headers<sections+40u*count||headers>n||
-       entry<USER_IMAGE_PAGE||entry>=size||le(o+68,2)!=3||!(le(o+70,2)&0x100)||
+       (kind==PE_DLL?entry!=0:(entry<USER_IMAGE_PAGE||entry>=size))||
+       le(o+68,2)!=3||!(le(o+70,2)&0x100)||
        le(o+108,4)!=16)return 0;
-    /* Unsupported directories are explicitly refused, including imports,
-     * exports, exceptions, certificates, relocations and TLS. */
-    for(unsigned i=0;i<16;i++)if(le(o+112+i*8,8))return 0;
+    for(unsigned i=0;i<16;i++){
+        uint64_t r=le(o+112+i*8,4),z=le(o+116+i*8,4);
+        int allowed=(kind==PE_IMPORT&&(i==1||i==12))||
+                    (kind==PE_DLL&&(i==0||i==1));
+        if((r||z)&&(!allowed||!r||!z||r>=size||z>size-r))return 0;
+        dirs->rva[i]=r;dirs->size[i]=z;
+    }
     p->count=1;p->entry=base+entry;
     p->load[0]=(struct load){base,0,headers,headers,base+USER_IMAGE_PAGE,PF_R};
     unsigned pages=1;int found=0;
@@ -89,15 +99,15 @@ static int make_pe_plan(const uint8_t *f,size_t n,struct plan *p){
         unsigned ch=(unsigned)le(h+36,4),flags=PF_R;
         /* Refuse object relocations, shared, discardable or unusual sections,
          * and require the known CODE, initialized DATA or BSS profile. */
-        unsigned kind=ch&0xe0;
+        unsigned section_kind=ch&0xe0;
         if(le(h+24,8)||le(h+32,4)||(ch&~0xe00000e0u)||!(ch&0x40000000u)||
-           (kind!=0x20&&kind!=0x40&&kind!=0x80)||!vs||
+           (section_kind!=0x20&&section_kind!=0x40&&section_kind!=0x80)||!vs||
            rva<USER_IMAGE_PAGE||rva%USER_IMAGE_PAGE||rva>=size||
            (raw&&(!off||off<headers||off%fa||raw%fa||!span(off,raw,n)))||
-           (!raw&&off)||(kind==0x80&&raw)||(kind!=0x80&&!raw))return 0;
+           (!raw&&off)||(section_kind==0x80&&raw)||(section_kind!=0x80&&!raw))return 0;
         if(ch&0x80000000u)flags|=PF_W;
         if(ch&0x20000000u)flags|=PF_X;
-        if((flags&(PF_W|PF_X))==(PF_W|PF_X)||((kind==0x20)!=!!(flags&PF_X)))return 0;
+        if((flags&(PF_W|PF_X))==(PF_W|PF_X)||((section_kind==0x20)!=!!(flags&PF_X)))return 0;
         uint64_t mem=vs>raw?vs:raw;
         if(mem>size-rva)return 0;
         uint64_t end=(rva+mem+USER_IMAGE_PAGE-1)&~(uint64_t)(USER_IMAGE_PAGE-1);
@@ -109,10 +119,70 @@ static int make_pe_plan(const uint8_t *f,size_t n,struct plan *p){
             if(base+rva<l->end&&l->va<base+end)return 0;
             if(raw&&l->filesz&&off<l->offset+l->filesz&&l->offset<off+raw)return 0;
         }
-        p->load[p->count++]=(struct load){base+rva,off,raw,mem,base+end,flags};
-        if((flags&PF_X)&&entry>=rva&&entry-rva<vs&&entry-rva<raw)found=1;
+        p->load[p->count++]=(struct load){base+rva,off,raw,vs,base+end,flags};
+        if((flags&PF_X)&&(kind==PE_DLL||(entry>=rva&&entry-rva<vs&&entry-rva<raw)))found=1;
     }
     return found;
+}
+/* All tables/names must be in initialized, non-executable image bytes.
+ * Resolve RVAs through the already checked section geometry, never by
+ * treating an RVA as a file offset. No forwarders or ordinal imports. */
+static const uint8_t *pe_view(const uint8_t *f,const struct plan *p,
+        uint64_t base,uint64_t rva,uint64_t len,unsigned flags){
+    if(rva>UINT32_MAX||!len)return 0;
+    for(unsigned i=1;i<p->count;i++){
+        const struct load *l=&p->load[i];
+        uint64_t start=l->va-base;
+        if(l->flags==flags&&rva>=start&&rva-start<=l->filesz&&
+           rva-start<=l->memsz&&len<=l->memsz-(rva-start)&&len<=l->filesz-(rva-start))return f+l->offset+rva-start;
+    }
+    return 0;
+}
+static int pe_name(const uint8_t *f,const struct plan *p,uint64_t base,
+                   uint64_t rva,const char *name){
+    for(unsigned i=0;i<128;i++){
+        const uint8_t *b=pe_view(f,p,base,rva+i,1,PF_R);
+        if(!b||*b!=(uint8_t)name[i])return 0;
+        if(!*b)return 1;
+    }
+    return 0;
+}
+static int pe_bind_one(const uint8_t *exe,const struct plan *ep,const struct pe_dirs *ed,
+                       const uint8_t *dll,const struct plan *dp,const struct pe_dirs *dd,
+                       uint64_t *iat,uint64_t *target){
+    uint64_t er=ed->rva[1],ez=ed->size[1],dr=dd->rva[0],dz=dd->size[0];
+    const uint8_t *imp=pe_view(exe,ep,USER_IMAGE_BASE,er,ez,PF_R);
+    const uint8_t *exp=pe_view(dll,dp,PE_DLL_BASE,dr,dz,PF_R);
+    if(!imp||ez<40||!exp||dz<40||ed->size[12]!=16)return 0;
+    for(unsigned i=20;i<40;i++)if(imp[i])return 0;
+    if(le(imp+4,8)||!le(imp,4))return 0; /* bound/forwarded imports refused */
+    if(dd->rva[1]){
+        const uint8_t *empty=pe_view(dll,dp,PE_DLL_BASE,dd->rva[1],dd->size[1],PF_R);
+        if(!empty||dd->size[1]<20)return 0;
+        for(uint64_t i=0;i<dd->size[1];i++)if(empty[i])return 0;
+    }
+    uint64_t ilt=le(imp,4),ir=le(imp+16,4);
+    if(ir!=ed->rva[12]||ir%8||ilt%8||ir<er+40||ilt<er+40||
+       ir-er>ez||16>ez-(ir-er)||ilt-er>ez||16>ez-(ilt-er)||
+       (ir<ilt+16&&ilt<ir+16))return 0;
+    const uint8_t *lookup=pe_view(exe,ep,USER_IMAGE_BASE,ilt,16,PF_R);
+    const uint8_t *address=pe_view(exe,ep,USER_IMAGE_BASE,ir,16,PF_R);
+    if(!lookup||!address||le(lookup+8,8)||le(address+8,8)||
+       le(lookup,8)!=le(address,8)||le(lookup,8)>UINT32_MAX-2)return 0;
+    uint64_t hint=le(lookup,8);
+    if(!pe_view(exe,ep,USER_IMAGE_BASE,hint,2,PF_R)||
+       !pe_name(exe,ep,USER_IMAGE_BASE,hint+2,"NinjaProbeAdd")||
+       !pe_name(exe,ep,USER_IMAGE_BASE,le(imp+12,4),"ninjaprobe.dll")||
+       !pe_name(dll,dp,PE_DLL_BASE,le(exp+12,4),"ninjaprobe.dll")||
+       le(exp,4)||le(exp+20,4)!=1||le(exp+24,4)!=1)return 0;
+    const uint8_t *eat=pe_view(dll,dp,PE_DLL_BASE,le(exp+28,4),4,PF_R);
+    const uint8_t *names=pe_view(dll,dp,PE_DLL_BASE,le(exp+32,4),4,PF_R);
+    const uint8_t *ord=pe_view(dll,dp,PE_DLL_BASE,le(exp+36,4),2,PF_R);
+    if(!eat||!names||!ord||le(ord,2)||
+       !pe_name(dll,dp,PE_DLL_BASE,le(names,4),"NinjaProbeAdd"))return 0;
+    uint64_t fn=le(eat,4);
+    if((fn>=dr&&fn-dr<dz)||!pe_view(dll,dp,PE_DLL_BASE,fn,1,PF_R|PF_X))return 0;
+    *iat=USER_IMAGE_BASE+ir;*target=PE_DLL_BASE+fn;return 1;
 }
 static void clear(uint8_t *p){
     volatile uint8_t *q=p;for(unsigned i=0;i<USER_IMAGE_PAGE;i++)q[i]=0;
@@ -170,20 +240,25 @@ int user_image_discard(struct user_image *s){
     }
     *s=(struct user_image){0};return 1;
 }
-static int stage_plan(struct user_image *s,const uint8_t *f,const struct user_allocator *a,const struct plan *p){
-    if(!s||s->count||s->ready||!a||!a->allocate||!a->release)return 0;
-    s->allocator=*a;
-    struct user_frame *root=new_frame(s);
-    if(!root)goto fail;
-    s->root=root->phys;
+static int stage_loads(struct user_image *s,const uint8_t *f,const struct plan *p){
     for(unsigned i=0;i<p->count;i++){
         const struct load *l=&p->load[i];
         for(uint64_t va=l->va;va<l->end;va+=USER_IMAGE_PAGE){
             uint64_t off=va-l->va;
             unsigned bytes=off>=l->filesz?0:(unsigned)(l->filesz-off>USER_IMAGE_PAGE?USER_IMAGE_PAGE:l->filesz-off);
-            if(!map_page(s,va,l->flags,bytes?f+l->offset+off:0,bytes))goto fail;
+            if(!map_page(s,va,l->flags,bytes?f+l->offset+off:0,bytes))return 0;
         }
     }
+    return 1;
+}
+static int stage_plan_pair(struct user_image *s,const uint8_t *f,const struct user_allocator *a,
+        const struct plan *p,const uint8_t *dll,const struct plan *dp){
+    if(!s||s->count||s->ready||!a||!a->allocate||!a->release)return 0;
+    s->allocator=*a;
+    struct user_frame *root=new_frame(s);
+    if(!root)goto fail;
+    s->root=root->phys;
+    if(!stage_loads(s,f,p)||(dp&&!stage_loads(s,dll,dp)))goto fail;
     for(uint64_t va=STACK_BASE;va<USER_IMAGE_LIMIT;va+=USER_IMAGE_PAGE)
         if(!map_page(s,va,PF_R|PF_W,0,0))goto fail;
     for(uint64_t va=USER_IMAGE_STACK2_TOP-USER_IMAGE_STACK_PAGES*USER_IMAGE_PAGE;va<USER_IMAGE_STACK2_TOP;va+=USER_IMAGE_PAGE)
@@ -198,11 +273,27 @@ fail:
 }
 int user_image_stage(struct user_image *s,const uint8_t *f,size_t n,const struct user_allocator *a){
     struct plan p;
-    return make_plan(f,n,&p)&&stage_plan(s,f,a,&p);
+    return make_plan(f,n,&p)&&stage_plan_pair(s,f,a,&p,0,0);
 }
 int user_image_stage_pe(struct user_image *s,const uint8_t *f,size_t n,const struct user_allocator *a){
-    struct plan p;
-    return make_pe_plan(f,n,&p)&&stage_plan(s,f,a,&p);
+    struct plan p;struct pe_dirs dirs;
+    return make_pe_plan(f,n,&p,PE_STATIC,&dirs)&&stage_plan_pair(s,f,a,&p,0,0);
+}
+int user_image_stage_pe_pair(struct user_image *s,const uint8_t *exe,size_t en,
+        const uint8_t *dll,size_t dn,const struct user_allocator *a){
+    struct plan ep,dp;struct pe_dirs ed,dd;uint64_t iat,target,pte;
+    const uint8_t *alias;
+    if(!make_pe_plan(exe,en,&ep,PE_IMPORT,&ed)||
+       !make_pe_plan(dll,dn,&dp,PE_DLL,&dd)||
+       !pe_bind_one(exe,&ep,&ed,dll,&dp,&dd,&iat,&target)||
+       !stage_plan_pair(s,exe,a,&ep,dll,&dp))return 0;
+    if(!user_image_lookup(s,iat,&pte,&alias)||(pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|5)){
+        (void)user_image_discard(s);return 0;
+    }
+    /* The image is dormant. Patch via its owned privileged alias only;
+     * the actual IAT remains read-only and NX in the user page table. */
+    for(unsigned i=0;i<8;i++)((uint8_t *)alias)[i]=(uint8_t)(target>>(8*i));
+    return 1;
 }
 int user_image_lookup(const struct user_image *s,uint64_t va,uint64_t *pte,const uint8_t **bytes){
     if(!s||!s->ready||va<USER_IMAGE_BASE||va>=USER_IMAGE_LIMIT||!pte||!bytes)return 0;

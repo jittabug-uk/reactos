@@ -94,14 +94,66 @@ static int test_windows_pe(uint8_t *f,uint8_t *bad,size_t n){
     puts("PASS: genuine AMD64 Windows PE32+ fixed-base image staged; RX/R/NX/RW, BSS, guard, malformed images and rollback");
     return 0;
 }
+static size_t file_rva(const uint8_t *f,uint64_t rva){
+    size_t pe=(size_t)rd(f+60,4),sh=pe+24+(size_t)rd(f+pe+20,2);
+    for(unsigned i=0;i<rd(f+pe+6,2);i++,sh+=40){
+        uint64_t start=rd(f+sh+12,4),raw=rd(f+sh+16,4);
+        if(rva>=start&&rva-start<raw)return (size_t)(rd(f+sh+20,4)+rva-start);
+    }
+    assert(0);return 0;
+}
+static int test_windows_pair(uint8_t *f,uint8_t *bad,size_t n,const char *dllpath){
+    FILE *in=fopen(dllpath,"rb");assert(in);
+    assert(!fseek(in,0,SEEK_END));long len=ftell(in);assert(len>0&&len<1000000);
+    rewind(in);size_t dn=(size_t)len;uint8_t *dll=malloc(dn),*dbad=malloc(dn);assert(dll&&dbad);
+    assert(fread(dll,1,dn,in)==dn);fclose(in);
+    size_t eo=(size_t)rd(f+60,4)+24,doff=(size_t)rd(dll+60,4)+24;
+    uint64_t iat=rd(f+eo+112+12*8,4),ir=rd(f+eo+112+8,4);
+    size_t desc=file_rva(f,ir),ilt=file_rva(f,rd(f+desc,4));
+    size_t exp=file_rva(dll,rd(dll+doff+112,4)),eat=file_rva(dll,rd(dll+exp+28,4));
+    uint64_t fn=rd(dll+eat,4),module=USER_IMAGE_BASE+0x80000;
+    reset(N);assert(!user_image_stage_pe(&image,f,n,&a)&&!pool.calls);
+    reset(N);assert(user_image_stage_pe_pair(&image,f,n,dll,dn,&a));
+    unsigned frames=image.count;
+    assert(image.entry==USER_IMAGE_BASE+4096);
+    assert(rd(lookup(USER_IMAGE_BASE+iat,USER_IMAGE_PTE_NX|5),8)==module+fn);
+    assert(lookup(module,USER_IMAGE_PTE_NX|5)[0]=='M');
+    assert(lookup(module+fn,5)[0]==0x8d);
+    assert(user_image_discard(&image));
+    for(unsigned i=0;i<frames;i++){
+        reset(i);assert(!user_image_stage_pe_pair(&image,f,n,dll,dn,&a));
+        assert(!image.count&&!image.root&&!image.ready);
+    }
+#define BADPAIR(buf,src,sz,off,val,w,exe,lib) do {memcpy(buf,src,sz);wr(buf+(off),(val),(w));reset(N); \
+    assert(!user_image_stage_pe_pair(&image,exe,n,lib,dn,&a));assert(!pool.calls&&!image.count);}while(0)
+    BADPAIR(bad,f,n,eo+112+8,0xffffffff,4,bad,dll);
+    BADPAIR(bad,f,n,eo+112+12*8,0x1000,4,bad,dll);
+    BADPAIR(bad,f,n,desc+4,1,4,bad,dll);
+    BADPAIR(bad,f,n,desc+20,1,4,bad,dll);
+    BADPAIR(bad,f,n,ilt,UINT64_C(1)<<63,8,bad,dll);
+    BADPAIR(bad,f,n,file_rva(f,rd(f+desc+12,4)),'X',1,bad,dll);
+    BADPAIR(bad,f,n,file_rva(f,rd(f+ilt,8)+2),'X',1,bad,dll);
+    BADPAIR(dbad,dll,dn,doff+24,USER_IMAGE_BASE,8,f,dbad);
+    BADPAIR(dbad,dll,dn,doff+16,4096,4,f,dbad);
+    BADPAIR(dbad,dll,dn,exp+20,2,4,f,dbad);
+    BADPAIR(dbad,dll,dn,eat,rd(dll+doff+112,4),4,f,dbad);
+    BADPAIR(dbad,dll,dn,eat,0x2000,4,f,dbad);
+    BADPAIR(dbad,dll,dn,eat,0x1100,4,f,dbad); /* raw section padding is not code */
+#undef BADPAIR
+    free(dll);free(dbad);
+    puts("PASS: genuine PE32+ DLL named import bound to RX export; IAT RO/NX, malformed tables and allocation rollback");
+    return 0;
+}
 int main(int argc,char **argv){
-    assert(argc==2||(argc==3&&(!strcmp(argv[2],"sdk-rodata")||!strcmp(argv[2],"windows-pe"))));
+    assert(argc==2||(argc==3&&(!strcmp(argv[2],"sdk-rodata")||!strcmp(argv[2],"windows-pe")))||
+           (argc==4&&!strcmp(argv[2],"windows-pair")));
     const int windows_pe=argc==3&&!strcmp(argv[2],"windows-pe");
     const int sdk_ro=argc==3&&!windows_pe;
     FILE *in=fopen(argv[1],"rb");assert(in);
     assert(!fseek(in,0,SEEK_END));long len=ftell(in);assert(len>0&&len<1000000);
     rewind(in);size_t n=(size_t)len;uint8_t *f=malloc(n),*bad=malloc(n);assert(f&&bad);
     assert(fread(f,1,n,in)==n);fclose(in);
+    if(argc==4){int result=test_windows_pair(f,bad,n,argv[3]);free(f);free(bad);return result;}
     if(windows_pe){int result=test_windows_pe(f,bad,n);free(f);free(bad);return result;}
     reset(N);assert(user_image_stage(&image,f,n,&a));unsigned frames=image.count;
     assert(image.entry==USER_IMAGE_BASE&&image.stack_top==USER_IMAGE_LIMIT);

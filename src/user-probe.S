@@ -11,4 +11,11 @@ user_probe_end:
 windows_probe_start:
 .incbin "build/windows-probe.exe"
 windows_probe_end:
+.global windows_import_start,windows_import_end,windows_dll_start,windows_dll_end
+windows_import_start:
+.incbin "build/windows-import-probe.exe"
+windows_import_end:
+windows_dll_start:
+.incbin "build/ninjaprobe.dll"
+windows_dll_end:
 .section .note.GNU-stack,"",@progbits

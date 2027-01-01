@@ -2162,6 +2162,7 @@ static void initialize_memory(const uint8_t *mbi,uint32_t total,const uint8_t *m
         }
         logstr("[OK] USER ELF RING 3 NATIVE CXX FILE THREAD AND HEAP SELF TEST\n");
         logstr("[OK] WINDOWS PE32+ RING 3 MS X64 RETURN 110\n");
+        logstr("[OK] WINDOWS PE32+ DLL NAMED IMPORT RING 3 RETURN 110\n");
         if(!vm_mmio_slots_test())panic("MMIO SLOT ISOLATION SELF TEST FAILED");
         logstr("[OK] MMIO SLOT ISOLATION SELF TEST\n");
     }
