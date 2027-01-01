@@ -97,7 +97,7 @@ static int make_pe_plan(const uint8_t *f,size_t n,struct plan *p,
     for(unsigned i=0;i<16;i++){
         uint64_t r=le(o+112+i*8,4),z=le(o+116+i*8,4);
         int allowed=(imports&&(i==1||i==3||i==12))||
-                    (is_dll&&(i==0||i==1))||(reloc&&i==5);
+                    (is_dll&&(i==0||i==1||((kind==PE_DLL||kind==PE_DLL_RELOC)&&i==12)))||(reloc&&i==5);
         if((r||z)&&(!allowed||!r||!z||r>=size||z>size-r))return 0;
         dirs->rva[i]=r;dirs->size[i]=z;
     }
@@ -183,19 +183,20 @@ static int pe_allowed_name(const uint8_t *f,const struct plan *p,uint64_t base,u
     for(unsigned i=0;i<count;i++)if(pe_name(f,p,base,rva,allowed[i]))return (int)i;
     return -1;
 }
-static int pe_bind_named(const uint8_t *exe,const struct plan *ep,const struct pe_dirs *ed,
+static int pe_bind_named_at(const uint8_t *exe,const struct plan *ep,const struct pe_dirs *ed,
                          const uint8_t *dll,const struct plan *dp,const struct pe_dirs *dd,
                          const char *module,const char *const *allowed,unsigned count,
-                         struct pe_bindings *bind,unsigned idx,unsigned descriptors,uint64_t dllbase){
+                         struct pe_bindings *bind,unsigned idx,unsigned descriptors,uint64_t dllbase,uint64_t callerbase,int provider_dependencies){
     uint64_t er=ed->rva[1],ez=ed->size[1],dr=dd->rva[0],dz=dd->size[0],ts=ed->size[12];
-    const uint8_t *imp=pe_view(exe,ep,USER_IMAGE_BASE,er,ez,PF_R);
+    const uint8_t *imp=pe_view(exe,ep,callerbase,er,ez,PF_R);
     const uint8_t *exp=pe_view(dll,dp,dllbase,dr,dz,PF_R);
     if(!count||count>PE_MAX_IMPORTS||!imp||!descriptors||descriptors>2||idx>=descriptors||ez<20u*(descriptors+1)||!exp||dz<40)return 0;
     unsigned desc_bytes=20u*(descriptors+1);
     for(unsigned i=20u*descriptors;i<desc_bytes;i++)if(imp[i])return 0;
     imp+=20u*idx;
     if(le(imp+4,8))return 0;
-    if(dd->rva[1]){
+    if(!provider_dependencies&&dd->size[12])return 0;
+    if(dd->rva[1]&&!provider_dependencies){
         const uint8_t *empty=pe_view(dll,dp,dllbase,dd->rva[1],dd->size[1],PF_R);
         if(!empty||dd->size[1]<20)return 0;
         for(uint64_t i=0;i<dd->size[1];i++)if(empty[i])return 0;
@@ -205,7 +206,7 @@ static int pe_bind_named(const uint8_t *exe,const struct plan *ep,const struct p
     if(!ilt)ilt=ir; /* Unbound FirstThunk is also the lookup table. */
     unsigned imports=0;
     for(;imports<=count;imports++){
-        const uint8_t *entry=pe_view(exe,ep,USER_IMAGE_BASE,ilt+8*imports,8,PF_R);
+        const uint8_t *entry=pe_view(exe,ep,callerbase,ilt+8*imports,8,PF_R);
         if(!entry)return 0;
         if(!le(entry,8))break;
     }
@@ -216,10 +217,10 @@ static int pe_bind_named(const uint8_t *exe,const struct plan *ep,const struct p
        (ilt!=ir&&pe_overlap(ir,bytes,ilt,bytes))||
        pe_overlap(ir,bytes,module_rva,pe_strlen(module)+1)||
        pe_overlap(ilt,bytes,module_rva,pe_strlen(module)+1))return 0;
-    const uint8_t *lookup=pe_view(exe,ep,USER_IMAGE_BASE,ilt,bytes,PF_R);
-    const uint8_t *address=pe_view(exe,ep,USER_IMAGE_BASE,ir,bytes,PF_R);
+    const uint8_t *lookup=pe_view(exe,ep,callerbase,ilt,bytes,PF_R);
+    const uint8_t *address=pe_view(exe,ep,callerbase,ir,bytes,PF_R);
     if(!lookup||!address||le(address+8*imports,8)||
-       !pe_name_mode(exe,ep,USER_IMAGE_BASE,module_rva,module,1)||
+       !pe_name_mode(exe,ep,callerbase,module_rva,module,1)||
        !pe_name_mode(dll,dp,dllbase,le(exp+12,4),module,1)||
        le(exp,4)||le(exp+20,4)!=count||le(exp+24,4)!=count)return 0;
     uint64_t eat_r=le(exp+28,4),name_r=le(exp+32,4),ord_r=le(exp+36,4);
@@ -258,8 +259,8 @@ static int pe_bind_named(const uint8_t *exe,const struct plan *ep,const struct p
             name=(int)name_by_ordinal[ordinal-ordinal_base];
             bind->hint[i]=bind->hint_bytes[i]=0;
         }else{
-            if(hint>UINT32_MAX-2||!pe_view(exe,ep,USER_IMAGE_BASE,hint,2,PF_R))return 0;
-            name=pe_allowed_name(exe,ep,USER_IMAGE_BASE,hint+2,allowed,count);
+            if(hint>UINT32_MAX-2||!pe_view(exe,ep,callerbase,hint,2,PF_R))return 0;
+            name=pe_allowed_name(exe,ep,callerbase,hint+2,allowed,count);
             if(name<0)return 0;
             uint64_t name_bytes=3+pe_strlen(allowed[name]);
             if(pe_overlap(hint,name_bytes,ir,bytes)||pe_overlap(hint,name_bytes,ilt,bytes)||
@@ -268,13 +269,19 @@ static int pe_bind_named(const uint8_t *exe,const struct plan *ep,const struct p
         }
         if(name<0||!exports[name]||(seen&(1u<<name)))return 0;
         seen|=1u<<name;
-        bind->iat[i]=USER_IMAGE_BASE+ir+8*i;
+        bind->iat[i]=callerbase+ir+8*i;
         bind->target[i]=exports[name];
     }
     for(unsigned i=0;i<count;i++)bind->exports[i]=exports[i];
     bind->ordinal_base=(unsigned)ordinal_base;
     bind->count=imports;bind->ilt_r=ilt;bind->iat_r=ir;bind->table_bytes=bytes;
     bind->module_r=module_rva;bind->module_bytes=pe_strlen(module)+1;return 1;
+}
+static int pe_bind_named(const uint8_t *exe,const struct plan *ep,const struct pe_dirs *ed,
+                         const uint8_t *dll,const struct plan *dp,const struct pe_dirs *dd,
+                         const char *module,const char *const *allowed,unsigned count,
+                         struct pe_bindings *bind,unsigned idx,unsigned descriptors,uint64_t dllbase){
+    return pe_bind_named_at(exe,ep,ed,dll,dp,dd,module,allowed,count,bind,idx,descriptors,dllbase,USER_IMAGE_BASE,0);
 }
 /* Admit bounded AMD64 RUNTIME_FUNCTION and version-1 UNWIND_INFO
  * without performing an unwind. No handlers, chaining or machine frames.
@@ -532,7 +539,7 @@ int user_image_stage_winapi_pair(struct user_image *s,const uint8_t *exe,size_t 
 }
 /* Bounded two-module import graph. All writable-through-kernel IAT slots
  * must be disjoint from BOTH modules' lookup tables, names and descriptors.
- * No recursive dependency loading; only the reviewed second DLL may have an entry. */
+ * One validated KERNEL32 -> NTDLL edge; only the second DLL may have an entry. */
 static int pe_disjoint_metadata(const struct pe_bindings *a,const struct pe_bindings *b){
     const uint64_t ar[]={a->iat_r,a->ilt_r,a->module_r},az[]={a->table_bytes,a->table_bytes,a->module_bytes};
     const uint64_t br[]={b->iat_r,b->ilt_r,b->module_r},bz[]={b->table_bytes,b->table_bytes,b->module_bytes};
@@ -550,7 +557,7 @@ int user_image_stage_winapi_dual(struct user_image *s,const uint8_t *exe,size_t 
         const uint8_t *kernel32,size_t kn,const uint8_t *ntdll,size_t nn,const struct user_allocator *a){
     static const char *const nt_symbols[]={"RtlInitUnicodeString"};
     struct plan ep,kp,np;struct pe_dirs ed,kd,nd;
-    struct pe_bindings kb={0},nb={0},all;
+    struct pe_bindings kb={0},nb={0},dep={0},all;
     struct pe_fixup fix[PE_MAX_RELOCS],kfix[PE_MAX_RELOCS],nfix[PE_MAX_RELOCS];
     unsigned fixes=0,kfixes=0,nfixes=0;
     if((!make_pe_plan(exe,en,&ep,PE_IMPORT,&ed)&&
@@ -560,10 +567,29 @@ int user_image_stage_winapi_dual(struct user_image *s,const uint8_t *exe,size_t 
        (!make_pe_plan(ntdll,nn,&np,PE_DLL2,&nd)&&
         (!make_pe_plan(ntdll,nn,&np,PE_DLL2_RELOC,&nd)||!pe_plan_fixups(ntdll,&np,&nd,nfix,&nfixes))))return 0;
     for(unsigned i=0;i<kp.count;i++)if(kp.load[i].end>USER_IMAGE_WIN_DLL2)return 0;
+    /* Validate the single forward dependency KERNEL32 -> NTDLL before
+     * allowing any EXE imports from KERNEL32. NTDLL must remain a leaf. */
+    if(kd.size[1]){
+        const uint8_t *imports=pe_view(kernel32,&kp,PE_DLL_BASE,kd.rva[1],kd.size[1],PF_R);
+        if(!imports||kd.size[1]<20)return 0;
+        int nonempty=0;
+        for(uint64_t i=0;i<kd.size[1];i++)if(imports[i]){nonempty=1;break;}
+        if(nonempty&&!pe_bind_named_at(kernel32,&kp,&kd,ntdll,&np,&nd,"ntdll.dll",nt_symbols,1,
+            &dep,0,1,USER_IMAGE_WIN_DLL2,PE_DLL_BASE,0))return 0;
+        if(!nonempty&&kd.size[12])return 0;
+        if(dep.count){
+            uint64_t r=kd.rva[0],z=kd.size[0];
+            if(pe_overlap(r,z,kd.rva[1],kd.size[1])||
+               pe_overlap(r,z,dep.iat_r,dep.table_bytes)||
+               pe_overlap(r,z,dep.ilt_r,dep.table_bytes)||
+               pe_overlap(r,z,dep.module_r,dep.module_bytes))return 0;
+            for(unsigned i=0;i<dep.count;i++)if(pe_overlap(r,z,dep.hint[i],dep.hint_bytes[i]))return 0;
+        }
+    }else if(kd.size[12])return 0;
     /* Resolve descriptor order by name, not by linker order. */
-    if(!(pe_bind_named(exe,&ep,&ed,kernel32,&kp,&kd,"kernel32.dll",win_symbols,USER_IMAGE_WIN_EXPORTS,&kb,0,2,PE_DLL_BASE)&&
+    if(!(pe_bind_named_at(exe,&ep,&ed,kernel32,&kp,&kd,"kernel32.dll",win_symbols,USER_IMAGE_WIN_EXPORTS,&kb,0,2,PE_DLL_BASE,USER_IMAGE_BASE,dep.count!=0)&&
          pe_bind_named(exe,&ep,&ed,ntdll,&np,&nd,"ntdll.dll",nt_symbols,1,&nb,1,2,USER_IMAGE_WIN_DLL2))&&
-       !(pe_bind_named(exe,&ep,&ed,kernel32,&kp,&kd,"kernel32.dll",win_symbols,USER_IMAGE_WIN_EXPORTS,&kb,1,2,PE_DLL_BASE)&&
+       !(pe_bind_named_at(exe,&ep,&ed,kernel32,&kp,&kd,"kernel32.dll",win_symbols,USER_IMAGE_WIN_EXPORTS,&kb,1,2,PE_DLL_BASE,USER_IMAGE_BASE,dep.count!=0)&&
          pe_bind_named(exe,&ep,&ed,ntdll,&np,&nd,"ntdll.dll",nt_symbols,1,&nb,0,2,USER_IMAGE_WIN_DLL2)))return 0;
     if(!pe_disjoint_metadata(&kb,&nb)||kb.count+nb.count>PE_MAX_IMPORTS)return 0;
     if(ed.size[12]){
@@ -577,7 +603,12 @@ int user_image_stage_winapi_dual(struct user_image *s,const uint8_t *exe,size_t 
     }
     if(!pe_validate_unwind(exe,&ep,&ed,&all)||!stage_plan_modules(s,exe,a,&ep,kernel32,&kp,ntdll,&np)||
        !pe_apply_fixups(s,fix,fixes)||!pe_apply_fixups(s,kfix,kfixes)||!pe_apply_fixups(s,nfix,nfixes))return 0;
-    const uint8_t *alias[PE_MAX_IMPORTS];uint64_t pte;
+    const uint8_t *alias[2*PE_MAX_IMPORTS];uint64_t pte;
+    for(unsigned i=0;i<dep.count;i++){
+        if(!user_image_lookup(s,dep.iat[i],&pte,&alias[all.count+i])||(pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|5)){
+            (void)user_image_discard(s);return 0;
+        }
+    }
     for(unsigned i=0;i<all.count;i++){
         if(!user_image_lookup(s,all.iat[i],&pte,&alias[i])||(pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|5)){
             (void)user_image_discard(s);return 0;
@@ -585,6 +616,9 @@ int user_image_stage_winapi_dual(struct user_image *s,const uint8_t *exe,size_t 
     }
     for(unsigned j=0;j<all.count;j++)for(unsigned i=0;i<8;i++)
         ((uint8_t *)alias[j])[i]=(uint8_t)(all.target[j]>>(8*i));
+    for(unsigned j=0;j<dep.count;j++)for(unsigned i=0;i<8;i++)
+        ((uint8_t *)alias[all.count+j])[i]=(uint8_t)(dep.target[j]>>(8*i));
+    s->win_dependency=dep.count!=0;
     for(unsigned i=0;i<USER_IMAGE_WIN_EXPORTS;i++)s->win_exports[i]=kb.exports[i];
     s->win_nt_export=nb.exports[0];
     s->win_nt_dll_entry=np.entry==USER_IMAGE_WIN_DLL2?0:np.entry;

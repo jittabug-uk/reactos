@@ -55,4 +55,8 @@ windows_dual_end:
 windows_ntdll_start:
 .incbin "build/ntdll.dll"
 windows_ntdll_end:
+.global windows_kernel32_dual_start,windows_kernel32_dual_end
+windows_kernel32_dual_start:
+.incbin "build/dual/kernel32.dll"
+windows_kernel32_dual_end:
 .section .note.GNU-stack,"",@progbits

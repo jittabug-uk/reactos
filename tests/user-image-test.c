@@ -598,9 +598,15 @@ static int test_windows_dual(uint8_t *f,uint8_t *bad,size_t n,const char *kp,con
         const char *name=(const char *)f+file_rva(f,rd(f+kl+8*kc,8)+2);
         assert(rd(lookup(USER_IMAGE_BASE+kslot+8*kc,USER_IMAGE_PTE_NX|5),8)==USER_IMAGE_WIN_DLL+fixture_export(k,ke,name));
     }
-    assert(kc==4);
+    assert(kc==5);
     assert(rd(lookup(USER_IMAGE_BASE+nslot,USER_IMAGE_PTE_NX|5),8)==USER_IMAGE_WIN_DLL2+fixture_export(nt,ne,"RtlInitUnicodeString"));
     assert(lookup(USER_IMAGE_WIN_DLL2,USER_IMAGE_PTE_NX|5)[0]=='M');
+    size_t ko=rd(k+60,4)+24,kdesc=file_rva(k,rd(k+ko+120,4));
+    uint64_t kiat=rd(k+kdesc+16,4),kilt=rd(k+kdesc,4);
+    assert(image.win_dependency&&kiat&&kilt);
+    assert(rd(lookup(USER_IMAGE_WIN_DLL+kiat,USER_IMAGE_PTE_NX|5),8)==
+        USER_IMAGE_WIN_DLL2+fixture_export(nt,ne,"RtlInitUnicodeString"));
+
     /* The loaded NTDLL module's actual absolute operand and writable
      * pointer must both reach the relocated limit value. */
     size_t no=rd(nt+60,4)+24,nt_reloc=file_rva(nt,rd(nt+no+152,4));
@@ -686,6 +692,22 @@ static int test_windows_dual(uint8_t *f,uint8_t *bad,size_t n,const char *kp,con
     }
     memcpy(bad,f,n);wr(bad+nlookup,ordinal,8);wr(bad+niat,ordinal+1,8);
     reset(N);assert(!user_image_stage_winapi_dual(&image,bad,n,k,kn,nt,nn,&a)&&!pool.calls);
+    uint8_t *kbad=malloc(kn);assert(kbad);
+    /* A nonempty dependency is validated before mapping: reject self
+     * cycles, bad thunks, bound imports, and aliasing export metadata. */
+#define BAD_DEP(off,value,width) do { memcpy(kbad,k,kn);wr(kbad+(off),(value),(width));reset(N); \
+    assert(!user_image_stage_winapi_dual(&image,f,n,kbad,kn,nt,nn,&a)&&!pool.calls); } while(0)
+    BAD_DEP(kdesc+4,1,4);
+    BAD_DEP(kdesc+20,1,4);
+    BAD_DEP(kdesc+16,rd(k+ko+112,4),4);
+    BAD_DEP(file_rva(k,kiat),0,8);
+    BAD_DEP(file_rva(k,kilt),0,8);
+    BAD_DEP(ko+116+12*8,8,4);
+    memcpy(kbad,k,kn);
+    memcpy(kbad+file_rva(k,rd(k+kdesc+12,4)),"kernel32.dll",13);
+    reset(N);assert(!user_image_stage_winapi_dual(&image,f,n,kbad,kn,nt,nn,&a)&&!pool.calls);
+#undef BAD_DEP
+    free(kbad);
     uint8_t *dbad=malloc(nn);assert(dbad);
     const uint64_t bad_entry[]={16,nrw,rd(nt+no+112,4),rd(nt+no+56,4)};
     for(unsigned i=0;i<sizeof(bad_entry)/sizeof(bad_entry[0]);i++){
@@ -719,7 +741,7 @@ static int test_windows_dual(uint8_t *f,uint8_t *bad,size_t n,const char *kp,con
 #undef BAD_DUAL
     reset(N);assert(!user_image_stage_winapi_pair(&image,f,n,k,kn,&a)&&!pool.calls);
     reset(N);assert(!user_image_stage_winapi_dual(&image,f,n,k,kn,k,kn,&a)&&!pool.calls);
-    free(k);free(nt);puts("PASS: two genuine PE import descriptors, separate RX DLLs, relocated DLL operands, name/ordinal IATs, PEB, dynamic resolution and rollback");return 0;
+    free(k);free(nt);puts("PASS: two genuine PE import descriptors, DLL dependency IAT, relocated DLL operands, name/ordinal IATs, PEB, dynamic resolution and rollback");return 0;
 }
 int main(int argc,char **argv){
     assert((argc==5&&!strcmp(argv[2],"windows-dual"))||argc==2||(argc==3&&(!strcmp(argv[2],"sdk-rodata")||!strcmp(argv[2],"windows-pe")||!strcmp(argv[2],"windows-reloc")))||

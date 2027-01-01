@@ -51,7 +51,7 @@ struct user_image {
     unsigned count;
     uint64_t root,entry,stack_top;
     int ready;
-    int winapi,win_multi,win_environment,driver_probe,driver_environment,driver_device_live,driver_irp_state;
+    int winapi,win_multi,win_dependency,win_environment,driver_probe,driver_environment,driver_device_live,driver_irp_state;
     uint64_t win_exports[USER_IMAGE_WIN_EXPORTS],win_nt_export,win_nt_dll_entry,win_ordinal_exports[USER_IMAGE_WIN_EXPORTS];
     unsigned win_ordinal_base,win_nt_ordinal;
     uint16_t heap_runs[USER_IMAGE_HEAP_PAGES];

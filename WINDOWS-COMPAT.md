@@ -595,3 +595,27 @@ privilege transitions and the separate attach/detach marker.
 This does not yet implement recursive dependency initialization,
 thread notifications, dynamic LoadLibrary/FreeLibrary, TLS callbacks,
 or general third-party DLL or driver loading.
+
+## Real inter-DLL dependency edge
+
+The dual-module profile admits one checked KERNEL32.DLL -> NTDLL.DLL
+dependency. Resolve the provider's import descriptor and readonly IAT
+using its own image base before resolving the executable's imports.
+NTDLL must remain an import leaf. Reject incorrect provider names,
+bound imports, malformed terminators/thunks, inconsistent IAT geometry
+and overlapping export/import metadata before allocating any pages.
+Only after all module plans and relocations are valid are the EXE
+and dependent DLL IATs populated through owned aliases.
+The legacy standalone Kernel32 used by existing storage and process
+fixtures is unchanged.
+
+The dual Kernel32 build has a real linked NTDLL import.
+GetCommandLineW uses that IAT to call RtlInitUnicodeString, and the
+compiler-generated Windows EXE must obtain the existing UTF-16
+command line through this path after process attach. The host ABI
+test also invokes the dependency code before attach, during attachment,
+and after detach; the loader host test verifies the actual PE IAT
+target and malformed dependency rejection with zero allocations.
+A separate QEMU success marker is required. This is one genuine
+transitive edge, not a complete recursive loader, dependency graph,
+API-set resolver, or external application compatibility claim.

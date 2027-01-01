@@ -11,15 +11,19 @@
 struct unicode_string {uint16_t length,maximum;uint32_t padding;const uint16_t *buffer;};
 extern int MS NinjaDllEntry(uint64_t,unsigned,uint64_t);
 extern void MS RtlInitUnicodeString(struct unicode_string *,const uint16_t *);
+extern const uint16_t *MS GetCommandLineW(void);
+void (MS *__imp_RtlInitUnicodeString)(struct unicode_string *,const uint16_t *)=RtlInitUnicodeString;
 
 int main(void){
     unsigned long old_gs;
-    uint64_t teb[16]={0},peb[4]={0};
+    uint64_t teb[16]={0},peb[8]={0},params[16]={0};
     uint64_t reserved=(uintptr_t)peb;
     teb[12]=reserved;
     assert(syscall(SYS_arch_prctl,ARCH_GET_GS,&old_gs)==0);
     assert(syscall(SYS_arch_prctl,ARCH_SET_GS,teb)==0);
     const uint16_t value[]={'N','T',0};
+    peb[4]=(uintptr_t)params;params[15]=(uintptr_t)value;
+    assert(!GetCommandLineW());
     struct unicode_string result={1,1,1,value};
     RtlInitUnicodeString(&result,value);
     assert(!result.length&&!result.maximum&&!result.buffer&&!result.padding);
@@ -30,12 +34,14 @@ int main(void){
     assert(!NinjaDllEntry(MODULE,2,reserved));
     assert(NinjaDllEntry(MODULE,1,reserved)==1);
     assert(!NinjaDllEntry(MODULE,1,reserved));
+    assert(GetCommandLineW()==value);
     RtlInitUnicodeString(&result,value);
     assert(result.length==4&&result.maximum==6&&result.buffer==value&&!result.padding);
     assert(NinjaDllEntry(MODULE,0,reserved)==1);
     assert(!NinjaDllEntry(MODULE,0,reserved));
+    assert(!GetCommandLineW());
     RtlInitUnicodeString(&result,value);
     assert(!result.length&&!result.maximum&&!result.buffer&&!result.padding);
     assert(syscall(SYS_arch_prctl,ARCH_SET_GS,old_gs)==0);
-    puts("PASS: original NTDLL Microsoft x64 attach, detach, GS context and initialization state");
+    puts("PASS: original NTDLL Microsoft x64 attach, detach, GS context and initialization state and dependent Kernel32 call");
 }

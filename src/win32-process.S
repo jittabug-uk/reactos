@@ -93,6 +93,16 @@ GetCommandLineW:
     mov %gs:0x60,%rax
     mov 0x20(%rax),%rax
     mov 0x78(%rax),%rax
+#ifdef NINJA_DUAL_DEP
+    /* Both DLLs are loaded and NTDLL attached before this service runs.
+     * Use the genuine dependency IAT for the Unicode initializer. */
+    sub $56,%rsp
+    mov %rax,%rdx
+    lea 32(%rsp),%rcx
+    call *__imp_RtlInitUnicodeString(%rip)
+    mov 40(%rsp),%rax
+    add $56,%rsp
+#endif
     ret
 .global SetLastError
 SetLastError:

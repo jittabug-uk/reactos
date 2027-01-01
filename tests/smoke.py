@@ -159,6 +159,7 @@ with (out/"qemu.log").open("wb") as qlog:
                        "[OK] WIN32 TWO DLL IMPORTS NTDLL DYNAMIC EXPORT AND THREE MODULE PEB",
                        "[OK] WIN32 NTDLL DIR64 DLL RELOCATION AND ORDINAL IMPORT EXPORT",
                        "[OK] WIN32 NTDLL PROCESS ATTACH AND DETACH",
+                       "[OK] WIN32 KERNEL32 TO NTDLL DEPENDENCY IAT CALL",
                        "[OK] WIN32 VirtualAlloc VirtualFree GetLastError RW NX ZERO REUSE",
                        "[OK] WIN32 CreateFileW WriteFile ReadFile CloseHandle PRIVATE RAM",
                        "[OK] WINDOWS PE32+ DIR64 RELOCATION RING 3 RETURN 110",

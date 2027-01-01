@@ -115,6 +115,11 @@ $(BUILD)/windows-ntdll-probe.o: tests/windows-ntdll-probe.S | $(BUILD)
 	$(CC) -m64 -ffreestanding -fno-pie -c $< -o $@
 $(BUILD)/ntdll.dll $(BUILD)/ntdll.a &: $(BUILD)/windows-ntdll-probe.o tests/windows-ntdll.def Makefile
 	$(LD) -mi386pep --enable-reloc-section --dynamicbase --nxcompat --build-id=none --file-alignment 0x200 --section-alignment 0x1000 --no-insert-timestamp --shared --entry NinjaDllEntry --image-base 0x180000000 --exclude-all-symbols --out-implib $(BUILD)/ntdll.a -o $(BUILD)/ntdll.dll $(filter %.o %.def,$^)
+$(BUILD)/win32-process-dual.o: src/win32-process.S src/user-abi.h | $(BUILD)
+	$(CC) -m64 -ffreestanding -fno-pie -Isrc -DNINJA_DUAL_DEP -c $< -o $@
+$(BUILD)/dual/kernel32.dll: $(BUILD)/win32-process-dual.o $(BUILD)/ntdll.a Makefile
+	mkdir -p $(BUILD)/dual
+	$(LD) $(PE_LINK_FLAGS) --shared --entry 0 --image-base 0x100000080000 --export-all-symbols -o $@ $(filter %.o %.a,$^)
 $(BUILD)/windows-dual-fixed.o: tests/windows-dual-probe.S | $(BUILD)
 	$(CC) -m64 -ffreestanding -fno-pie -c $< -o $@
 $(BUILD)/windows-dual-fixed.exe: $(BUILD)/windows-dual-fixed.o $(BUILD)/kernel32.a $(BUILD)/ntdll.a Makefile
@@ -156,11 +161,11 @@ $(BUILD)/windows-driver-probe.obj: $(BUILD)/windows-driver-probe.o
 	objcopy -O pe-x86-64 $< $@
 $(BUILD)/windows-driver-probe.sys: $(BUILD)/windows-driver-probe.obj $(BUILD)/ntoskrnl.a Makefile
 	$(LD) -mi386pep --image-base 0x140000000 --enable-reloc-section --dynamicbase --nxcompat --build-id=none --file-alignment 0x200 --section-alignment 0x1000 --subsystem native --entry DriverEntry --no-insert-timestamp -o $@ $(filter %.obj %.a,$^)
-$(BUILD)/ntdll-abi-test: tests/ntdll-abi-test.c $(BUILD)/windows-ntdll-probe.o
+$(BUILD)/ntdll-abi-test: tests/ntdll-abi-test.c $(BUILD)/windows-ntdll-probe.o $(BUILD)/win32-process-dual.o
 	$(CC) -m64 -std=c11 -O2 -Wall -Wextra -Werror -no-pie -Wl,-z,noexecstack $^ -o $@
 $(BUILD)/ntdriver-abi-test: tests/ntdriver-abi-test.c $(BUILD)/windows-driver-probe.o $(BUILD)/windows-ntkernel-probe.o
 	$(CC) -m64 -std=c11 -O2 -Wall -Wextra -Werror -no-pie -Wl,-z,noexecstack $^ -o $@
-$(BUILD)/user-probe.o: $(BUILD)/windows-dual-probe.exe $(BUILD)/ntdll.dll $(BUILD)/windows-driver-probe.sys $(BUILD)/ntoskrnl.exe $(BUILD)/windows-write-probe.exe $(BUILD)/windows-storage-probe.exe $(BUILD)/windows-reloc-probe.exe $(BUILD)/user-probe.elf $(BUILD)/windows-probe.exe $(BUILD)/windows-import-probe.exe $(BUILD)/ninjaprobe.dll $(BUILD)/windows-api-probe.exe $(BUILD)/windows-lifecycle-probe.exe $(BUILD)/kernel32.dll
+$(BUILD)/user-probe.o: $(BUILD)/windows-dual-probe.exe $(BUILD)/dual/kernel32.dll $(BUILD)/ntdll.dll $(BUILD)/windows-driver-probe.sys $(BUILD)/ntoskrnl.exe $(BUILD)/windows-write-probe.exe $(BUILD)/windows-storage-probe.exe $(BUILD)/windows-reloc-probe.exe $(BUILD)/user-probe.elf $(BUILD)/windows-probe.exe $(BUILD)/windows-import-probe.exe $(BUILD)/ninjaprobe.dll $(BUILD)/windows-api-probe.exe $(BUILD)/windows-lifecycle-probe.exe $(BUILD)/kernel32.dll
 $(BUILD)/user-transition-asm.o: src/user-transition.S | $(BUILD)
 	$(CC) -m64 -march=x86-64 -mtune=generic -ffreestanding -fno-pie -c $< -o $@
 $(BUILD)/user-image-test: tests/user-image-test.c src/user-image.c src/user-image.h src/user-syscall.c src/user-task.c src/user-syscall.h src/user-task.h src/user-abi.h src/memory.h | $(BUILD)
@@ -221,7 +226,7 @@ $(BUILD)/browser-test: tests/browser-test.c src/browser.c src/browser.h | $(BUIL
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -Isrc tests/browser-test.c src/browser.c -o $@
 $(BUILD)/wpa2-test: tests/wpa2-test.c src/wpa2.c src/wpa2.h src/wifi-crypto.c src/wifi-crypto.h $(BEAR_SRC) $(BEAR_HEADERS) Makefile | $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined,bounds -fno-sanitize-recover=all -Isrc $(BEAR_FLAGS) tests/wpa2-test.c src/wpa2.c src/wifi-crypto.c $(BEAR_SRC) -lcrypto -o $@
-test: $(BUILD)/ntdll-abi-test $(BUILD)/windows-dual-fixed.exe $(BUILD)/windows-dual-probe.exe $(BUILD)/ntdll.dll $(BUILD)/ntdriver-abi-test $(BUILD)/windows-driver-probe.sys $(BUILD)/ntoskrnl.exe $(BUILD)/windows-write-probe.exe $(BUILD)/windows-storage-probe.exe $(BUILD)/windows-reloc-probe.exe $(BUILD)/windows-lifecycle-probe.exe $(BUILD)/windows-api-probe.exe $(BUILD)/kernel32.dll $(BUILD)/windows-probe.exe $(BUILD)/windows-import-probe.exe $(BUILD)/ninjaprobe.dll $(BUILD)/helium-stream-test $(BUILD)/helium-thread-test $(BUILD)/helium-memory-test $(BUILD)/user-image-test $(BUILD)/user-probe.elf $(BUILD)/ninja-tls-test $(BUILD)/entropy-test $(BUILD)/keyboard-test $(BUILD)/ar9287-tx-test $(BUILD)/wpa2-test $(BUILD)/browser-test $(BUILD)/ar9287-scan-test $(BUILD)/bcm57785-reset-test $(BUILD)/ar9287-eeprom-test $(BUILD)/bcm57785-hw-test $(BUILD)/bcm57785-control-test $(BUILD)/bcm57785-rings-test $(BUILD)/usb-hub-test $(BUILD)/rtl8139-test $(BUILD)/network-test $(BUILD)/appstore-test $(BUILD)/NINJAAPP.BIN $(BUILD)/fatread-test $(BUILD)/desktop-test $(BUILD)/install-test $(BUILD)/console-test $(BUILD)/logstore-test $(BUILD)/NINJALOG.BIN $(BUILD)/ntfs-test $(BUILD)/kernel.elf $(BUILD)/report-test $(BUILD)/memory-test $(BUILD)/partition-test $(BUILD)/fat32-test $(BUILD)/recipe-test
+test: $(BUILD)/ntdll-abi-test $(BUILD)/windows-dual-fixed.exe $(BUILD)/windows-dual-probe.exe $(BUILD)/dual/kernel32.dll $(BUILD)/ntdll.dll $(BUILD)/ntdriver-abi-test $(BUILD)/windows-driver-probe.sys $(BUILD)/ntoskrnl.exe $(BUILD)/windows-write-probe.exe $(BUILD)/windows-storage-probe.exe $(BUILD)/windows-reloc-probe.exe $(BUILD)/windows-lifecycle-probe.exe $(BUILD)/windows-api-probe.exe $(BUILD)/kernel32.dll $(BUILD)/windows-probe.exe $(BUILD)/windows-import-probe.exe $(BUILD)/ninjaprobe.dll $(BUILD)/helium-stream-test $(BUILD)/helium-thread-test $(BUILD)/helium-memory-test $(BUILD)/user-image-test $(BUILD)/user-probe.elf $(BUILD)/ninja-tls-test $(BUILD)/entropy-test $(BUILD)/keyboard-test $(BUILD)/ar9287-tx-test $(BUILD)/wpa2-test $(BUILD)/browser-test $(BUILD)/ar9287-scan-test $(BUILD)/bcm57785-reset-test $(BUILD)/ar9287-eeprom-test $(BUILD)/bcm57785-hw-test $(BUILD)/bcm57785-control-test $(BUILD)/bcm57785-rings-test $(BUILD)/usb-hub-test $(BUILD)/rtl8139-test $(BUILD)/network-test $(BUILD)/appstore-test $(BUILD)/NINJAAPP.BIN $(BUILD)/fatread-test $(BUILD)/desktop-test $(BUILD)/install-test $(BUILD)/console-test $(BUILD)/logstore-test $(BUILD)/NINJALOG.BIN $(BUILD)/ntfs-test $(BUILD)/kernel.elf $(BUILD)/report-test $(BUILD)/memory-test $(BUILD)/partition-test $(BUILD)/fat32-test $(BUILD)/recipe-test
 	python3 tests/helium-port-test.py
 	$(BUILD)/helium-memory-test
 	$(BUILD)/helium-thread-test
@@ -241,8 +246,8 @@ test: $(BUILD)/ntdll-abi-test $(BUILD)/windows-dual-fixed.exe $(BUILD)/windows-d
 	$(BUILD)/user-image-test $(BUILD)/windows-storage-probe.exe windows-disk $(BUILD)/kernel32.dll
 	$(BUILD)/user-image-test $(BUILD)/windows-write-probe.exe windows-disk $(BUILD)/kernel32.dll
 	$(BUILD)/user-image-test $(BUILD)/windows-driver-probe.sys windows-driver $(BUILD)/ntoskrnl.exe
-	$(BUILD)/user-image-test $(BUILD)/windows-dual-fixed.exe windows-dual $(BUILD)/kernel32.dll $(BUILD)/ntdll.dll
-	$(BUILD)/user-image-test $(BUILD)/windows-dual-probe.exe windows-dual $(BUILD)/kernel32.dll $(BUILD)/ntdll.dll
+	$(BUILD)/user-image-test $(BUILD)/windows-dual-fixed.exe windows-dual $(BUILD)/dual/kernel32.dll $(BUILD)/ntdll.dll
+	$(BUILD)/user-image-test $(BUILD)/windows-dual-probe.exe windows-dual $(BUILD)/dual/kernel32.dll $(BUILD)/ntdll.dll
 	$(BUILD)/ntdriver-abi-test
 	$(BUILD)/ntdll-abi-test
 	cd third_party/lwip && sha256sum -c SOURCE-SHA256.txt
@@ -295,7 +300,7 @@ clean:
 # Opt-in: requires the verified prepared Helium/Chromium tree and pinned Clang.
 # Never downloads sources or changes the regular kernel/ISO target.
 .PHONY: helium-libcxx-test
-helium-libcxx-test: $(BUILD)/windows-dual-probe.exe $(BUILD)/ntdll.dll $(BUILD)/windows-driver-probe.sys $(BUILD)/ntoskrnl.exe $(BUILD)/windows-write-probe.exe $(BUILD)/windows-storage-probe.exe $(BUILD)/windows-reloc-probe.exe $(BUILD)/windows-probe.exe $(BUILD)/windows-import-probe.exe $(BUILD)/ninjaprobe.dll $(BUILD)/windows-api-probe.exe $(BUILD)/windows-lifecycle-probe.exe $(BUILD)/kernel32.dll $(BUILD)/user-probe-app.o $(BUILD)/helium-sdk.o $(BUILD)/helium-memory.o $(BUILD)/helium-cxx-runtime.o $(BUILD)/helium-thread.o $(BUILD)/helium-thread-probe.o $(BUILD)/helium-stream.o $(BUILD)/helium-stream-probe.o $(BUILD)/user-image-test $(filter-out $(BUILD)/user-probe.o,$(OBJS))
+helium-libcxx-test: $(BUILD)/windows-dual-probe.exe $(BUILD)/dual/kernel32.dll $(BUILD)/ntdll.dll $(BUILD)/windows-driver-probe.sys $(BUILD)/ntoskrnl.exe $(BUILD)/windows-write-probe.exe $(BUILD)/windows-storage-probe.exe $(BUILD)/windows-reloc-probe.exe $(BUILD)/windows-probe.exe $(BUILD)/windows-import-probe.exe $(BUILD)/ninjaprobe.dll $(BUILD)/windows-api-probe.exe $(BUILD)/windows-lifecycle-probe.exe $(BUILD)/kernel32.dll $(BUILD)/user-probe-app.o $(BUILD)/helium-sdk.o $(BUILD)/helium-memory.o $(BUILD)/helium-cxx-runtime.o $(BUILD)/helium-thread.o $(BUILD)/helium-thread-probe.o $(BUILD)/helium-stream.o $(BUILD)/helium-stream-probe.o $(BUILD)/user-image-test $(filter-out $(BUILD)/user-probe.o,$(OBJS))
 	python3 $(HELIUM_PORT)/build-libcxx-probe.py "$(HELIUM_LIBCXX_TREE)" "$(HELIUM_CLANGXX)" $(BUILD)/helium-libcxx
 	$(CXX) $(HELIUM_SDK_FLAGS) -DNINJA_REAL_LIBCXX_PROBE -c tests/helium-compat-probe.cc -o $(BUILD)/helium-libcxx/compat.o
 	$(LD) -m elf_x86_64 -nostdlib --gc-sections -z max-page-size=0x1000 -T tests/user-probe-libcxx.ld -o $(BUILD)/user-probe-libcxx.elf $(filter $(BUILD)/user-probe-app.o $(BUILD)/helium-sdk.o $(BUILD)/helium-memory.o $(BUILD)/helium-cxx-runtime.o $(BUILD)/helium-thread.o $(BUILD)/helium-thread-probe.o $(BUILD)/helium-stream.o $(BUILD)/helium-stream-probe.o,$^) $(BUILD)/helium-libcxx/compat.o $(BUILD)/helium-libcxx/probe.o $(BUILD)/helium-libcxx/algorithm.o $(BUILD)/helium-libcxx/string.o $(BUILD)/helium-libcxx/platform.o $(BUILD)/helium-libcxx/libc-div.o $(BUILD)/helium-libcxx/libc-ldiv.o $(BUILD)/helium-libcxx/libc-lldiv.o $(BUILD)/helium-libcxx/libc-strtol.o $(BUILD)/helium-libcxx/libc-strtoul.o $(BUILD)/helium-libcxx/libc-strtoll.o $(BUILD)/helium-libcxx/libc-strtoull.o $(BUILD)/helium-libcxx/libc-strtof.o $(BUILD)/helium-libcxx/libc-strtod.o $(BUILD)/helium-libcxx/libc-strtold.o

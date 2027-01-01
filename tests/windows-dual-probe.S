@@ -48,6 +48,11 @@ windows_dual_entry:
     jne fail
     cmpq $0,40(%rsp)
     jne fail
+    call *__imp_GetCommandLineW(%rip)
+    test %rax,%rax
+    jz fail
+    cmpw $119,(%rax)
+    jne fail
     call *__imp_GetCurrentProcessId(%rip)
     cmp %gs:0x40,%rax
     jne fail
