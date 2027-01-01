@@ -49,6 +49,10 @@ struct user_image {
  * The root is initially for inspection only: no kernel mappings or CR3 switch. */
 int user_image_stage(struct user_image *image,const uint8_t *file,size_t length,
                      const struct user_allocator *allocator);
+/* Restricted fixed-base PE32+ executable staging only; no Windows APIs.
+ * Does not enter user mode or accept relocations, imports, DLLs or TLS. */
+int user_image_stage_pe(struct user_image *image,const uint8_t *file,size_t length,
+                        const struct user_allocator *allocator);
 int user_image_discard(struct user_image *image);
 int user_image_lookup(const struct user_image *image,uint64_t va,
                       uint64_t *pte,const uint8_t **bytes);

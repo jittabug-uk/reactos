@@ -55,6 +55,65 @@ static int make_plan(const uint8_t *f,size_t n,struct plan *p){
     }
     return p->count&&entry;
 }
+/* Restricted PE32+ adapter for a fixed-base, import-free AMD64 test EXE.
+ * It translates section geometry into the same private-page plan as ELF.
+ * No relocation, DLL loading, TLS, Windows services or execution yet.
+ * The deliberately narrow profile is not a general Windows PE validator. */
+static int make_pe_plan(const uint8_t *f,size_t n,struct plan *p){
+    if(!f||n<64||n>MAX_FILE||le(f,2)!=0x5a4d)return 0;
+    uint64_t pe=le(f+60,4);
+    if(pe<64||!span(pe,24,n)||le(f+pe,4)!=0x4550||le(f+pe+4,2)!=0x8664)return 0;
+    unsigned count=(unsigned)le(f+pe+6,2), optsize=(unsigned)le(f+pe+20,2);
+    unsigned coff=(unsigned)le(f+pe+22,2);
+    if(!count||count>=MAX_PHDR||optsize!=240||!(coff&2)||(coff&0x2000)||!(coff&1))return 0;
+    uint64_t opt=pe+24, sections=opt+optsize;
+    if(!span(opt,optsize,n)||!span(sections,40u*count,n))return 0;
+    const uint8_t *o=f+opt;
+    uint64_t base=le(o+24,8),entry=le(o+16,4),size=le(o+56,4),headers=le(o+60,4);
+    uint64_t fa=le(o+36,4);
+    if(le(o,2)!=0x20b||base!=USER_IMAGE_BASE||le(o+32,4)!=USER_IMAGE_PAGE||
+       fa<512||fa>4096||(fa&(fa-1))||!size||size%USER_IMAGE_PAGE||
+       size>USER_IMAGE_MAX_PAGES*USER_IMAGE_PAGE||size>USER_IMAGE_HEAP_BASE-base||
+       !headers||headers>USER_IMAGE_PAGE||headers%fa||headers<sections+40u*count||headers>n||
+       entry<USER_IMAGE_PAGE||entry>=size||le(o+68,2)!=3||!(le(o+70,2)&0x100)||
+       le(o+108,4)!=16)return 0;
+    /* Unsupported directories are explicitly refused, including imports,
+     * exports, exceptions, certificates, relocations and TLS. */
+    for(unsigned i=0;i<16;i++)if(le(o+112+i*8,8))return 0;
+    p->count=1;p->entry=base+entry;
+    p->load[0]=(struct load){base,0,headers,headers,base+USER_IMAGE_PAGE,PF_R};
+    unsigned pages=1;int found=0;
+    for(unsigned i=0;i<count;i++){
+        const uint8_t *h=f+sections+40u*i;
+        uint64_t vs=le(h+8,4),rva=le(h+12,4),raw=le(h+16,4),off=le(h+20,4);
+        unsigned ch=(unsigned)le(h+36,4),flags=PF_R;
+        /* Refuse object relocations, shared, discardable or unusual sections,
+         * and require the known CODE, initialized DATA or BSS profile. */
+        unsigned kind=ch&0xe0;
+        if(le(h+24,8)||le(h+32,4)||(ch&~0xe00000e0u)||!(ch&0x40000000u)||
+           (kind!=0x20&&kind!=0x40&&kind!=0x80)||!vs||
+           rva<USER_IMAGE_PAGE||rva%USER_IMAGE_PAGE||rva>=size||
+           (raw&&(!off||off<headers||off%fa||raw%fa||!span(off,raw,n)))||
+           (!raw&&off)||(kind==0x80&&raw)||(kind!=0x80&&!raw))return 0;
+        if(ch&0x80000000u)flags|=PF_W;
+        if(ch&0x20000000u)flags|=PF_X;
+        if((flags&(PF_W|PF_X))==(PF_W|PF_X)||((kind==0x20)!=!!(flags&PF_X)))return 0;
+        uint64_t mem=vs>raw?vs:raw;
+        if(mem>size-rva)return 0;
+        uint64_t end=(rva+mem+USER_IMAGE_PAGE-1)&~(uint64_t)(USER_IMAGE_PAGE-1);
+        unsigned add=(unsigned)((end-rva)/USER_IMAGE_PAGE);
+        if(add>USER_IMAGE_MAX_PAGES-pages)return 0;
+        pages+=add;
+        for(unsigned j=0;j<p->count;j++){
+            const struct load *l=&p->load[j];
+            if(base+rva<l->end&&l->va<base+end)return 0;
+            if(raw&&l->filesz&&off<l->offset+l->filesz&&l->offset<off+raw)return 0;
+        }
+        p->load[p->count++]=(struct load){base+rva,off,raw,mem,base+end,flags};
+        if((flags&PF_X)&&entry>=rva&&entry-rva<vs&&entry-rva<raw)found=1;
+    }
+    return found;
+}
 static void clear(uint8_t *p){
     volatile uint8_t *q=p;for(unsigned i=0;i<USER_IMAGE_PAGE;i++)q[i]=0;
 }
@@ -111,15 +170,14 @@ int user_image_discard(struct user_image *s){
     }
     *s=(struct user_image){0};return 1;
 }
-int user_image_stage(struct user_image *s,const uint8_t *f,size_t n,const struct user_allocator *a){
-    struct plan p;
-    if(!s||s->count||s->ready||!a||!a->allocate||!a->release||!make_plan(f,n,&p))return 0;
+static int stage_plan(struct user_image *s,const uint8_t *f,const struct user_allocator *a,const struct plan *p){
+    if(!s||s->count||s->ready||!a||!a->allocate||!a->release)return 0;
     s->allocator=*a;
     struct user_frame *root=new_frame(s);
     if(!root)goto fail;
     s->root=root->phys;
-    for(unsigned i=0;i<p.count;i++){
-        const struct load *l=&p.load[i];
+    for(unsigned i=0;i<p->count;i++){
+        const struct load *l=&p->load[i];
         for(uint64_t va=l->va;va<l->end;va+=USER_IMAGE_PAGE){
             uint64_t off=va-l->va;
             unsigned bytes=off>=l->filesz?0:(unsigned)(l->filesz-off>USER_IMAGE_PAGE?USER_IMAGE_PAGE:l->filesz-off);
@@ -134,9 +192,17 @@ int user_image_stage(struct user_image *s,const uint8_t *f,size_t n,const struct
         if(!page_leaf(s,USER_IMAGE_HEAP_BASE+i*USER_IMAGE_PAGE,1))goto fail;
     for(unsigned i=0;i<2;i++)
         if(!map_page(s,USER_IMAGE_TLS_BASE+i*USER_IMAGE_PAGE,PF_R|PF_W,0,0))goto fail;
-    s->entry=p.entry;s->stack_top=USER_IMAGE_LIMIT;s->ready=1;return 1;
+    s->entry=p->entry;s->stack_top=USER_IMAGE_LIMIT;s->ready=1;return 1;
 fail:
     (void)user_image_discard(s);return 0;
+}
+int user_image_stage(struct user_image *s,const uint8_t *f,size_t n,const struct user_allocator *a){
+    struct plan p;
+    return make_plan(f,n,&p)&&stage_plan(s,f,a,&p);
+}
+int user_image_stage_pe(struct user_image *s,const uint8_t *f,size_t n,const struct user_allocator *a){
+    struct plan p;
+    return make_pe_plan(f,n,&p)&&stage_plan(s,f,a,&p);
 }
 int user_image_lookup(const struct user_image *s,uint64_t va,uint64_t *pte,const uint8_t **bytes){
     if(!s||!s->ready||va<USER_IMAGE_BASE||va>=USER_IMAGE_LIMIT||!pte||!bytes)return 0;

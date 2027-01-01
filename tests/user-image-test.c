@@ -56,19 +56,59 @@ static void refused(uint8_t *f,size_t n){
     reset(N);assert(!user_image_stage(&image,f,n,&a));
     assert(!pool.calls&&!image.count&&!image.root);
 }
+static int test_windows_pe(uint8_t *f,uint8_t *bad,size_t n){
+    const uint64_t base=USER_IMAGE_BASE;
+    reset(N);assert(user_image_stage_pe(&image,f,n,&a));
+    unsigned frames=image.count;
+    assert(image.entry==base+4096&&image.stack_top==USER_IMAGE_LIMIT);
+    assert(lookup(base,USER_IMAGE_PTE_NX|5)[0]=='M');
+    const uint8_t *code=lookup(image.entry,5);
+    assert(code[0]==0x48&&code[1]==0x83&&code[2]==0xec&&code[3]==40);
+    assert(!memcmp(lookup(base+8192,USER_IMAGE_PTE_NX|5),"NINJA-PE",8));
+    assert(rd(lookup(base+12288,USER_IMAGE_PTE_NX|7),8)==UINT64_C(0x1122334455667788));
+    for(unsigned p=4;p<6;p++)for(unsigned i=0;i<4096;i++)
+        assert(!lookup(base+p*4096,USER_IMAGE_PTE_NX|7)[i]);
+    uint64_t flags;const uint8_t *bytes;
+    assert(!user_image_lookup(&image,base+6*4096,&flags,&bytes));
+    assert(!user_image_lookup(&image,USER_IMAGE_LIMIT-5*4096,&flags,&bytes));
+    assert(user_image_discard(&image));
+    for(unsigned i=0;i<frames;i++){
+        reset(i);assert(!user_image_stage_pe(&image,f,n,&a));
+        assert(!image.count&&!image.root&&!image.ready);
+    }
+    const size_t pe=(size_t)rd(f+60,4),opt=pe+24,sh=opt+(size_t)rd(f+pe+20,2);
+#define BADPE(off,val,w) do {memcpy(bad,f,n);wr(bad+(off),(val),(w));reset(N); \
+    assert(!user_image_stage_pe(&image,bad,n,&a));assert(!pool.calls&&!image.count);}while(0)
+    BADPE(0,0,2);BADPE(60,UINT32_MAX,4);BADPE(pe+4,0x14c,2);
+    BADPE(pe+6,0xffff,2);BADPE(pe+20,0,2);BADPE(pe+22,0x2002,2);
+    BADPE(opt,0x10b,2);BADPE(opt+24,0x400000,8);BADPE(opt+16,8192,4);
+    BADPE(opt+16,4096+100,4);BADPE(opt+32,512,4);BADPE(opt+36,513,4);
+    BADPE(opt+56,UINT32_MAX,4);BADPE(opt+60,0,4);BADPE(opt+70,0,2);
+    BADPE(opt+112+8,4096,4);BADPE(opt+112+5*8,4096,4);BADPE(opt+112+9*8,4096,4);
+    BADPE(sh+12,0,4);BADPE(sh+8,UINT32_MAX,4);BADPE(sh+20,UINT32_MAX,4);
+    BADPE(sh+36,0xe0000020,4);BADPE(sh+40+12,4096,4);
+    BADPE(sh+40+20,rd(f+sh+20,4),4);
+#undef BADPE
+    reset(N);assert(!user_image_stage_pe(&image,f,63,&a)&&!pool.calls);
+    reset(N);assert(!user_image_stage(&image,f,n,&a)&&!pool.calls);
+    puts("PASS: genuine AMD64 Windows PE32+ fixed-base image staged; RX/R/NX/RW, BSS, guard, malformed images and rollback");
+    return 0;
+}
 int main(int argc,char **argv){
-    assert(argc==2||(argc==3&&!strcmp(argv[2],"sdk-rodata")));
-    const int sdk_ro=argc==3;
+    assert(argc==2||(argc==3&&(!strcmp(argv[2],"sdk-rodata")||!strcmp(argv[2],"windows-pe"))));
+    const int windows_pe=argc==3&&!strcmp(argv[2],"windows-pe");
+    const int sdk_ro=argc==3&&!windows_pe;
     FILE *in=fopen(argv[1],"rb");assert(in);
     assert(!fseek(in,0,SEEK_END));long len=ftell(in);assert(len>0&&len<1000000);
     rewind(in);size_t n=(size_t)len;uint8_t *f=malloc(n),*bad=malloc(n);assert(f&&bad);
     assert(fread(f,1,n,in)==n);fclose(in);
+    if(windows_pe){int result=test_windows_pe(f,bad,n);free(f);free(bad);return result;}
     reset(N);assert(user_image_stage(&image,f,n,&a));unsigned frames=image.count;
     assert(image.entry==USER_IMAGE_BASE&&image.stack_top==USER_IMAGE_LIMIT);
     assert(lookup(image.entry,5)[0]==0x90);
     /* Additional SDK text must stay RX and never displace legacy data. */
     const size_t sdk_ph=(size_t)rd(f+32,8)+4*56;
-    assert(rd(f+56,2)==(uint64_t)(sdk_ro?6:5)&&rd(f+sdk_ph,4)==1&&rd(f+sdk_ph+4,4)==5);
+    assert(rd(f+56,2)==(uint64_t)(sdk_ro?7:5)&&rd(f+sdk_ph,4)==1&&rd(f+sdk_ph+4,4)==5);
     const uint64_t sdk_va=rd(f+sdk_ph+16,8);
     assert(sdk_va>=USER_IMAGE_BASE+5*4096);
     assert(lookup(sdk_va,5)[0]==f[rd(f+sdk_ph+8,8)]);
@@ -91,6 +131,19 @@ int main(int argc,char **argv){
         assert(user_syscall_dispatch(&ro_calls,NINJA_SYS_READ,0,va,1)==-NINJA_EFAULT);
         assert(!ro_calls.consumed);
         puts("PASS: isolated multi-page upstream constants mapped read-only/NX");
+        const size_t data_ph=sdk_ro_ph+56;
+        assert(rd(f+data_ph,4)==1&&rd(f+data_ph+4,4)==6);
+        const uint64_t dva=rd(f+data_ph+16,8), doff=rd(f+data_ph+8,8);
+        const uint64_t dsize=rd(f+data_ph+32,8), dmem=rd(f+data_ph+40,8);
+        assert(dva>=va+mem&&dva%4096==0&&dmem>0);
+        assert(dsize<=dmem&&doff<=n&&dsize<=n-doff);
+        for(uint64_t at=0;at<dmem;at+=4096){
+            const uint8_t *page=lookup(dva+at,USER_IMAGE_PTE_NX|7);
+            const uint64_t bytes=at>=dsize?0:(dsize-at>4096?4096:dsize-at);
+            assert(!memcmp(page,f+doff+(at<dsize?at:dsize),(size_t)bytes));
+            for(uint64_t i=bytes;i<4096;i++)assert(!page[i]);
+        }
+        puts("PASS: isolated upstream writable data and zero-filled BSS mapped RW/NX");
     }
     assert(!memcmp(lookup(USER_IMAGE_BASE+4096,USER_IMAGE_PTE_NX|5),"NINJA-USER",10));
     const uint8_t *data=lookup(USER_IMAGE_BASE+8192,USER_IMAGE_PTE_NX|7);
@@ -486,7 +539,7 @@ int main(int argc,char **argv){
     BAD(ph+16,USER_IMAGE_LIMIT-4096,8); BAD(ph+32,UINT64_MAX,8); BAD(ph+40,UINT64_MAX,8);
     BAD(ph+40,257*4096,8); BAD(ph+48,8192,8); BAD(ph+56+16,USER_IMAGE_BASE,8);
     BAD(ph+3*56+4,7,4); BAD(sdk_ph+4,7,4);
-    if(sdk_ro){BAD(sdk_ro_ph+4,7,4);BAD(sdk_ro_ph+16,sdk_va,8);}
+    if(sdk_ro){BAD(sdk_ro_ph+4,7,4);BAD(sdk_ro_ph+16,sdk_va,8);BAD(sdk_ro_ph+56+4,7,4);BAD(sdk_ro_ph+56+16,sdk_va,8);}
     /* Truncation of initialized data is rejected before any physical allocation. */
     refused(f,(size_t)rd(f+ph+2*56+8,8)+7);
     free(f);free(bad);
