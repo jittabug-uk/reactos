@@ -15,6 +15,7 @@ clang = args.clang.absolute()  # Preserve the clang++ driver name through symlin
 root = Path(__file__).resolve().parents[2]
 config = tree / "buildtools/third_party/libc++"
 libcxx = tree / "third_party/libc++/src"
+libc = tree / "third_party/llvm-libc/src"
 source = (config / "__config_site").read_bytes()
 if hashlib.sha256(source).hexdigest() != "0535ef6fe76cbed9dd39a9aff5f75b5e82c23a44a7eeb80fca1092512f10cafb":
     raise SystemExit("Unreviewed upstream Chromium libc++ configuration")
@@ -44,7 +45,7 @@ flags = ["--target=x86_64-unknown-none-elf", "-std=c++23", "-O2",
          "-mno-avx", "-mno-avx2", "-fno-stack-protector", "-fno-unwind-tables",
          "-fno-asynchronous-unwind-tables", "-nostdinc", "-D__ninja__",
          "-DOFFICIAL_BUILD", "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST"]
-for include in (out, config, libcxx / "include", resource / "include",
+for include in (out, config, libcxx / "include", libc / "include", resource / "include",
                 root / "browser-source/ninja-port/sdk/include"):
     flags += ["-isystem", str(include)]
 # Compile original upstream string.cpp unmodified; only the platform ABI
@@ -57,4 +58,11 @@ for source, name in ((root / "tests/helium-libcxx-probe.cc", "probe.o"),
                      (libcxx / "src/string.cpp", "string.o"),
                      (root / "browser-source/ninja-port/libcxx-platform.cc", "platform.o")):
     subprocess.run([clang, *flags, "-c", source, "-o", out / name], check=True)
-print("Genuine Chromium libc++ native objects built (containers, algorithms and string)")
+# Compile the original C-library objects in public packaging (overlay) mode.
+# This uses Ninja's existing thread-local errno, not a host library.
+libc_flags = [*flags, "-I", str(libc), "-DLIBC_NAMESPACE=__ninja_llvm_libc",
+              "-DLIBC_COPT_PUBLIC_PACKAGING"]
+for name in ("div", "ldiv", "lldiv", "strtol", "strtoul", "strtoll", "strtoull"):
+    subprocess.run([clang, *libc_flags, "-c", libc / f"src/stdlib/{name}.cpp",
+                    "-o", out / f"libc-{name}.o"], check=True)
+print("Genuine Chromium libc++ and LLVM libc objects built (string and integer conversion)")

@@ -1,11 +1,15 @@
 /* Private header for compiling the original libc++ string translation unit.
- * C numeric declarations are not implementations. Until the actual C library
- * is ported, unused sections are discarded and any use of them fails to link.
+ * The integer routines are provided by pinned LLVM libc sources. Floating
+ * parsing and snprintf remain declarations only; using them fails to link.
  * errno values follow Ninja's existing Linux-compatible numeric ABI.
  */
 #pragma once
 #include <stddef.h>
 #include <errno.h>
+// Use the original LLVM libc public type definitions, not local copies.
+#include <llvm-libc-types/div_t.h>
+#include <llvm-libc-types/ldiv_t.h>
+#include <llvm-libc-types/lldiv_t.h>
 #ifndef EACCES
 #define EACCES 13
 #endif
@@ -238,6 +242,9 @@
 #define EXDEV 18
 #endif
 extern "C" {
+div_t div(int, int);
+ldiv_t ldiv(long, long);
+lldiv_t lldiv(long long, long long);
 long strtol(const char *, char **, int);
 unsigned long strtoul(const char *, char **, int);
 long long strtoll(const char *, char **, int);

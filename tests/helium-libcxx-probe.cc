@@ -8,6 +8,8 @@
 #include <utility>
 #include <limits>
 #include <charconv>
+#include <cstdlib>
+#include <cerrno>
 #include <vector>
 
 extern "C" int ninja_libcxx_probe(){
@@ -53,5 +55,19 @@ extern "C" int ninja_libcxx_probe(){
     unsigned long long parsed=0;
     auto result=std::from_chars(decimal,decimal+20,parsed);
     if(result.ec!=std::errc{} || result.ptr!=decimal+20 || parsed!=maximum)return 51;
+    // std::sto* must call the original LLVM libc implementations.
+    size_t consumed=0;
+    errno=EDOM;
+    if(std::stoi(" -0x2a!",&consumed,0)!=-42 || consumed!=6 || errno!=EDOM)return 52;
+    if(std::stoll("-9223372036854775808")!=minimum ||
+       std::stoull("18446744073709551615")!=maximum)return 53;
+    const char overflow[]="18446744073709551616!";
+    char *end=nullptr;
+    errno=0;
+    if(std::strtoull(overflow,&end,10)!=maximum || end!=overflow+20 || errno!=ERANGE)return 54;
+    auto quotient=std::ldiv(-43L,5L);
+    auto large=std::lldiv(-43LL,5LL);
+    if(quotient.quot!=-8 || quotient.rem!=-3 || large.quot!=-8 || large.rem!=-3)return 55;
+    errno=0;
     return 0;
 }
