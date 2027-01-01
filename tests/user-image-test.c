@@ -475,15 +475,55 @@ static int test_windows_pair(uint8_t *f,uint8_t *bad,size_t n,const char *dllpat
              "PASS: genuine PE32+ DLL named import bound to RX export; IAT RO/NX, malformed tables and allocation rollback");
     return 0;
 }
+static int test_windows_driver(uint8_t *f,uint8_t *bad,size_t n,const char *dllpath){
+    FILE *in=fopen(dllpath,"rb");assert(in);
+    assert(!fseek(in,0,SEEK_END));long l=ftell(in);assert(l>0&&l<1000000);
+    rewind(in);size_t dn=(size_t)l;uint8_t *dll=malloc(dn);assert(dll);
+    assert(fread(dll,1,dn,in)==dn);fclose(in);
+    size_t eo=(size_t)rd(f+60,4)+24,doff=(size_t)rd(dll+60,4)+24;
+    uint64_t ir=rd(f+eo+120,4),iat=rd(f+file_rva(f,ir)+16,4);
+    size_t exp=file_rva(dll,rd(dll+doff+112,4));
+    assert(rd(f+eo+68,2)==1&&rd(dll+doff+68,2)==1);
+    reset(N);assert(!user_image_stage_winapi_pair(&image,f,n,dll,dn,&a)&&!pool.calls);
+    reset(N);assert(user_image_stage_ntdriver_pair(&image,f,n,dll,dn,&a));
+    unsigned frames=image.count;
+    assert(image.driver_probe&&!image.winapi&&image.entry==USER_IMAGE_BASE+4096);
+    assert(rd(lookup(USER_IMAGE_BASE+iat,USER_IMAGE_PTE_NX|5),8)==
+           USER_IMAGE_WIN_DLL+fixture_export(dll,exp,"RtlInitUnicodeString"));
+    uint64_t tab=file_rva(f,rd(f+eo+152,4));
+    assert(rd(f+tab+4,4)==12);
+    uint64_t page=rd(f+tab,4),rva=page+(rd(f+tab+8,2)&4095);
+    uint64_t value=rd(lookup(USER_IMAGE_BASE+rva,5),8);
+    assert(rd(lookup(value,5),2)=='N');
+    rva=page+(rd(f+tab+10,2)&4095);
+    assert(rd(lookup(USER_IMAGE_BASE+rva,5),8)==USER_IMAGE_BASE+iat);
+    struct user_tasks t;assert(!user_threads_init(&t,&image)&&!user_thread_session_init(&t,&image));
+    assert(user_image_stage_ntdriver_pair(&other,f,n,dll,dn,&a));
+    assert(!user_tasks_init(&t,&image,&other));
+    assert(user_image_discard(&other)&&user_image_discard(&image));
+    for(unsigned i=0;i<frames;i++){
+        reset(i);assert(!user_image_stage_ntdriver_pair(&image,f,n,dll,dn,&a));
+        assert(!image.count&&!image.ready);
+    }
+    memcpy(bad,f,n);wr(bad+eo+68,3,2);reset(N);
+    assert(!user_image_stage_ntdriver_pair(&image,bad,n,dll,dn,&a)&&!pool.calls);
+    memcpy(bad,f,n);wr(bad+file_rva(f,rd(f+file_rva(f,ir)+12,4)),'X',1);reset(N);
+    assert(!user_image_stage_ntdriver_pair(&image,bad,n,dll,dn,&a)&&!pool.calls);
+    memcpy(bad,f,n);wr(bad+tab+8,0x300b,2);reset(N);
+    assert(!user_image_stage_ntdriver_pair(&image,bad,n,dll,dn,&a)&&!pool.calls);
+    free(dll);puts("PASS: native x64 SYS dormant staging, named NT import, relocation, rollback and task refusal");
+    return 0;
+}
 int main(int argc,char **argv){
     assert(argc==2||(argc==3&&(!strcmp(argv[2],"sdk-rodata")||!strcmp(argv[2],"windows-pe")||!strcmp(argv[2],"windows-reloc")))||
-           (argc==4&&(!strcmp(argv[2],"windows-pair")||!strcmp(argv[2],"windows-api")||!strcmp(argv[2],"windows-lifecycle")||!strcmp(argv[2],"windows-disk"))));
+           (argc==4&&(!strcmp(argv[2],"windows-pair")||!strcmp(argv[2],"windows-api")||!strcmp(argv[2],"windows-lifecycle")||!strcmp(argv[2],"windows-disk")||!strcmp(argv[2],"windows-driver"))));
     const int windows_pe=argc==3&&!strcmp(argv[2],"windows-pe");
     const int sdk_ro=argc==3&&!windows_pe;
     FILE *in=fopen(argv[1],"rb");assert(in);
     assert(!fseek(in,0,SEEK_END));long len=ftell(in);assert(len>0&&len<1000000);
     rewind(in);size_t n=(size_t)len;uint8_t *f=malloc(n),*bad=malloc(n);assert(f&&bad);
     assert(fread(f,1,n,in)==n);fclose(in);
+    if(argc==4&&!strcmp(argv[2],"windows-driver")){int result=test_windows_driver(f,bad,n,argv[3]);free(f);free(bad);return result;}
     if(argc==4){int result=test_windows_pair(f,bad,n,argv[3],(!strcmp(argv[2],"windows-lifecycle")?2:!strcmp(argv[2],"windows-disk")?3:!strcmp(argv[2],"windows-api")));free(f);free(bad);return result;}
     if(argc==3&&!strcmp(argv[2],"windows-reloc")){int result=test_windows_reloc(f,bad,n);free(f);free(bad);return result;}
     if(windows_pe){int result=test_windows_pe(f,bad,n);free(f);free(bad);return result;}

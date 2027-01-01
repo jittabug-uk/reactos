@@ -44,7 +44,7 @@ struct user_image {
     unsigned count;
     uint64_t root,entry,stack_top;
     int ready;
-    int winapi,win_environment;
+    int winapi,win_environment,driver_probe;
     uint64_t win_exports[USER_IMAGE_WIN_EXPORTS];
     uint16_t heap_runs[USER_IMAGE_HEAP_PAGES];
     int heap_failed;
@@ -67,6 +67,9 @@ int user_image_stage_pe_pair(struct user_image *image,const uint8_t *exe,size_t 
                              const uint8_t *dll,size_t dll_length,const struct user_allocator *allocator);
 /* Whitelisted test Win32 imports from our narrow Kernel32 process bridge. */
 int user_image_stage_winapi_pair(struct user_image *image,const uint8_t *exe,size_t exe_length,
+                                 const uint8_t *dll,size_t dll_length,const struct user_allocator *allocator);
+/* Dormant native-subsystem test driver; never permitted as a runnable task. */
+int user_image_stage_ntdriver_pair(struct user_image *image,const uint8_t *exe,size_t exe_length,
                                  const uint8_t *dll,size_t dll_length,const struct user_allocator *allocator);
 uint64_t user_image_win_export(const struct user_image *image,const char *name);
 /* Initialize the limited x64 TEB/PEB prefix for a dormant, single-thread Win32 fixture. */

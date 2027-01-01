@@ -41,4 +41,11 @@ windows_storage_end:
 windows_write_start:
 .incbin "build/windows-write-probe.exe"
 windows_write_end:
+.global windows_driver_start,windows_driver_end,windows_ntkernel_start,windows_ntkernel_end
+windows_driver_start:
+.incbin "build/windows-driver-probe.sys"
+windows_driver_end:
+windows_ntkernel_start:
+.incbin "build/ntoskrnl.exe"
+windows_ntkernel_end:
 .section .note.GNU-stack,"",@progbits

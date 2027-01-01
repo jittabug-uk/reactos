@@ -8,6 +8,7 @@ extern const uint8_t windows_import_start[],windows_import_end[],windows_dll_sta
 extern const uint8_t windows_api_start[],windows_api_end[],windows_kernel32_start[],windows_kernel32_end[];
 extern const uint8_t windows_lifecycle_start[],windows_lifecycle_end[];
 extern const uint8_t windows_reloc_start[],windows_reloc_end[];
+extern const uint8_t windows_driver_start[],windows_driver_end[],windows_ntkernel_start[],windows_ntkernel_end[];
 static struct user_image image,other,windows,linked,api[2],lifecycle,reloc;
 static int allocate(void *ctx,struct user_frame *out){
     (void)ctx;uint64_t pa=pmm_alloc_range(0,PMM_LOW_LIMIT);
@@ -24,6 +25,14 @@ int user_image_boot_test(void){
     uint64_t old_cr3,new_cr3,pte;const uint8_t *bytes=0;
     __asm__ volatile("mov %%cr3,%0":"=r"(old_cr3));
     const struct user_allocator a={0,allocate,release};
+    /* Verify a native driver in dormant pages and release before any ring-3 test. */
+    if(!user_image_stage_ntdriver_pair(&reloc,windows_driver_start,
+            (size_t)((uintptr_t)windows_driver_end-(uintptr_t)windows_driver_start),
+            windows_ntkernel_start,(size_t)((uintptr_t)windows_ntkernel_end-(uintptr_t)windows_ntkernel_start),&a))return 0;
+    int driver_ok=reloc.driver_probe&&!reloc.winapi&&reloc.root!=old_cr3&&
+        user_image_lookup(&reloc,reloc.entry,&pte,&bytes)&&(pte&(USER_IMAGE_PTE_NX|7))==5&&
+        user_image_lookup(&reloc,USER_IMAGE_WIN_DLL,&pte,&bytes)&&(pte&(USER_IMAGE_PTE_NX|7))==(USER_IMAGE_PTE_NX|5);
+    if(!user_image_discard(&reloc)||!driver_ok||pmm_free_count()!=before)return 0;
     if(!user_image_stage(&image,user_probe_start,
             (size_t)((uintptr_t)user_probe_end-(uintptr_t)user_probe_start),&a))return 0;
     int good=image.root!=old_cr3&&image.entry==USER_IMAGE_BASE&&

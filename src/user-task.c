@@ -2,7 +2,7 @@
 
 static int frame_valid(const struct user_image *im,const struct syscall_frame *f,uint64_t top){
     uint64_t pte;const uint8_t *alias;
-    return im&&im->ready&&f&&f->vector==128&&!f->error&&
+    return im&&im->ready&&!im->driver_probe&&f&&f->vector==128&&!f->error&&
         f->cs==0x1b&&f->ss==0x23&&
         f->rsp>=top-USER_IMAGE_STACK_PAGES*USER_IMAGE_PAGE&&
         f->rsp<=top&&
@@ -36,7 +36,7 @@ static int task_init(struct user_task *p,struct user_image *im,unsigned i,int sh
     return 1;
 }
 int user_threads_init(struct user_tasks *t,struct user_image *im){
-    if(!t||!im||!im->ready||im->winapi)return 0;
+    if(!t||!im||!im->ready||im->winapi||im->driver_probe)return 0;
     *t=(struct user_tasks){0};t->shared=1;
     for(unsigned i=0;i<USER_TASK_COUNT;i++)if(!task_init(&t->task[i],im,i,1))return 0;
     return 1;
@@ -57,7 +57,7 @@ static int clear_context(struct user_task *p){
     return 1;
 }
 int user_thread_session_init(struct user_tasks *t,struct user_image *im){
-    if(!t||!im||!im->ready||im->winapi)return 0;
+    if(!t||!im||!im->ready||im->winapi||im->driver_probe)return 0;
     *t=(struct user_tasks){0};t->shared=1;t->dynamic=1;t->next_tid=2;
     if(!task_init(&t->task[0],im,0,1)||!clear_context(&t->task[0]))return 0;
     t->task[0].frame.rdi=9;
@@ -81,7 +81,7 @@ static int64_t start_thread(struct user_tasks *t,const struct syscall_frame *f){
     return (int64_t)q.tid;
 }
 int user_tasks_init(struct user_tasks *t,struct user_image *a,struct user_image *b){
-    if(!t||!a||!b||a==b||!a->ready||!b->ready||!a->root||!b->root||
+    if(!t||!a||!b||a==b||!a->ready||!b->ready||a->driver_probe||b->driver_probe||!a->root||!b->root||
        a->root==b->root||!a->count||!b->count||
        a->count>USER_IMAGE_MAX_FRAMES||b->count>USER_IMAGE_MAX_FRAMES)return 0;
     /* Refuse shared allocator frames, even when the roots differ. */

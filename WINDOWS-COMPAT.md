@@ -347,3 +347,22 @@ both QEMU PID contexts must load this image. Host tests check mapped
 metadata and malformed records. This is metadata admission only, not
 stack unwinding, structured exception handling (SEH) or arbitrary
 Windows executable support.
+
+## Native x64 driver-format admission (dormant)
+
+A separately linked original Windows native-subsystem .sys test image
+with the standard x64 DriverEntry symbol now enters a separate restricted
+driver-format admission path. It imports RtlInitUnicodeString by name from
+an original test export image named ntoskrnl.exe (not Microsoft code);
+the loader validates both native-subsystem images, resolves the import,
+applies DIR64 relocations and stages private user-address pages with
+RX/R/NX/RW protection. Driver-format images are marked and denied by
+user task/frame initialization, and never activated or mapped into the
+kernel. The boot self-test stages, verifies and discards the driver before
+any ring-3 execution, checking that all physical pages are returned.
+Host tests validate both relocated operands, IAT export, wrong subsystem
+and import rejection, rollback, and denied task creation. Both standard
+and libc++ kernel fixture builds carry the driver resources.
+This is a first driver-loader format checkpoint only: DriverEntry is not
+called; no WDM/KMDF, NT kernel object, IRQ, DMA, PnP, or actual third-party
+Windows driver execution is provided.
