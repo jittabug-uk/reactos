@@ -113,8 +113,8 @@ $(BUILD)/win32-process.o: src/win32-process.S src/user-abi.h | $(BUILD)
 	$(CC) -m64 -ffreestanding -fno-pie -Isrc -c $< -o $@
 $(BUILD)/windows-ntdll-probe.o: tests/windows-ntdll-probe.S | $(BUILD)
 	$(CC) -m64 -ffreestanding -fno-pie -c $< -o $@
-$(BUILD)/ntdll.dll $(BUILD)/ntdll.a &: $(BUILD)/windows-ntdll-probe.o Makefile
-	$(LD) $(PE_LINK_FLAGS) --shared --entry 0 --image-base 0x1000000c0000 --export-all-symbols --out-implib $(BUILD)/ntdll.a -o $(BUILD)/ntdll.dll $<
+$(BUILD)/ntdll.dll $(BUILD)/ntdll.a &: $(BUILD)/windows-ntdll-probe.o tests/windows-ntdll.def Makefile
+	$(LD) -mi386pep --enable-reloc-section --dynamicbase --nxcompat --build-id=none --file-alignment 0x200 --section-alignment 0x1000 --no-insert-timestamp --shared --entry 0 --image-base 0x180000000 --exclude-all-symbols --out-implib $(BUILD)/ntdll.a -o $(BUILD)/ntdll.dll $(filter %.o %.def,$^)
 $(BUILD)/windows-dual-fixed.o: tests/windows-dual-probe.S | $(BUILD)
 	$(CC) -m64 -ffreestanding -fno-pie -c $< -o $@
 $(BUILD)/windows-dual-fixed.exe: $(BUILD)/windows-dual-fixed.o $(BUILD)/kernel32.a $(BUILD)/ntdll.a Makefile
@@ -122,8 +122,9 @@ $(BUILD)/windows-dual-fixed.exe: $(BUILD)/windows-dual-fixed.o $(BUILD)/kernel32
 # Compile actual C with the Microsoft x64 ABI, then link a relocatable PE.
 $(BUILD)/windows-dual-probe.o: tests/windows-dual-probe.c | $(BUILD)
 	$(CC) -m64 -mabi=ms -mcmodel=large -ffreestanding -fno-pie -fno-pic -fno-ident -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -mno-red-zone -mgeneral-regs-only -Wall -Wextra -Werror -O2 -c $< -o $@
-$(BUILD)/windows-dual-probe.exe: $(BUILD)/windows-dual-probe.o $(BUILD)/kernel32.a $(BUILD)/ntdll.a Makefile
+$(BUILD)/windows-dual-probe.exe: $(BUILD)/windows-dual-probe.o $(BUILD)/kernel32.a $(BUILD)/ntdll.a tests/pe-import-ordinal.py Makefile
 	$(LD) -mi386pep --image-base 0x140000000 --enable-reloc-section --dynamicbase --nxcompat --build-id=none --file-alignment 0x200 --section-alignment 0x1000 --subsystem console --entry windows_dual_entry --no-insert-timestamp -o $@ $(filter %.o %.a,$^)
+	python3 tests/pe-import-ordinal.py $@
 $(BUILD)/windows-api-probe.o: tests/windows-api-probe.S | $(BUILD)
 	$(CC) -m64 -ffreestanding -fno-pie -c $< -o $@
 $(BUILD)/kernel32.dll $(BUILD)/kernel32.a &: $(BUILD)/win32-process.o Makefile

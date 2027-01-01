@@ -52,7 +52,8 @@ struct user_image {
     uint64_t root,entry,stack_top;
     int ready;
     int winapi,win_multi,win_environment,driver_probe,driver_environment,driver_device_live,driver_irp_state;
-    uint64_t win_exports[USER_IMAGE_WIN_EXPORTS],win_nt_export;
+    uint64_t win_exports[USER_IMAGE_WIN_EXPORTS],win_nt_export,win_ordinal_exports[USER_IMAGE_WIN_EXPORTS];
+    unsigned win_ordinal_base,win_nt_ordinal;
     uint16_t heap_runs[USER_IMAGE_HEAP_PAGES];
     int heap_failed;
     void (*invalidate)(uint64_t va);
@@ -82,6 +83,7 @@ int user_image_stage_winapi_dual(struct user_image *image,const uint8_t *exe,siz
 int user_image_stage_ntdriver_pair(struct user_image *image,const uint8_t *exe,size_t exe_length,
                                  const uint8_t *dll,size_t dll_length,const struct user_allocator *allocator);
 int user_image_driver_environment(struct user_image *image);
+uint64_t user_image_win_ordinal(const struct user_image *image,uint64_t module,uint64_t ordinal);
 uint64_t user_image_win_nt_export(const struct user_image *image,const char *name);
 uint64_t user_image_win_export(const struct user_image *image,const char *name);
 /* Initialize the limited x64 TEB/PEB prefix for a dormant, single-thread Win32 fixture. */

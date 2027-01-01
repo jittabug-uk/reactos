@@ -539,3 +539,38 @@ PE linker instead, avoiding the fragile intermediate conversion. The
 resulting PE retains both import descriptors and all 11 linked DIR64
 fixups, locally verified through the actual loader and malformed-image
 tests. The full CI and QEMU gates remain unchanged.
+
+## Relocatable DLLs and bounded ordinal lookup
+
+Build 167 passed all 17 workflow jobs including QEMU. Next integration
+batch generalizes the existing bounded DIR64 planner to each module's
+actual base. The two-module profile can independently relocate either
+DLL from its aligned preferred base, validating all tables before any
+mapping. The RX/RW fixups remain disjoint from RO export/import tables;
+application and DLL fixups are applied through owned kernel aliases
+before the IAT is published. The original NTDLL bridge now links at
+0x180000000 and its string routine actually dereferences a relocated
+RX absolute operand and a writable initialized internal pointer.
+Its export is explicitly limited to RtlInitUnicodeString at ordinal 7
+using an original module definition file.
+
+The bounded dual-module profile validates ordinal thunk encodings
+against the explicit export ordinal base and the already verified
+named-export table. Reserved bits, wrong ordinals or IAT/ILT mismatches
+fail; repeated imports through aliases remain refused. Runtime
+GetProcAddress accepts ordinals only for the validated dual-module
+profile, using kernel-owned metadata and RX checks. The old single
+module named-only profile remains unchanged. The C fixture's actual
+NTDLL import is switched from its linked name to ordinal 7 by a
+checked fixture-only post-link script; the assembly host regression
+retains named imports. C execution must also look up the same export
+by name and ordinal through GetProcAddress, call it, check PID and
+exit normally. The QEMU gate requires the new marker and five ordered
+kernel calls. Host tests check actual DLL fixups, both binding methods,
+runtime aliases, wrong ordinal/reserved bits, wrong relocation target,
+rollback and earlier ELF/PE/driver test paths.
+
+This is bounded support for relocated reviewed DLLs and ordinal
+resolution, not general Windows API-set forwarding, recursive DLL
+dependency loading, DLL initialization or third-party application
+execution. Full QEMU verification is required before claiming success.

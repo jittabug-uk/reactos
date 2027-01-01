@@ -363,8 +363,11 @@ uint64_t user_win_module_call(struct user_syscall_state *s,uint64_t nr,uint64_t 
             }
         }
     }else if(nr==NINJA_SYS_WIN_PROC&&(a==USER_IMAGE_WIN_DLL||(im->win_multi&&a==USER_IMAGE_WIN_DLL2))){
-        error=127; /* ERROR_PROC_NOT_FOUND: including unsupported ordinal lookups */
-        if(b>65535){
+        error=127; /* ERROR_PROC_NOT_FOUND */
+        if(b<=65535){
+            const uint8_t *code;uint64_t resolved=user_image_win_ordinal(im,a,b);
+            if(resolved&&user_image_lookup(im,resolved,&pte,&code)&&(pte&(USER_IMAGE_PTE_NX|7))==5)return resolved;
+        }else{
             char name[64];unsigned i;
             for(i=0;i<sizeof(name);i++){
                 uint8_t c;

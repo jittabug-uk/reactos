@@ -27,7 +27,7 @@ void windows_dual_entry(void){
     u64 h=__imp_GetModuleHandleW(module);
     if(h!=0x1000000c0000ull)goto fail;
     u64 proc=__imp_GetProcAddress(h,symbol);
-    if(proc!=(u64)__imp_RtlInitUnicodeString)goto fail;
+    if(proc!=(u64)__imp_RtlInitUnicodeString||__imp_GetProcAddress(h,(const char *)7)!=proc)goto fail;
     ((void (*)(unicode_string *,const u16 *))proc)(&s,0);
     if(s.length||s.maximum||s.pad||s.buffer)goto fail;
     u32 pid=__imp_GetCurrentProcessId();
