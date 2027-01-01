@@ -2240,6 +2240,7 @@ static void initialize_memory(const uint8_t *mbi,uint32_t total,const uint8_t *m
         logstr("[OK] WIN32 PE TLS TEMPLATE ZERO FILL INDEX AND PROCESS CALLBACKS\n");
         logstr("[OK] WIN32 DYNAMIC TLS ALLOC GET SET FREE TEB SLOTS\n");
         logstr("[OK] WIN32 PROCESS HEAP ALLOC REALLOC SIZE FREE\n");
+        logstr("[OK] WIN32 CREATE THREAD WAIT EXIT CODE AND PRIVATE TEB TLS\n");
         logstr("[OK] WIN32 VirtualAlloc VirtualFree GetLastError RW NX ZERO REUSE\n");
         logstr("[OK] WIN32 CreateFileW WriteFile ReadFile CloseHandle PRIVATE RAM\n");
         logstr("[OK] WINDOWS PE32+ DIR64 RELOCATION RING 3 RETURN 110\n");

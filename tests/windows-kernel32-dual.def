@@ -24,3 +24,8 @@ EXPORTS
     HeapFree
     HeapReAlloc
     HeapSize
+    CreateThread
+    WaitForSingleObject
+    GetExitCodeThread
+    ExitThread
+    NinjaThreadStart

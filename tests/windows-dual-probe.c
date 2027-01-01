@@ -30,6 +30,20 @@ extern u64 (*__imp_HeapSize)(void *,u32,void *);
 static u64 gs60(void){u64 p;__asm__("mov %%gs:0x60,%0":"=r"(p));return p;}
 static u64 gs40(void){u64 p;__asm__("mov %%gs:0x40,%0":"=r"(p));return p;}
 static u64 read64(u64 p){return *(const volatile u64 *)p;}
+extern void *(*__imp_CreateThread)(void *,u64,u32 (*)(void *),void *,u32,u32 *);
+extern u32 (*__imp_WaitForSingleObject)(void *,u32);
+extern int (*__imp_GetExitCodeThread)(void *,u32 *);
+extern int (*__imp_CloseHandle)(void *);
+extern u32 (*__imp_GetCurrentThreadId)(void);
+u32 windows_dual_worker(void *arg){
+    u64 vector;__asm__("mov %%gs:0x58,%0":"=r"(vector));
+    if(!vector)return 0;
+    volatile u64 *tls=*(volatile u64 **)vector;
+    if(!tls||tls[0]!=NINJA_WIN_TLS_INIT||tls[1]||
+       __imp_GetCurrentThreadId()!=3||__imp_TlsGetValue(0)||
+       !__imp_TlsSetValue(0,arg)||__imp_TlsGetValue(0)!=arg)return 0;
+    return 0x4e59;
+}
 void windows_dual_entry(void){
     u64 vector;__asm__("mov %%gs:0x58,%0":"=r"(vector));
     if(!vector||ninja_tls_index)goto fail;
@@ -43,6 +57,13 @@ void windows_dual_entry(void){
     if(!__imp_TlsSetValue(slot,(void *)tls))goto fail;
     u64 raw;__asm__ volatile("mov %%gs:0x1480,%0":"=r"(raw));
     if(raw!=(u64)tls||__imp_TlsGetValue(slot)!=(void *)tls)goto fail;
+    u32 tid=0,exit_code=0;
+    void *thread=__imp_CreateThread(0,0,windows_dual_worker,(void *)0x1234,0,&tid);
+    if(!thread||tid!=3||__imp_WaitForSingleObject(thread,0)!=258||
+       !__imp_GetExitCodeThread(thread,&exit_code)||exit_code!=259||
+       __imp_WaitForSingleObject(thread,0xffffffff)!=0||
+       !__imp_GetExitCodeThread(thread,&exit_code)||exit_code!=0x4e59||
+       !__imp_CloseHandle(thread)||__imp_TlsGetValue(slot)!=(void *)tls)goto fail;
     if(!__imp_TlsFree(slot))goto fail;
     __asm__ volatile("mov %%gs:0x1480,%0":"=r"(raw));
     if(raw||__imp_TlsGetValue(slot)||__imp_GetLastError()!=87)goto fail;

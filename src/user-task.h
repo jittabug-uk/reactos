@@ -24,10 +24,11 @@ struct user_tasks {
     struct user_files files;
     struct user_files win_files[USER_TASK_COUNT];
     unsigned current,switches;
-    int shared,dynamic;
-    uint64_t next_tid;
+    int shared,dynamic,win_threads;
+    uint64_t next_tid,win_thread_handle;
 };
 /* Only synchronous, kernel-owned, trusted fixture images. */
+int user_win_thread_session_init(struct user_tasks *t,struct user_image *im);
 int user_tasks_init(struct user_tasks *t,struct user_image *a,struct user_image *b);
 int user_threads_init(struct user_tasks *t,struct user_image *im);
 int user_thread_session_init(struct user_tasks *t,struct user_image *im);

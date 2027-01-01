@@ -45,6 +45,7 @@ int user_nt_irp_begin_ioctl(struct user_image *im);
 int user_nt_irp_begin_close(struct user_image *im);
 int user_nt_irp_finish(struct user_image *im);
 uint64_t user_nt_device_call(struct user_image *im,uint64_t nr,uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t sp);
+uint64_t user_win_tls_call_at(struct user_syscall_state *s,uint64_t nr,uint64_t index,uint64_t value,uint64_t teb_base);
 uint64_t user_win_tls_call(struct user_syscall_state *s,uint64_t nr,uint64_t index,uint64_t value);
 uint64_t user_win_module_call(struct user_syscall_state *s,uint64_t nr,uint64_t a,uint64_t b);
 uint64_t user_win_file_call(struct user_syscall_state *s,uint64_t nr,uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t sp);

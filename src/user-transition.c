@@ -78,10 +78,13 @@ int user_probe_syscall(struct syscall_frame *f){
             static const uint64_t disk_sequence[]={NINJA_SYS_WIN_CREATE,NINJA_SYS_WIN_READ,NINJA_SYS_WIN_READ,NINJA_SYS_WIN_CLOSE,NINJA_SYS_EXIT};
             static const uint64_t write_sequence[]={NINJA_SYS_WIN_CREATE,NINJA_SYS_WIN_WRITE,NINJA_SYS_WIN_CLOSE,NINJA_SYS_EXIT};
             static const uint64_t dual_sequence[]={NINJA_SYS_WIN_TLS_ALLOC,NINJA_SYS_WIN_TLS_GET,NINJA_SYS_WIN_TLS_SET,NINJA_SYS_WIN_TLS_GET,
+                NINJA_SYS_WIN_THREAD_CREATE,NINJA_SYS_WIN_THREAD_WAIT,NINJA_SYS_WIN_THREAD_CODE,NINJA_SYS_WIN_THREAD_WAIT,
+                NINJA_SYS_GETTID,NINJA_SYS_WIN_TLS_GET,NINJA_SYS_WIN_TLS_SET,NINJA_SYS_WIN_TLS_GET,NINJA_SYS_WIN_THREAD_EXIT,
+                NINJA_SYS_WIN_THREAD_CODE,NINJA_SYS_WIN_CLOSE,NINJA_SYS_WIN_TLS_GET,
                 NINJA_SYS_WIN_TLS_FREE,NINJA_SYS_WIN_TLS_GET,NINJA_SYS_WIN_TLS_ALLOC,NINJA_SYS_WIN_TLS_FREE,
                 NINJA_SYS_WIN_HEAP_ALLOC,NINJA_SYS_WIN_HEAP_SIZE,NINJA_SYS_WIN_HEAP_REALLOC,NINJA_SYS_WIN_HEAP_REALLOC,
                 NINJA_SYS_WIN_HEAP_SIZE,NINJA_SYS_WIN_HEAP_FREE,NINJA_SYS_WIN_HEAP_FREE,NINJA_SYS_WIN_HEAP_SIZE,NINJA_SYS_WIN_MODULE,NINJA_SYS_WIN_PROC,NINJA_SYS_WIN_PROC,NINJA_SYS_WIN_PROC,NINJA_SYS_WIN_PROC,NINJA_SYS_GETPID,NINJA_SYS_EXIT};
-            unsigned count=winapi_active==5?23u:winapi_active==4?4u:winapi_active==3?5u:winapi_active==2?sizeof(sequence)/sizeof(sequence[0]):1u;
+            unsigned count=winapi_active==5?35u:winapi_active==4?4u:winapi_active==3?5u:winapi_active==2?sizeof(sequence)/sizeof(sequence[0]):1u;
             const uint64_t *seq=winapi_active==5?dual_sequence:winapi_active==4?write_sequence:winapi_active==3?disk_sequence:winapi_active==2?sequence:pid_sequence;
             if(pid_requests>=count||f->rax!=seq[pid_requests])return 1;
             pid_requests++;
@@ -92,7 +95,8 @@ int user_probe_syscall(struct syscall_frame *f){
         uint64_t next=tasks.task[tasks.current].calls.image->root;
         if(cr3()!=next)__asm__ volatile("mov %0,%%cr3"::"r"(next):"memory");
         if(tasks.shared&&prior!=tasks.current){
-            write_fs(tasks.task[tasks.current].tls_base);
+            if(tasks.win_threads)write_gs(tasks.task[tasks.current].tls_base);
+            else write_fs(tasks.task[tasks.current].tls_base);
             restore_fx(tasks.task[tasks.current].fx);
         }
         return 0;
@@ -560,16 +564,19 @@ static int win_loader_callback(struct user_image *pe,uint64_t old,unsigned reaso
 static int transition_win_test(struct user_image *dormant,struct user_image *pe,const uint8_t *data,unsigned length,uint32_t expected,uint8_t *output,unsigned *out_len,int dual){
     int writing=output&&out_len;
     if(writing)*out_len=0;
-    uint64_t flags,old=cr3(),c2;
+    uint64_t flags,old=cr3(),c2,c0=0,c4=0;
     __asm__ volatile("pushfq; popq %0":"=r"(flags));
     __asm__ volatile("mov %%cr2,%0":"=r"(c2));
     if(!installed||probe_active||(flags&(1u<<9))||old!=(uintptr_t)pml4||
        !pe||!pe->ready||!pe->count||pe->root==old||pe->frames[0].phys!=pe->root||
        !!pe->win_multi!=!!dual)return 0;
     if(dual){
+        uint32_t a,b,c,d;cpuid(1,&a,&b,&c,&d);
+        __asm__ volatile("mov %%cr0,%0; mov %%cr4,%1":"=r"(c0),"=r"(c4));
+        if((d&((1u<<24)|(1u<<25)|(1u<<26)))!=((1u<<24)|(1u<<25)|(1u<<26))||(c4&(1u<<18)))return 0;
         if(!user_image_win_environment(pe,2,2,"C:\\Ninja\\windows-dual-probe.exe","windows-dual-probe.exe"))return 0;
     }
-    if(!user_tasks_init(&tasks,dormant,pe))return 0;
+    if(dual?!user_win_thread_session_init(&tasks,pe):!user_tasks_init(&tasks,dormant,pe))return 0;
     if(!dual&&(!user_image_win_environment(pe,tasks.task[1].pid,tasks.task[1].tid,
         writing?"C:\\Ninja\\windows-write-probe.exe":"C:\\Ninja\\windows-storage-probe.exe",
         writing?"windows-write-probe.exe":"windows-storage-probe.exe")||
@@ -589,7 +596,7 @@ static int transition_win_test(struct user_image *dormant,struct user_image *pe,
     root[0]=pml4[0]&~USER_IMAGE_PTE_USER;
     idt[13]=make_gate(user_probe_gp,0x8e);idt[14]=make_gate(user_probe_pf,0x8e);
     idt[128]=make_gate(user_probe_int,0xee);
-    tasks.current=1;tasks.task[0].state=TASK_EXITED;tasks.task[1].state=TASK_RUNNING;
+    unsigned primary=dual?0:1;tasks.current=primary;if(!dual)tasks.task[0].state=TASK_EXITED;tasks.task[primary].state=TASK_RUNNING;
     stage=dual?16:14;mode_attempt=dual?22:writing?16:15;
     write_gs(USER_IMAGE_WIN_TEB);
     tasks_active=winapi_active=0;
@@ -606,14 +613,24 @@ static int transition_win_test(struct user_image *dormant,struct user_image *pe,
     if(good){
         mode_attempt=dual?20:writing?16:15;tasks_active=1;winapi_active=dual?5:writing?4:3;pid_requests=0;
         pe->invalidate=invalidate;
+        if(dual){
+            uint64_t test0=(c0&~UINT64_C(12))|2,test4=c4|(3u<<9);
+            __asm__ volatile("mov %0,%%cr0; mov %1,%%cr4"::"r"(test0),"r"(test4):"memory");
+            save_fx(kernel_fx);restore_fx(tasks.task[primary].fx);
+        }
         user_probe_enter(pe->root,pe->entry,pe->stack_top-40,0);
+        if(dual){
+            restore_fx(kernel_fx);
+            __asm__ volatile("mov %0,%%cr4; mov %1,%%cr0"::"r"(c4),"r"(c0):"memory");
+        }
         pe->invalidate=0;
         tasks_active=winapi_active=0;
         if(cr3()!=old)return 0;
-        good=!probe_active&&pid_requests==(dual?23u:writing?4u:5u)&&probe_result.cs==0x1b&&probe_result.vector==128&&
+        good=!probe_active&&pid_requests==(dual?35u:writing?4u:5u)&&probe_result.cs==0x1b&&probe_result.vector==128&&
             probe_result.error==0&&probe_result.cr3==pe->root&&probe_result.rax==NINJA_SYS_EXIT&&
-            probe_result.rdi==expected&&tasks.task[1].state==TASK_EXITED&&
-            tasks.task[1].calls.exit_status==expected&&!tasks.win_files[1].handle[0].id&&!pe->win_tls_allocated;
+            probe_result.rdi==expected&&tasks.task[primary].state==TASK_EXITED&&
+            tasks.task[primary].calls.exit_status==expected&&!tasks.win_files[primary].handle[0].id&&!pe->win_tls_allocated&&
+            (!dual||(!tasks.win_thread_handle&&tasks.switches==2&&tasks.task[1].state==TASK_EMPTY));
     }
     if(good&&dual)for(unsigned i=0;i<USER_IMAGE_WIN_HEAP_BLOCKS;i++)if(pe->win_heap[i].address)good=0;
     if(good&&dual){

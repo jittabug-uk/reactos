@@ -763,3 +763,24 @@ legacy Kernel32 remains unchanged. QEMU must verify a new marker and
 This is an initial process heap, not a complete Windows heap engine:
 no custom heaps, small-block suballocation, concurrent locking or full
 CRT/third-party application support.
+
+## Cooperative Win32 worker thread checkpoint
+
+The dual-module compatibility profile adds actual CreateThread,
+WaitForSingleObject, GetExitCodeThread and ExitThread exports with an
+internal NinjaThreadStart trampoline. A single worker uses its own
+reserved stack, TEB, static TLS template and 64 dynamic TLS slots, with
+the same process address space, PEB and allocation bitmap. Creation
+checks the real Microsoft x64 stack arguments and executable start
+address. The initial thread can poll (zero timeout), wait indefinitely,
+retrieve the worker's exit status, then close its handle and scrub the
+worker storage. Context switches preserve registers, GS and legacy FPU
+state. The compiler-generated PE fixture requires a worker to execute
+and return a known exit code and checks that the parent's TLS is intact.
+
+This is not a general Windows scheduler: only one cooperative worker,
+default stack, no security attributes, no creation flags, no finite
+nonzero timeout, no thread attach/detach notifications or preemption,
+and no general waitable-object implementation. Other worker API paths
+are not verified. Full process termination with live threads is not
+implemented. Host tests and the BIOS/UEFI ring-3 gate are separate.

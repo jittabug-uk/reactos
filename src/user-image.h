@@ -20,6 +20,7 @@
 #define USER_IMAGE_WIN_TEB USER_IMAGE_TLS_BASE
 #define USER_IMAGE_WIN_PEB (USER_IMAGE_TLS_BASE+USER_IMAGE_PAGE)
 #define USER_IMAGE_WIN_PEB_DUAL (USER_IMAGE_TLS_BASE+2*USER_IMAGE_PAGE)
+#define USER_IMAGE_WIN_TEB_WORKER (USER_IMAGE_TLS_BASE+3*USER_IMAGE_PAGE)
 #define USER_IMAGE_WIN_TLS_SLOTS (USER_IMAGE_WIN_TEB+0x1480)
 #define USER_IMAGE_WIN_TLS_COUNT 64u
 #define USER_IMAGE_WIN_TLS_VECTOR (USER_IMAGE_WIN_TEB+0x100)
@@ -35,7 +36,7 @@
 #define USER_IMAGE_WIN_DLL (USER_IMAGE_BASE+UINT64_C(0x80000))
 #define USER_IMAGE_WIN_DLL2 (USER_IMAGE_BASE+UINT64_C(0xc0000))
 #define USER_IMAGE_WIN_LEGACY_EXPORTS 14u
-#define USER_IMAGE_WIN_EXPORTS 24u
+#define USER_IMAGE_WIN_EXPORTS 29u
 #define USER_IMAGE_WIN_HEAP_HANDLE (USER_IMAGE_WIN_PEB_DUAL+0xc00)
 #define USER_IMAGE_WIN_HEAP_BLOCKS 64u
 #define USER_IMAGE_NT_EXPORTS 2u
@@ -98,6 +99,8 @@ int user_image_stage_winapi_dual(struct user_image *image,const uint8_t *exe,siz
 /* Dormant native-subsystem test driver; never permitted as a runnable task. */
 int user_image_stage_ntdriver_pair(struct user_image *image,const uint8_t *exe,size_t exe_length,
                                  const uint8_t *dll,size_t dll_length,const struct user_allocator *allocator);
+int user_image_win_thread_environment(struct user_image *image,uint64_t pid,uint64_t tid);
+int user_image_win_thread_clear(struct user_image *image);
 int user_image_driver_environment(struct user_image *image);
 uint64_t user_image_win_ordinal(const struct user_image *image,uint64_t module,uint64_t ordinal);
 uint64_t user_image_win_nt_export(const struct user_image *image,const char *name);

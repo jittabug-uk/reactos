@@ -166,3 +166,36 @@ HeapSize:
     int $0x80
     ret
 #endif
+
+#ifdef NINJA_DUAL_DEP
+.global CreateThread
+CreateThread:
+    mov $NINJA_SYS_WIN_THREAD_CREATE,%eax
+    int $0x80
+    ret
+.global WaitForSingleObject
+WaitForSingleObject:
+    mov %edx,%edx
+    mov $NINJA_SYS_WIN_THREAD_WAIT,%eax
+    int $0x80
+    ret
+.global GetExitCodeThread
+GetExitCodeThread:
+    mov $NINJA_SYS_WIN_THREAD_CODE,%eax
+    int $0x80
+    ret
+.global ExitThread
+ExitThread:
+    mov %ecx,%ecx
+    mov $NINJA_SYS_WIN_THREAD_EXIT,%eax
+    int $0x80
+    ud2
+.global NinjaThreadStart
+NinjaThreadStart:
+    sub $40,%rsp
+    mov %rcx,%rax
+    mov %rdx,%rcx
+    call *%rax
+    mov %eax,%ecx
+    jmp ExitThread
+#endif

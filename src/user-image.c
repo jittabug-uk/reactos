@@ -44,7 +44,7 @@ static int make_plan(const uint8_t *f,size_t n,struct plan *p){
            align!=USER_IMAGE_PAGE||off%USER_IMAGE_PAGE||va%USER_IMAGE_PAGE||
            va<USER_IMAGE_BASE||va>=GUARD_BASE||ms>GUARD_BASE-va)return 0;
         uint64_t end=(va+ms+USER_IMAGE_PAGE-1)&~(uint64_t)(USER_IMAGE_PAGE-1);
-        if(va<USER_IMAGE_TLS_BASE+3*USER_IMAGE_PAGE&&end>USER_IMAGE_HEAP_BASE)return 0;
+        if(va<USER_IMAGE_TLS_BASE+5*USER_IMAGE_PAGE&&end>USER_IMAGE_HEAP_BASE)return 0;
         uint64_t add=(end-va)/USER_IMAGE_PAGE;
         if(add>USER_IMAGE_MAX_PAGES-pages)return 0;
         pages+=(unsigned)add;
@@ -174,7 +174,7 @@ static uint64_t pe_strlen(const char *name){
 static int pe_overlap(uint64_t a,uint64_t n,uint64_t b,uint64_t m){
     return a<b+m&&b<a+n;
 }
-#define PE_MAX_IMPORTS 24u
+#define PE_MAX_IMPORTS 32u
 struct pe_bindings {unsigned count;uint64_t iat[PE_MAX_IMPORTS],target[PE_MAX_IMPORTS],exports[PE_MAX_IMPORTS];
     uint64_t ilt_r,iat_r,table_bytes,module_r,module_bytes,hint[PE_MAX_IMPORTS],hint_bytes[PE_MAX_IMPORTS];
     uint64_t ordinal_targets[PE_MAX_IMPORTS];unsigned ordinal_base;};
@@ -437,7 +437,7 @@ static int stage_plan_modules(struct user_image *s,const uint8_t *f,const struct
         if(!map_page(s,va,PF_R|PF_W,0,0))goto fail;
     for(unsigned i=0;i<USER_IMAGE_HEAP_PAGES;i++)
         if(!page_leaf(s,USER_IMAGE_HEAP_BASE+i*USER_IMAGE_PAGE,1))goto fail;
-    for(unsigned i=0;i<(dp2?3u:2u);i++)
+    for(unsigned i=0;i<(dp2?5u:2u);i++)
         if(!map_page(s,USER_IMAGE_TLS_BASE+i*USER_IMAGE_PAGE,PF_R|PF_W,0,0))goto fail;
     s->entry=p->entry;s->stack_top=USER_IMAGE_LIMIT;s->ready=1;return 1;
 fail:
@@ -592,7 +592,7 @@ int user_image_stage_pe_pair(struct user_image *s,const uint8_t *exe,size_t en,
     static const char *const symbols[]={"NinjaProbeAdd"};
     return stage_pe_named_pair(s,exe,en,dll,dn,a,"ninjaprobe.dll",symbols,1,0,0);
 }
-static const char *const win_symbols[]={"GetCurrentProcessId","GetCurrentThreadId","ExitProcess","VirtualAlloc","VirtualFree","GetLastError","CreateFileW","ReadFile","WriteFile","CloseHandle","GetModuleHandleW","GetProcAddress","GetCommandLineW","SetLastError","RtlMoveMemory","TlsAlloc","TlsFree","TlsGetValue","TlsSetValue","GetProcessHeap","HeapAlloc","HeapFree","HeapReAlloc","HeapSize"};
+static const char *const win_symbols[]={"GetCurrentProcessId","GetCurrentThreadId","ExitProcess","VirtualAlloc","VirtualFree","GetLastError","CreateFileW","ReadFile","WriteFile","CloseHandle","GetModuleHandleW","GetProcAddress","GetCommandLineW","SetLastError","RtlMoveMemory","TlsAlloc","TlsFree","TlsGetValue","TlsSetValue","GetProcessHeap","HeapAlloc","HeapFree","HeapReAlloc","HeapSize","CreateThread","WaitForSingleObject","GetExitCodeThread","ExitThread","NinjaThreadStart"};
 _Static_assert(sizeof(win_symbols)/sizeof(*win_symbols)==USER_IMAGE_WIN_EXPORTS,"export count");
 int user_image_stage_winapi_pair(struct user_image *s,const uint8_t *exe,size_t en,
         const uint8_t *dll,size_t dn,const struct user_allocator *a){
@@ -862,6 +862,35 @@ int user_image_win_environment(struct user_image *s,uint64_t pid,uint64_t tid,
     win_unicode(page,peb_base,0x460,0x800,path,path_len);
     win_unicode(page,peb_base,0x470,0x900,command_line,cmd_len);
     s->win_environment=1;return 1;
+}
+/* A second private stack and two-page TEB are reserved only for
+ * the reviewed dual image. Reuse is scrubbed through kernel aliases. */
+int user_image_win_thread_clear(struct user_image *s){
+    const uint8_t *pages[USER_IMAGE_STACK_PAGES+2];uint64_t pte;
+    if(!s||!s->ready||!s->win_multi||!s->win_environment)return 0;
+    for(unsigned i=0;i<USER_IMAGE_STACK_PAGES+2;i++){
+        uint64_t va=i<USER_IMAGE_STACK_PAGES?USER_IMAGE_STACK2_TOP-(i+1)*USER_IMAGE_PAGE:
+            USER_IMAGE_WIN_TEB_WORKER+(i-USER_IMAGE_STACK_PAGES)*USER_IMAGE_PAGE;
+        if(!user_image_lookup(s,va,&pte,&pages[i])||(pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7))return 0;
+    }
+    for(unsigned i=0;i<USER_IMAGE_STACK_PAGES+2;i++)clear((uint8_t *)pages[i]);
+    return 1;
+}
+int user_image_win_thread_environment(struct user_image *s,uint64_t pid,uint64_t tid){
+    const uint8_t *teb,*template=0;uint64_t pte;
+    if(!pid||pid>UINT32_MAX||!tid||tid>UINT32_MAX||!s||!s->win_environment||!s->win_multi||
+       !user_image_lookup(s,USER_IMAGE_WIN_TEB_WORKER,&pte,&teb)||(pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7))return 0;
+    if(s->win_tls_bytes&&(!user_image_lookup(s,s->win_tls_template,&pte,&template)||
+       (pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|7)))return 0;
+    if(!user_image_win_thread_clear(s))return 0;
+    uint8_t *b=(uint8_t *)teb;uint64_t base=USER_IMAGE_WIN_TEB_WORKER;
+    put64(b+0x08,USER_IMAGE_STACK2_TOP);put64(b+0x10,USER_IMAGE_STACK2_TOP-USER_IMAGE_STACK_PAGES*USER_IMAGE_PAGE);
+    put64(b+0x30,base);put64(b+0x40,pid);put64(b+0x48,tid);put64(b+0x60,USER_IMAGE_WIN_PEB_DUAL);
+    if(template){
+        put64(b+0x58,base+0x100);put64(b+0x100,base+0x200);
+        for(unsigned i=0;i<s->win_tls_bytes;i++)b[0x200+i]=template[i];
+    }
+    return 1;
 }
 int user_image_lookup(const struct user_image *s,uint64_t va,uint64_t *pte,const uint8_t **bytes){
     if(!s||!s->ready||va<USER_IMAGE_BASE||va>=USER_IMAGE_LIMIT||!pte||!bytes)return 0;
