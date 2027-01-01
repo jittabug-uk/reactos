@@ -18,4 +18,11 @@ windows_import_end:
 windows_dll_start:
 .incbin "build/ninjaprobe.dll"
 windows_dll_end:
+.global windows_api_start,windows_api_end,windows_kernel32_start,windows_kernel32_end
+windows_api_start:
+.incbin "build/windows-api-probe.exe"
+windows_api_end:
+windows_kernel32_start:
+.incbin "build/kernel32.dll"
+windows_kernel32_end:
 .section .note.GNU-stack,"",@progbits

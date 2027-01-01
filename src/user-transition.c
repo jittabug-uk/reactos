@@ -26,7 +26,8 @@ static int installed;
 static unsigned stage,mode_attempt;
 static struct user_syscall_state syscall_state;
 static struct user_tasks tasks;
-static int tasks_active;
+static int tasks_active,winapi_active;
+static unsigned pid_requests;
 static uint64_t cr3(void);
 static _Alignas(16) uint8_t kernel_fx[512];
 static uint64_t read_fs(void){
@@ -47,6 +48,10 @@ int user_probe_syscall(struct syscall_frame *f){
         if(!probe_active||tasks.current>=USER_TASK_COUNT||
            cr3()!=tasks.task[tasks.current].calls.image->root)return 1;
         unsigned prior=tasks.current;
+        if(winapi_active){
+            if(f->rax!=NINJA_SYS_GETPID||pid_requests)return 1;
+            pid_requests++;
+        }
         if(tasks.shared)save_fx(tasks.task[prior].fx);
         int action=user_tasks_call(&tasks,f);
         if(action)return 1;
@@ -136,7 +141,7 @@ static int fixture_result(const struct user_image *s,unsigned mode){
  * RET deliberately targets an unmapped user page; a precisely checked
  * instruction-fetch fault captures RAX without inventing a Windows syscall.
  * Any other exception or native syscall is a test failure. */
-static int run_windows_fixture(struct user_image *pe,uint64_t old){
+static int run_windows_fixture(struct user_image *pe,uint64_t old,uint64_t expected){
     uint64_t pte,sp=pe->stack_top-40;
     const uint8_t *alias;
     const uint64_t sentinel=USER_IMAGE_BASE+6*USER_IMAGE_PAGE;
@@ -155,9 +160,9 @@ static int run_windows_fixture(struct user_image *pe,uint64_t old){
         probe_result.rip==sentinel&&probe_result.cr2==sentinel&&
         probe_result.cs==0x1b&&probe_result.rsp==sp+8&&
         !(probe_result.flags&((3u<<12)|(1u<<9)|(1u<<14)))&&
-        probe_result.rax==110;
+        probe_result.rax==expected;
 }
-int user_transition_boot_test(struct user_image *s,struct user_image *other,struct user_image *windows,struct user_image *linked){
+int user_transition_boot_test(struct user_image *s,struct user_image *other,struct user_image *windows,struct user_image *linked,struct user_image api[2]){
     stage=1;mode_attempt=~0u;
     if(!s||!s->ready||s->entry!=USER_IMAGE_BASE||s->stack_top!=USER_IMAGE_LIMIT||
        !s->count||s->frames[0].phys!=s->root||probe_active||installed)return 0;
@@ -169,6 +174,14 @@ int user_transition_boot_test(struct user_image *s,struct user_image *other,stru
     if(!linked||!linked->ready||!linked->count||linked->stack_top!=USER_IMAGE_LIMIT||
        linked->frames[0].phys!=linked->root||linked->root==s->root||
        linked->root==other->root||linked->root==windows->root)return 0;
+    if(!api)return 0;
+    for(unsigned i=0;i<2;i++){
+        struct user_image *p=&api[i];
+        if(!p->ready||!p->count||p->stack_top!=USER_IMAGE_LIMIT||
+           p->frames[0].phys!=p->root||p->root==s->root||p->root==other->root||
+           p->root==windows->root||p->root==linked->root)return 0;
+    }
+    if(api[0].root==api[1].root)return 0;
     uint64_t flags,c0,c4,c2,old=cr3();
     __asm__ volatile("pushfq; popq %0":"=r"(flags));
     __asm__ volatile("mov %%cr0,%0":"=r"(c0));
@@ -189,6 +202,12 @@ int user_transition_boot_test(struct user_image *s,struct user_image *other,stru
     for(unsigned i=0;i<512;i++)if((i==32)!=!!root3[i]||(i==32)!=!!root4[i])return 0;
     if((root[32]&7)!=7||(root2[32]&7)!=7||(root3[32]&7)!=7||(root4[32]&7)!=7||
        windows->root==old||linked->root==old)return 0;
+    uint64_t *api_roots[2];
+    for(unsigned i=0;i<2;i++){
+        api_roots[i]=(uint64_t *)api[i].frames[0].bytes;
+        if(api[i].root==old||(api_roots[i][32]&7)!=7)return 0;
+        for(unsigned j=0;j<512;j++)if((j==32)!=!!api_roots[i][j])return 0;
+    }
     struct gdtr id;__asm__ volatile("sidt %0":"=m"(id));
     if(id.limit<sizeof(struct gate)*129-1||id.base>=PMM_LOW_LIMIT)return 0;
     struct gate *idt=(struct gate *)(uintptr_t)id.base;
@@ -203,7 +222,7 @@ int user_transition_boot_test(struct user_image *s,struct user_image *other,stru
     /* Only the existing supervisor identity branch is borrowed, and only
      * for this synchronous test. User mappings are in a different slot.
      * No device interrupts, drivers or user-provided page tables are active. */
-    root4[0]=root3[0]=root2[0]=root[0]=pml4[0]&~USER_IMAGE_PTE_USER;
+    api_roots[0][0]=api_roots[1][0]=root4[0]=root3[0]=root2[0]=root[0]=pml4[0]&~USER_IMAGE_PTE_USER;
     idt[13]=make_gate(user_probe_gp,0x8e);
     idt[14]=make_gate(user_probe_pf,0x8e);
     idt[128]=make_gate(user_probe_int,0xee);
@@ -294,18 +313,34 @@ int user_transition_boot_test(struct user_image *s,struct user_image *other,stru
     }
     if(ok){
         stage=9;mode_attempt=10;
-        ok=run_windows_fixture(windows,old);
+        ok=run_windows_fixture(windows,old,110);
         if(cr3()!=old)return 0;
     }
     if(ok){
         stage=10;mode_attempt=11;
-        ok=run_windows_fixture(linked,old);
+        ok=run_windows_fixture(linked,old,110);
         if(cr3()!=old)return 0;
+    }
+    if(ok){
+        stage=11;mode_attempt=12;
+        ok=user_tasks_init(&tasks,&api[0],&api[1]);
+        for(unsigned i=0;ok&&i<2;i++){
+            /* Test-only selection, not a Windows scheduler. The same
+             * EXE and DLL run in distinct kernel-owned process contexts. */
+            tasks.current=i;tasks.task[i].state=TASK_RUNNING;
+            tasks_active=winapi_active=1;pid_requests=0;
+            ok=run_windows_fixture(&api[i],old,tasks.task[i].pid);
+            if(cr3()!=old)return 0;
+            tasks_active=winapi_active=0;
+            ok=ok&&pid_requests==1&&tasks.current==i&&tasks.task[i].pid==i+1&&
+                tasks.task[i].state==TASK_RUNNING;
+            tasks.task[i].state=TASK_EXITED;
+        }
     }
     tasks=(struct user_tasks){0};
     user_syscall_init(&syscall_state,0);
     idt[128]=old_int;idt[14]=old_pf;idt[13]=old_gp;
-    root4[0]=root3[0]=root2[0]=root[0]=0;
+    api_roots[0][0]=api_roots[1][0]=root4[0]=root3[0]=root2[0]=root[0]=0;
     __asm__ volatile("":::"memory");
     write_efer(efer);
     __asm__ volatile("mov %0,%%cr2"::"r"(c2):"memory");

@@ -48,6 +48,19 @@ This is an original test DLL, not a replacement for a Windows system DLL.
 Relocation, DLL initialization, ordinal imports, arbitrary modules and Windows
 APIs remain unsupported.
 
+## First Win32 API checkpoint
+
+The Windows API fixture imports `GetCurrentProcessId` via a genuine PE
+import table from a narrowly scoped, original `kernel32.dll` compatibility
+bridge. The public DWORD API contract is documented at
+https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getcurrentprocessid .
+The bridge queries the existing native kernel task dispatch, not a constant
+or a Windows syscall. A host regression verifies binding and distinct
+kernel-owned process IDs; a QEMU regression runs the same EXE in two private
+address spaces and requires one process ID query per run and distinct IDs.
+The bridge is not a system-wide Kernel32 replacement, and the controlled
+return sentinel remains test-only, not Windows process exit.
+
 ## Next steps, in order
 
 1. Execute the fixed PE fixture through the new QEMU ring-3 return-boundary regression;

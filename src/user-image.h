@@ -56,6 +56,9 @@ int user_image_stage_pe(struct user_image *image,const uint8_t *file,size_t leng
 /* Fixed-base, no-entry test DLL and one exact named import. Dormant only. */
 int user_image_stage_pe_pair(struct user_image *image,const uint8_t *exe,size_t exe_length,
                              const uint8_t *dll,size_t dll_length,const struct user_allocator *allocator);
+/* Whitelisted test Win32 import: GetCurrentProcessId from our Kernel32 bridge. */
+int user_image_stage_winapi_pair(struct user_image *image,const uint8_t *exe,size_t exe_length,
+                                 const uint8_t *dll,size_t dll_length,const struct user_allocator *allocator);
 int user_image_discard(struct user_image *image);
 int user_image_lookup(const struct user_image *image,uint64_t va,
                       uint64_t *pte,const uint8_t **bytes);

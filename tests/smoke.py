@@ -152,6 +152,7 @@ with (out/"qemu.log").open("wb") as qlog:
             wait_markers(q,common+["[OK] PHYSICAL PAGE ALLOCATOR SELF TEST","[OK] VIRTUAL PAGE MAPPING SELF TEST","[OK] USER ELF RING 3 NATIVE CXX FILE THREAD AND HEAP SELF TEST",
                        "[OK] WINDOWS PE32+ RING 3 MS X64 RETURN 110",
                        "[OK] WINDOWS PE32+ DLL NAMED IMPORT RING 3 RETURN 110",
+                       "[OK] WIN32 KERNEL32 GetCurrentProcessId RING 3 PID 1 AND 2",
                        "[OK] PS/2 KEYBOARD INITIALIZED","[OK] TIMER INTERRUPTS RECEIVED",
                        "[OK] PCI HARDWARE ENUMERATED:","VERIFIED NTFS FORMAT RECIPES: 2",
                        "[OK] HIGH MEMORY ABOVE 4 GiB SELF TEST" if a.memory>=4096 else "NO USABLE RAM ABOVE 4 GiB",

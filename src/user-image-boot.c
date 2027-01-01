@@ -4,7 +4,8 @@
 extern const uint8_t user_probe_start[],user_probe_end[];
 extern const uint8_t windows_probe_start[],windows_probe_end[];
 extern const uint8_t windows_import_start[],windows_import_end[],windows_dll_start[],windows_dll_end[];
-static struct user_image image,other,windows,linked;
+extern const uint8_t windows_api_start[],windows_api_end[],windows_kernel32_start[],windows_kernel32_end[];
+static struct user_image image,other,windows,linked,api[2];
 static int allocate(void *ctx,struct user_frame *out){
     (void)ctx;uint64_t pa=pmm_alloc_range(0,PMM_LOW_LIMIT);
     if(!pa)return 0;
@@ -36,9 +37,14 @@ int user_image_boot_test(void){
     if(good&&!user_image_stage_pe_pair(&linked,windows_import_start,
             (size_t)((uintptr_t)windows_import_end-(uintptr_t)windows_import_start),windows_dll_start,
             (size_t)((uintptr_t)windows_dll_end-(uintptr_t)windows_dll_start),&a))good=0;
-    if(good&&!user_transition_boot_test(&image,&other,&windows,&linked))good=0;
+    for(unsigned i=0;good&&i<2;i++)
+        if(!user_image_stage_winapi_pair(&api[i],windows_api_start,
+            (size_t)((uintptr_t)windows_api_end-(uintptr_t)windows_api_start),windows_kernel32_start,
+            (size_t)((uintptr_t)windows_kernel32_end-(uintptr_t)windows_kernel32_start),&a))good=0;
+    if(good&&!user_transition_boot_test(&image,&other,&windows,&linked,api))good=0;
     __asm__ volatile("mov %%cr3,%0":"=r"(new_cr3));
     if(old_cr3!=new_cr3)return 0; /* quarantine rather than freeing active tables */
+    for(unsigned i=0;i<2;i++)if(!user_image_discard(&api[i]))good=0;
     if(!user_image_discard(&linked))good=0;
     if(!user_image_discard(&windows))good=0;
     if(!user_image_discard(&other))good=0;

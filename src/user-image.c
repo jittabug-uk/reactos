@@ -149,7 +149,7 @@ static int pe_name(const uint8_t *f,const struct plan *p,uint64_t base,
 }
 static int pe_bind_one(const uint8_t *exe,const struct plan *ep,const struct pe_dirs *ed,
                        const uint8_t *dll,const struct plan *dp,const struct pe_dirs *dd,
-                       uint64_t *iat,uint64_t *target){
+                       const char *module,const char *name,uint64_t *iat,uint64_t *target){
     uint64_t er=ed->rva[1],ez=ed->size[1],dr=dd->rva[0],dz=dd->size[0];
     const uint8_t *imp=pe_view(exe,ep,USER_IMAGE_BASE,er,ez,PF_R);
     const uint8_t *exp=pe_view(dll,dp,PE_DLL_BASE,dr,dz,PF_R);
@@ -171,15 +171,15 @@ static int pe_bind_one(const uint8_t *exe,const struct plan *ep,const struct pe_
        le(lookup,8)!=le(address,8)||le(lookup,8)>UINT32_MAX-2)return 0;
     uint64_t hint=le(lookup,8);
     if(!pe_view(exe,ep,USER_IMAGE_BASE,hint,2,PF_R)||
-       !pe_name(exe,ep,USER_IMAGE_BASE,hint+2,"NinjaProbeAdd")||
-       !pe_name(exe,ep,USER_IMAGE_BASE,le(imp+12,4),"ninjaprobe.dll")||
-       !pe_name(dll,dp,PE_DLL_BASE,le(exp+12,4),"ninjaprobe.dll")||
+       !pe_name(exe,ep,USER_IMAGE_BASE,hint+2,name)||
+       !pe_name(exe,ep,USER_IMAGE_BASE,le(imp+12,4),module)||
+       !pe_name(dll,dp,PE_DLL_BASE,le(exp+12,4),module)||
        le(exp,4)||le(exp+20,4)!=1||le(exp+24,4)!=1)return 0;
     const uint8_t *eat=pe_view(dll,dp,PE_DLL_BASE,le(exp+28,4),4,PF_R);
     const uint8_t *names=pe_view(dll,dp,PE_DLL_BASE,le(exp+32,4),4,PF_R);
     const uint8_t *ord=pe_view(dll,dp,PE_DLL_BASE,le(exp+36,4),2,PF_R);
     if(!eat||!names||!ord||le(ord,2)||
-       !pe_name(dll,dp,PE_DLL_BASE,le(names,4),"NinjaProbeAdd"))return 0;
+       !pe_name(dll,dp,PE_DLL_BASE,le(names,4),name))return 0;
     uint64_t fn=le(eat,4);
     if((fn>=dr&&fn-dr<dz)||!pe_view(dll,dp,PE_DLL_BASE,fn,1,PF_R|PF_X))return 0;
     *iat=USER_IMAGE_BASE+ir;*target=PE_DLL_BASE+fn;return 1;
@@ -279,13 +279,14 @@ int user_image_stage_pe(struct user_image *s,const uint8_t *f,size_t n,const str
     struct plan p;struct pe_dirs dirs;
     return make_pe_plan(f,n,&p,PE_STATIC,&dirs)&&stage_plan_pair(s,f,a,&p,0,0);
 }
-int user_image_stage_pe_pair(struct user_image *s,const uint8_t *exe,size_t en,
-        const uint8_t *dll,size_t dn,const struct user_allocator *a){
+static int stage_pe_named_pair(struct user_image *s,const uint8_t *exe,size_t en,
+        const uint8_t *dll,size_t dn,const struct user_allocator *a,
+        const char *module,const char *symbol){
     struct plan ep,dp;struct pe_dirs ed,dd;uint64_t iat,target,pte;
     const uint8_t *alias;
     if(!make_pe_plan(exe,en,&ep,PE_IMPORT,&ed)||
        !make_pe_plan(dll,dn,&dp,PE_DLL,&dd)||
-       !pe_bind_one(exe,&ep,&ed,dll,&dp,&dd,&iat,&target)||
+       !pe_bind_one(exe,&ep,&ed,dll,&dp,&dd,module,symbol,&iat,&target)||
        !stage_plan_pair(s,exe,a,&ep,dll,&dp))return 0;
     if(!user_image_lookup(s,iat,&pte,&alias)||(pte&(USER_IMAGE_PTE_NX|7))!=(USER_IMAGE_PTE_NX|5)){
         (void)user_image_discard(s);return 0;
@@ -294,6 +295,14 @@ int user_image_stage_pe_pair(struct user_image *s,const uint8_t *exe,size_t en,
      * the actual IAT remains read-only and NX in the user page table. */
     for(unsigned i=0;i<8;i++)((uint8_t *)alias)[i]=(uint8_t)(target>>(8*i));
     return 1;
+}
+int user_image_stage_pe_pair(struct user_image *s,const uint8_t *exe,size_t en,
+        const uint8_t *dll,size_t dn,const struct user_allocator *a){
+    return stage_pe_named_pair(s,exe,en,dll,dn,a,"ninjaprobe.dll","NinjaProbeAdd");
+}
+int user_image_stage_winapi_pair(struct user_image *s,const uint8_t *exe,size_t en,
+        const uint8_t *dll,size_t dn,const struct user_allocator *a){
+    return stage_pe_named_pair(s,exe,en,dll,dn,a,"kernel32.dll","GetCurrentProcessId");
 }
 int user_image_lookup(const struct user_image *s,uint64_t va,uint64_t *pte,const uint8_t **bytes){
     if(!s||!s->ready||va<USER_IMAGE_BASE||va>=USER_IMAGE_LIMIT||!pte||!bytes)return 0;

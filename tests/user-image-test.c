@@ -102,7 +102,11 @@ static size_t file_rva(const uint8_t *f,uint64_t rva){
     }
     assert(0);return 0;
 }
-static int test_windows_pair(uint8_t *f,uint8_t *bad,size_t n,const char *dllpath){
+static int test_windows_pair(uint8_t *f,uint8_t *bad,size_t n,const char *dllpath,int api){
+    int (*stage)(struct user_image *,const uint8_t *,size_t,const uint8_t *,size_t,const struct user_allocator *)=
+        api?user_image_stage_winapi_pair:user_image_stage_pe_pair;
+    int (*wrong)(struct user_image *,const uint8_t *,size_t,const uint8_t *,size_t,const struct user_allocator *)=
+        api?user_image_stage_pe_pair:user_image_stage_winapi_pair;
     FILE *in=fopen(dllpath,"rb");assert(in);
     assert(!fseek(in,0,SEEK_END));long len=ftell(in);assert(len>0&&len<1000000);
     rewind(in);size_t dn=(size_t)len;uint8_t *dll=malloc(dn),*dbad=malloc(dn);assert(dll&&dbad);
@@ -113,19 +117,36 @@ static int test_windows_pair(uint8_t *f,uint8_t *bad,size_t n,const char *dllpat
     size_t exp=file_rva(dll,rd(dll+doff+112,4)),eat=file_rva(dll,rd(dll+exp+28,4));
     uint64_t fn=rd(dll+eat,4),module=USER_IMAGE_BASE+0x80000;
     reset(N);assert(!user_image_stage_pe(&image,f,n,&a)&&!pool.calls);
-    reset(N);assert(user_image_stage_pe_pair(&image,f,n,dll,dn,&a));
+    reset(N);assert(!wrong(&image,f,n,dll,dn,&a)&&!pool.calls);
+    reset(N);assert(stage(&image,f,n,dll,dn,&a));
     unsigned frames=image.count;
     assert(image.entry==USER_IMAGE_BASE+4096);
     assert(rd(lookup(USER_IMAGE_BASE+iat,USER_IMAGE_PTE_NX|5),8)==module+fn);
     assert(lookup(module,USER_IMAGE_PTE_NX|5)[0]=='M');
-    assert(lookup(module+fn,5)[0]==0x8d);
+    assert(lookup(module+fn,5)[0]==(api?0xb8:0x8d));
+    if(api){
+        /* Same genuine image, two private roots, two real process IDs.
+         * This host test exercises the existing kernel task dispatch;
+         * the PE's actual import call still requires the QEMU boot gate. */
+        assert(stage(&other,f,n,dll,dn,&a));
+        struct user_tasks t;
+        assert(user_tasks_init(&t,&image,&other));
+        for(unsigned i=0;i<2;i++){
+            t.current=i;t.task[i].state=TASK_RUNNING;
+            struct syscall_frame frame=t.task[i].frame;
+            frame.rip=module+fn+7;frame.rax=NINJA_SYS_GETPID;
+            assert(!user_tasks_call(&t,&frame)&&frame.rax==i+1);
+            t.task[i].state=TASK_EXITED;
+        }
+        assert(user_image_discard(&other));
+    }
     assert(user_image_discard(&image));
     for(unsigned i=0;i<frames;i++){
-        reset(i);assert(!user_image_stage_pe_pair(&image,f,n,dll,dn,&a));
+        reset(i);assert(!stage(&image,f,n,dll,dn,&a));
         assert(!image.count&&!image.root&&!image.ready);
     }
 #define BADPAIR(buf,src,sz,off,val,w,exe,lib) do {memcpy(buf,src,sz);wr(buf+(off),(val),(w));reset(N); \
-    assert(!user_image_stage_pe_pair(&image,exe,n,lib,dn,&a));assert(!pool.calls&&!image.count);}while(0)
+    assert(!stage(&image,exe,n,lib,dn,&a));assert(!pool.calls&&!image.count);}while(0)
     BADPAIR(bad,f,n,eo+112+8,0xffffffff,4,bad,dll);
     BADPAIR(bad,f,n,eo+112+12*8,0x1000,4,bad,dll);
     BADPAIR(bad,f,n,desc+4,1,4,bad,dll);
@@ -141,19 +162,20 @@ static int test_windows_pair(uint8_t *f,uint8_t *bad,size_t n,const char *dllpat
     BADPAIR(dbad,dll,dn,eat,0x1100,4,f,dbad); /* raw section padding is not code */
 #undef BADPAIR
     free(dll);free(dbad);
-    puts("PASS: genuine PE32+ DLL named import bound to RX export; IAT RO/NX, malformed tables and allocation rollback");
+    puts(api?"PASS: genuine Kernel32 GetCurrentProcessId import, two process contexts, RO/NX IAT and negative cases":
+             "PASS: genuine PE32+ DLL named import bound to RX export; IAT RO/NX, malformed tables and allocation rollback");
     return 0;
 }
 int main(int argc,char **argv){
     assert(argc==2||(argc==3&&(!strcmp(argv[2],"sdk-rodata")||!strcmp(argv[2],"windows-pe")))||
-           (argc==4&&!strcmp(argv[2],"windows-pair")));
+           (argc==4&&(!strcmp(argv[2],"windows-pair")||!strcmp(argv[2],"windows-api"))));
     const int windows_pe=argc==3&&!strcmp(argv[2],"windows-pe");
     const int sdk_ro=argc==3&&!windows_pe;
     FILE *in=fopen(argv[1],"rb");assert(in);
     assert(!fseek(in,0,SEEK_END));long len=ftell(in);assert(len>0&&len<1000000);
     rewind(in);size_t n=(size_t)len;uint8_t *f=malloc(n),*bad=malloc(n);assert(f&&bad);
     assert(fread(f,1,n,in)==n);fclose(in);
-    if(argc==4){int result=test_windows_pair(f,bad,n,argv[3]);free(f);free(bad);return result;}
+    if(argc==4){int result=test_windows_pair(f,bad,n,argv[3],!strcmp(argv[2],"windows-api"));free(f);free(bad);return result;}
     if(windows_pe){int result=test_windows_pe(f,bad,n);free(f);free(bad);return result;}
     reset(N);assert(user_image_stage(&image,f,n,&a));unsigned frames=image.count;
     assert(image.entry==USER_IMAGE_BASE&&image.stack_top==USER_IMAGE_LIMIT);
