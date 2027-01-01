@@ -10,13 +10,17 @@ parser.add_argument("tree", type=Path)
 parser.add_argument("clang", type=Path)
 parser.add_argument("output", type=Path)
 args = parser.parse_args()
-tree, clang, out = (x.resolve() for x in (args.tree, args.clang, args.output))
+tree, out = args.tree.resolve(), args.output.resolve()
+clang = args.clang.absolute()  # Preserve the clang++ driver name through symlinks.
 root = Path(__file__).resolve().parents[2]
 config = tree / "buildtools/third_party/libc++"
 libcxx = tree / "third_party/libc++/src"
 source = (config / "__config_site").read_bytes()
 if hashlib.sha256(source).hexdigest() != "0535ef6fe76cbed9dd39a9aff5f75b5e82c23a44a7eeb80fca1092512f10cafb":
     raise SystemExit("Unreviewed upstream Chromium libc++ configuration")
+assertion = config / "__assertion_handler"
+if not assertion.is_file() or hashlib.sha256(assertion.read_bytes()).hexdigest() != "6f9934bea04c9e23f264a82725925354274af6ca2651a1056a737f96a73d0193":
+    raise SystemExit("Missing or unreviewed upstream Chromium libc++ assertion handler")
 version = subprocess.check_output([clang, "--version"], text=True)
 if "c3223914b508" not in version:
     raise SystemExit("Use the prepared Chromium tree's pinned Clang 24")

@@ -18,6 +18,7 @@ tree="$root/chromium"
 mirror=https://chromium.googlesource.com/external/github.com/llvm/llvm-project
 chromium=159.0.8154.107
 config_sha=0535ef6fe76cbed9dd39a9aff5f75b5e82c23a44a7eeb80fca1092512f10cafb
+assertion_sha=6f9934bea04c9e23f264a82725925354274af6ca2651a1056a737f96a73d0193
 clang_package=clang-llvmorg-24-init-17044-gc3223914-1.tar.xz
 clang_sha=4312432fd57f94766b62264161ec4afabeaca066fc812cf038efa88c154ef4da
 clang_generation=1793384402930380
@@ -36,6 +37,10 @@ config="$tree/buildtools/third_party/libc++/__config_site"
 curl --fail --location --retry 3 --connect-timeout 20 \
     "https://raw.githubusercontent.com/chromium/chromium/$chromium/buildtools/third_party/libc++/__config_site" -o "$config"
 printf '%s  %s\n' "$config_sha" "$config" | sha256sum --check --strict
+assertion="$tree/buildtools/third_party/libc++/__assertion_handler"
+curl --fail --location --retry 3 --connect-timeout 20 \
+    "https://raw.githubusercontent.com/chromium/chromium/$chromium/buildtools/third_party/libc++/__assertion_handler" -o "$assertion"
+printf '%s  %s\n' "$assertion_sha" "$assertion" | sha256sum --check --strict
 get_source libcxx def01bd012f56d2fd8f5e2dc75dc28a846ab9cdb "$tree/third_party/libc++/src"
 get_source libcxxabi de3f73284c8614bb9408e45d70649f8e7933172e "$tree/third_party/libc++abi/src"
 get_source libunwind 9e44ea2ff4f53a60c2a3d2b6f511d7bab9ab12f0 "$tree/third_party/libunwind/src"
@@ -50,6 +55,6 @@ mkdir "$root/clang"
 tar -xJf "$root/$clang_package" -C "$root/clang"
 "$root/clang/bin/clang++" --version | tee "$root/compiler-version.txt"
 grep -q c3223914b508 "$root/compiler-version.txt"
-printf 'Chromium %s config SHA256 %s\nClang %s SHA256 %s generation %s\n' \
-    "$chromium" "$config_sha" "$clang_package" "$clang_sha" "$clang_generation" >> "$root/revisions.txt"
+printf 'Chromium %s config SHA256 %s\nChromium assertion handler SHA256 %s\nClang %s SHA256 %s generation %s\n' \
+    "$chromium" "$config_sha" "$assertion_sha" "$clang_package" "$clang_sha" "$clang_generation" >> "$root/revisions.txt"
 echo "Verified upstream dependency subset: $root"
