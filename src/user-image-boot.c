@@ -64,12 +64,19 @@ int user_image_boot_test(void){
 
 extern const uint8_t windows_storage_start[],windows_storage_end[];
 extern const uint8_t windows_write_start[],windows_write_end[];
-static int disk_test(const uint8_t *data,unsigned length,uint32_t expected,uint8_t *output,unsigned *out_len){
+static int disk_test(const uint8_t *data,unsigned length,uint32_t expected,uint8_t *output,unsigned *out_len,const uint8_t *file,unsigned file_len){
     int writing=output&&out_len;
     if((!writing&&!data)||length>NINJA_IO_LIMIT)return 0;
     if(writing)*out_len=0;
     const uint8_t *start=writing?windows_write_start:windows_storage_start;
     const uint8_t *end=writing?windows_write_end:windows_storage_end;
+    /* The supplied bytes must exactly match the trusted linked fixture.
+     * Stage the supplied disk bytes, never the embedded reference. */
+    if(file){
+        if(!writing||file_len!=(unsigned)((uintptr_t)end-(uintptr_t)start))return 0;
+        for(unsigned i=0;i<file_len;i++)if(file[i]!=start[i])return 0;
+        start=file;end=file+file_len;
+    }
     uint32_t before=pmm_free_count();
     uint64_t old,new;
     __asm__ volatile("mov %%cr3,%0":"=r"(old));
@@ -88,8 +95,12 @@ static int disk_test(const uint8_t *data,unsigned length,uint32_t expected,uint8
 }
 
 int user_image_disk_test(const uint8_t *data,unsigned length,uint32_t expected){
-    return disk_test(data,length,expected,0,0);
+    return disk_test(data,length,expected,0,0,0,0);
 }
 int user_image_disk_write_test(uint8_t *output,unsigned *out_len){
-    return output&&out_len&&disk_test(0,0,0x57494e43,output,out_len);
+    return output&&out_len&&disk_test(0,0,0x57494e43,output,out_len,0,0);
+}
+
+int user_image_disk_exe_test(const uint8_t *file,unsigned file_len,uint8_t *output,unsigned *out_len){
+    return file&&file_len&&output&&out_len&&disk_test(0,0,0x57494e43,output,out_len,file,file_len);
 }

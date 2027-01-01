@@ -237,6 +237,23 @@ int ntfs_preview(struct ntfs_fs *f,uint64_t id,uint8_t out[NTFS_PREVIEW_LIMIT],u
     *size=s.size;*n=take;return 1;
 }
 
+/* Executable reads must be complete, not a preview or uninitialized tail.
+ * The caller does not receive a valid length until every sector succeeds. */
+int ntfs_read_complete(struct ntfs_fs *f,uint64_t id,uint8_t *out,unsigned capacity,unsigned *n){
+    uint8_t r[NTFS_RECORD_LIMIT];struct ntfs_stream s;
+    if(!n)return 0;
+    *n=0;
+    if(!out||!capacity||capacity>NTFS_COMPLETE_LIMIT)return bad(f,"COMPLETE READ CAPACITY INVALID");
+    if(id<16||!record(f,id,r)||(u16(r+22)&2)||attr(r,0xc0,0))return bad(f,"NOT A SUPPORTED ORDINARY FILE");
+    if(!get_stream(f,r,DATA_ATTR,0,&s))return 0;
+    if(s.size>capacity||s.initialized!=s.size)return bad(f,"COMPLETE READ SIZE OR INITIALIZATION REFUSED");
+    if(!stream_read(f,&s,0,(unsigned)s.size,out)){
+        for(unsigned i=0;i<(unsigned)s.size;i++)out[i]=0;
+        return 0;
+    }
+    *n=(unsigned)s.size;return 1;
+}
+
 /* Reserved report file, not a general write interface. No attribute, directory,
  * bitmap, timestamp or other NTFS metadata is changed by the report writer. */
 #define REPORT_NAME "NINJALOG.BIN"

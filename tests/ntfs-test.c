@@ -7,12 +7,14 @@
 #define RS 1024
 static uint8_t disk[64*CL];
 static unsigned reads,seen;
+static uint64_t fail_lba=UINT64_MAX;
 static void p16(uint8_t *p,unsigned v){p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8);}
 static void p32(uint8_t *p,uint32_t v){p16(p,v);p16(p+2,v>>16);}
 static void p64(uint8_t *p,uint64_t v){p32(p,(uint32_t)v);p32(p+4,(uint32_t)(v>>32));}
 static uint8_t *rec(unsigned id){return disk+4*CL+id*RS;}
 static int rd(void *ctx,uint64_t lba,uint8_t data[512]){
     (void)ctx;assert(lba<sizeof(disk)/512);reads++;
+    if(lba==fail_lba)return 0;
     memcpy(data,disk+lba*512,512);return 1;
 }
 static void protect(uint8_t *p,unsigned n,unsigned usa){
@@ -78,6 +80,18 @@ int main(void){
     for(unsigned i=0;i<n;i++)assert(buf[i]==(i<600?'Z':0));
     assert(!ntfs_preview(&fs,0,buf,&n,&size));
     assert(!ntfs_preview(&fs,UINT64_MAX,buf,&n,&size));
+    uint8_t full[8192];
+    assert(ntfs_read_complete(&fs,16,full,sizeof(full),&n)&&n==5&&!memcmp(full,"NINJA",5));
+    assert(!ntfs_read_complete(&fs,17,full,sizeof(full),&n)&&!n);
+    fixture();p64(rec(17)+56+56,6000);assert(ntfs_open(&fs,rd,NULL,sizeof(disk)/512));
+    assert(!ntfs_read_complete(&fs,17,full,1024,&n)&&!n);
+    assert(!ntfs_read_complete(&fs,5,full,sizeof(full),&n)&&!n);
+    assert(ntfs_read_complete(&fs,17,full,sizeof(full),&n)&&n==6000);
+    for(unsigned i=0;i<n;i++)assert(full[i]=='Z');
+    fail_lba=22*8+2;
+    assert(!ntfs_read_complete(&fs,17,full,sizeof(full),&n)&&!n);
+    for(unsigned i=0;i<6000;i++)assert(!full[i]);
+    fail_lba=UINT64_MAX;
     /* Invalid root sector trailer must fail safely. */
     fixture();rec(5)[510]^=1;assert(!ntfs_open(&fs,rd,NULL,sizeof(disk)/512));
     /* Invalid run referencing disk outside bounds. */

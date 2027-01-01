@@ -148,6 +148,14 @@ def boot(path,stage):
                         command("cat 0 2 docs/note.txt",["FILE BYTES: 6","nested"])
                         command("mkfile 0 2 docs/note.txt wrong",["CREATE REFUSED - NO WRITES","FILE EXISTS"])
                         text=command("mkdata 0 2 docs/large.bin 4096",["CREATE PREVIEW ONLY - NO WRITES","BYTES 4096","OR TYPE CANCEL."])
+                    elif stage==6:
+                        exe=(build/"windows-write-probe.exe").read_bytes()
+                        command("winrun 0 2 run.exe",["[OK] WINDOWS PE32+ EXECUTED FROM NTFS DISK BYTES "+str(len(exe)),
+                            "WINRUN OUTPUT CHECKSUM "+fnv(payload)])
+                        command("winrun 0 2 bad.exe",["WINRUN REFUSED - TRUSTED PE EXECUTION NOT VERIFIED"])
+                        command("winrun 0 2 missing.exe",["WINRUN REFUSED - NO COMPLETE EXECUTABLE"])
+                        command("halt",["HALTING SAFELY."])
+                        return
                     else:
                         command("dir 0 2 docs",["FILE LARGE.BIN","FILE NOTE.TXT","DIRECTORY INDEX VALIDATED; ENTRIES: 2"])
                         command("cat 0 2 docs/large.bin",["FILE BYTES: 4096","PREVIEW BYTES: 1024","PREVIEW TRUNCATED"])
@@ -287,3 +295,22 @@ with tempfile.TemporaryDirectory(prefix="ninja-create-") as td:
             if mode=="write" and i==1:assert after==extended
             elif not(mode=="flush" and i==9):assert dirty(after,mft)
     print("PASS: all 18 nonresident fault paths contained within approved extents")
+
+
+    # Another disposable image, seeded by an independent NTFS writer.
+    # PE is larger than a preview and includes actual linked imports.
+    exevol=td/"exevol.raw";exevol.write_bytes(before)
+    exe=build/"windows-write-probe.exe"
+    run(["ntfscp","-f",exevol,exe,"/RUN.EXE"])
+    changed=bytearray(exe.read_bytes());changed[-1]^=1
+    badexe=td/"bad.exe";badexe.write_bytes(changed)
+    run(["ntfscp","-f",exevol,badexe,"/BAD.EXE"])
+    assert run(["ntfscat",exevol,"/RUN.EXE"])==exe.read_bytes()
+    assert run(["ntfscat",exevol,"/BAD.EXE"])==changed
+    exedisk=td/"exedisk.raw"
+    exebefore=bytearray(original)
+    exebefore[start*512:(start+length)*512]=exevol.read_bytes()
+    exedisk.write_bytes(exebefore)
+    boot(exedisk,6)
+    assert exedisk.read_bytes()==exebefore,"PE launch changed read-only disk"
+    print("PASS: real NTFS-resident PE executable loaded and run, altered PE refused, all disk sectors unchanged")

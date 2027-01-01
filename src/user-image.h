@@ -79,6 +79,7 @@ int64_t user_image_heap_free(struct user_image *image,uint64_t va,uint64_t pages
 /* QEMU-only PMM-backed staging and fixed privilege-transition self-test. */
 int user_image_boot_test(void);
 /* output must hold at least NINJA_IO_LIMIT bytes; no disk writes. */
+int user_image_disk_exe_test(const uint8_t *file,unsigned file_len,uint8_t *output,unsigned *out_len);
 int user_image_disk_write_test(uint8_t *output,unsigned *out_len);
 int user_image_disk_test(const uint8_t *data,unsigned length,uint32_t expected);
 #endif

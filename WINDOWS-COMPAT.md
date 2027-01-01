@@ -251,3 +251,26 @@ regressions. QEMU confirmation is required. This is staged creation of
 a new bounded file with explicit trusted confirmation, not ordinary
 persistent WriteFile, arbitrary overwrite, concurrent I/O, or broad
 application filesystem compatibility.
+
+## First PE executable loaded from NTFS disk
+
+WINRUN DISK PART PATH is an explicit QEMU-only controlled launch.
+The NTFS reader obtains the complete ordinary file (up to 64 KiB),
+refusing unsupported streams, uninitialized tails or oversized files.
+A failed sector read leaves no usable length and scrubs partial data.
+The new launcher admits only an exact byte match to the bundled trusted
+Windows writer fixture. It stages the supplied disk bytes themselves
+through the existing PE/DLL loader, not the embedded reference. The
+existing controlled CPL3 sequence then calls the actual Win32 imports
+and returns its private RAM output checksum without any disk write.
+
+A separate disposable NTFS image is seeded using independent ntfscp
+with the actual linked PE from CI and a same-length changed copy.
+The QEMU gate requires successful execution and output checksum for the
+original, refusal for the altered and missing files, and byte-for-byte
+unchanged disks. Host tests cover complete resident/nonresident reads,
+capacity, uninitialized tail, directory refusal, and partial read scrub.
+Existing PE/Win32/native host tests pass. This is the first controlled
+disk-loading checkpoint, not arbitrary third-party Windows EXE support;
+the original bridge DLL remains bundled and only reviewed fixture
+execution is authorized.

@@ -6,6 +6,7 @@
 #define NTFS_RUN_LIMIT 128
 #define NTFS_RECORD_LIMIT 4096
 #define NTFS_PREVIEW_LIMIT 1024
+#define NTFS_COMPLETE_LIMIT (64u*1024u)
 #define NTFS_CREATE_MAX 512
 #define NTFS_LARGE_MAX 4096
 #define NTFS_DIR_LIMIT 256
@@ -30,6 +31,8 @@ typedef void (*ntfs_entry_fn)(void *ctx,uint64_t record,int directory,const char
 int ntfs_open(struct ntfs_fs *fs,ntfs_reader read,void *ctx,uint64_t sectors);
 int ntfs_resolve(struct ntfs_fs *,const char *,int directory,uint64_t *);
 int ntfs_list(struct ntfs_fs *fs,uint64_t record,ntfs_entry_fn entry,void *ctx,unsigned *count);
+/* Complete, fully initialized ordinary file, bounded by capacity and limit. */
+int ntfs_read_complete(struct ntfs_fs *fs,uint64_t record,uint8_t *out,unsigned capacity,unsigned *n);
 int ntfs_preview(struct ntfs_fs *fs,uint64_t record,uint8_t out[NTFS_PREVIEW_LIMIT],unsigned *n,uint64_t *size);
 /* Locate the one reserved root report file. The output is partition-relative
  * sector address for a checked 64 KiB ordinary, contiguous file. */
@@ -45,3 +48,4 @@ int ntfs_create_large(struct ntfs_fs *,const char *,const uint8_t *,unsigned,
                       ntfs_writer,ntfs_flusher,uint64_t *);
 int ntfs_create_directory(struct ntfs_fs *,const char *,ntfs_writer,ntfs_flusher,uint64_t *);
 #endif
+

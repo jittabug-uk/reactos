@@ -27,6 +27,7 @@ jobs:
           name: Ninja-OS-independent-v0.23-dev
           path: |
             build/Ninja-OS-v0.23-dev.iso
+            build/windows-write-probe.exe
             build/Ninja-OS-v0.23-dev-panic-test.iso
             build/kernel.elf
             build/SHA256SUMS

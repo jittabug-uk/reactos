@@ -915,6 +915,33 @@ static void shell_winread(char *args){
     logstr("[OK] WIN32 NTFS READONLY SNAPSHOT RING 3 CHECKSUM ");short_hex(hash,8);emit('\n');
     logstr("WINREAD BYTES: ");logdec(n);emit('\n');
 }
+/* Test-only disk-backed PE launch. It runs the disk bytes only after
+ * exact trusted-fixture matching, and captures output in RAM. */
+static uint8_t winrun_image[NTFS_COMPLETE_LIMIT];
+static void shell_winrun(char *args){
+    unsigned disk,part,n,len=0;uint64_t id;
+    uint8_t output[NINJA_IO_LIMIT];
+    if(!qemu_debugcon){logstr("WINRUN AVAILABLE ONLY IN QEMU TEST MODE\n");return;}
+    if(!number(next_word(&args),&disk)||!number(next_word(&args),&part)){
+        logstr("USAGE: WINRUN DISK PART PATH\n");return;
+    }
+    char *path=next_word(&args);
+    if(!path||next_word(&args)){logstr("USAGE: WINRUN DISK PART PATH\n");return;}
+    if(!ntfs_select(disk,part)||!ntfs_resolve(&ntfs,path,0,&id)||
+       !ntfs_read_complete(&ntfs,id,winrun_image,sizeof(winrun_image),&n)||!n){
+        logstr("WINRUN REFUSED - NO COMPLETE EXECUTABLE\n");return;
+    }
+    uint64_t flags;
+    __asm__ volatile("pushfq; popq %0; cli":"=r"(flags)::"memory");
+    int good=user_image_disk_exe_test(winrun_image,n,output,&len);
+    if(flags&(1u<<9))__asm__ volatile("sti":::"memory");
+    for(unsigned i=0;i<n;i++)winrun_image[i]=0;
+    if(!good){logstr("WINRUN REFUSED - TRUSTED PE EXECUTION NOT VERIFIED\n");return;}
+    uint32_t hash=2166136261u;
+    for(unsigned i=0;i<len;i++)hash=(hash^output[i])*16777619u;
+    logstr("[OK] WINDOWS PE32+ EXECUTED FROM NTFS DISK BYTES ");logdec(n);emit('\n');
+    logstr("WINRUN OUTPUT CHECKSUM ");short_hex(hash,8);emit('\n');
+}
 /* Removable media carries the verified standalone boot image. Installed
  * media deliberately has no installer module and cannot deploy itself. */
 static struct boot_recipe boot_recipe;
@@ -2018,6 +2045,7 @@ static void command_execute(char *line){
     if(equal(cmd,"install")){install_preview(args);return;}
     if(equal(cmd,"cancel")){logstr("FORMAT CANCELLED - NO WRITES\n");return;}
     if(equal(cmd,"loginfo")||equal(cmd,"savelog")||equal(cmd,"showlog")){shell_report_file(cmd,args);return;}
+    if(equal(cmd,"winrun")){shell_winrun(args);return;}
     if(equal(cmd,"winread")){shell_winread(args);return;}
     if(equal(cmd,"ntfs")||equal(cmd,"dir")||equal(cmd,"cat")){shell_ntfs(cmd,args);return;}
     if(equal(cmd,"appsave")||equal(cmd,"appload")){app_storage(equal(cmd,"appsave"),args);return;}
