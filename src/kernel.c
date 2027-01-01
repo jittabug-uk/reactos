@@ -2168,6 +2168,7 @@ static void initialize_memory(const uint8_t *mbi,uint32_t total,const uint8_t *m
         logstr("[OK] WIN32 X64 GS TEB PEB PID TID STACK\n");
         logstr("[OK] WIN32 PEB MODULE LIST AND UTF16 PROCESS PARAMETERS\n");
         logstr("[OK] WIN32 VirtualAlloc VirtualFree GetLastError RW NX ZERO REUSE\n");
+        logstr("[OK] WIN32 CreateFileW WriteFile ReadFile CloseHandle PRIVATE RAM\n");
         logstr("[OK] WINDOWS PE32+ DIR64 RELOCATION RING 3 RETURN 110\n");
         if(!vm_mmio_slots_test())panic("MMIO SLOT ISOLATION SELF TEST FAILED");
         logstr("[OK] MMIO SLOT ISOLATION SELF TEST\n");

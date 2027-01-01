@@ -38,6 +38,7 @@ void user_syscall_init(struct user_syscall_state *s,struct user_image *image);
 void user_files_init(struct user_files *files,struct user_image *image);
 int user_syscall_bind_files(struct user_syscall_state *s,struct user_files *files);
 /* Only called with stable, kernel-owned tables and no concurrent mutation. */
+uint64_t user_win_file_call(struct user_syscall_state *s,uint64_t nr,uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t sp);
 int64_t user_syscall_dispatch(struct user_syscall_state *s,uint64_t number,
                               uint64_t a,uint64_t b,uint64_t c);
 #endif

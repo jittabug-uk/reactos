@@ -142,9 +142,80 @@ windows_lifecycle_entry:
     jne bad_env
     cmp $0x5678,%esi
     jne bad_env
-    mov 32(%rsp),%ecx
+    /* Preserve process status while setting up seven-argument Win32 calls. */
+    mov 32(%rsp),%r14d
+    sub $80,%rsp
+    lea file_path(%rip),%rcx
+    mov $0xc0000000,%edx
+    xor %r8d,%r8d
+    xor %r9d,%r9d
+    movq $1,32(%rsp)
+    movq $0x80,40(%rsp)
+    movq $0,48(%rsp)
+    call *__imp_CreateFileW(%rip)
+    cmp $-1,%rax
+    je bad_env
+    mov %rax,%r12
+    movl $0x414a494e,64(%rsp)
+    mov %r12,%rcx
+    lea 64(%rsp),%rdx
+    mov $4,%r8d
+    lea 56(%rsp),%r9
+    movq $0,32(%rsp)
+    call *__imp_WriteFile(%rip)
+    cmp $1,%eax
+    jne bad_env
+    cmpl $4,56(%rsp)
+    jne bad_env
+    mov %r12,%rcx
+    call *__imp_CloseHandle(%rip)
+    cmp $1,%eax
+    jne bad_env
+    lea file_path(%rip),%rcx
+    mov $0x80000000,%edx
+    xor %r8d,%r8d
+    xor %r9d,%r9d
+    movq $3,32(%rsp)
+    movq $0x80,40(%rsp)
+    movq $0,48(%rsp)
+    call *__imp_CreateFileW(%rip)
+    cmp $-1,%rax
+    je bad_env
+    cmp %r12,%rax
+    je bad_env
+    mov %rax,%r12
+    movl $0,64(%rsp)
+    mov %r12,%rcx
+    lea 64(%rsp),%rdx
+    mov $4,%r8d
+    lea 56(%rsp),%r9
+    movq $0,32(%rsp)
+    call *__imp_ReadFile(%rip)
+    cmp $1,%eax
+    jne bad_env
+    cmpl $4,56(%rsp)
+    jne bad_env
+    cmpl $0x414a494e,64(%rsp)
+    jne bad_env
+    mov %r12,%rcx
+    call *__imp_CloseHandle(%rip)
+    cmp $1,%eax
+    jne bad_env
+    mov %r12,%rcx
+    call *__imp_CloseHandle(%rip)
+    test %eax,%eax
+    jnz bad_env
+    call *__imp_GetLastError(%rip)
+    cmp $6,%eax
+    jne bad_env
+    add $80,%rsp
+    mov %r14d,%ecx
     shl $8,%ecx
     or %r13d,%ecx
     call *__imp_ExitProcess(%rip)
 bad_env:
     ud2
+
+.balign 2
+file_path:
+.short 67,58,92,78,105,110,106,97,92,119,105,110,112,114,111,98,101,46,116,120,116,0

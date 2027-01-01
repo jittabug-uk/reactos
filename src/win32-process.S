@@ -54,3 +54,26 @@ VirtualFree:
 GetLastError:
     mov %gs:0x68,%eax
     ret
+
+/* Keep original Microsoft x64 registers and stack arguments intact.
+ * The kernel checks the caller's stack and all user buffers. */
+.global CreateFileW
+CreateFileW:
+    mov $NINJA_SYS_WIN_CREATE,%eax
+    int $0x80
+    ret
+.global ReadFile
+ReadFile:
+    mov $NINJA_SYS_WIN_READ,%eax
+    int $0x80
+    ret
+.global WriteFile
+WriteFile:
+    mov $NINJA_SYS_WIN_WRITE,%eax
+    int $0x80
+    ret
+.global CloseHandle
+CloseHandle:
+    mov $NINJA_SYS_WIN_CLOSE,%eax
+    int $0x80
+    ret

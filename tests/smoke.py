@@ -157,6 +157,7 @@ with (out/"qemu.log").open("wb") as qlog:
                        "[OK] WIN32 X64 GS TEB PEB PID TID STACK",
                        "[OK] WIN32 PEB MODULE LIST AND UTF16 PROCESS PARAMETERS",
                        "[OK] WIN32 VirtualAlloc VirtualFree GetLastError RW NX ZERO REUSE",
+                       "[OK] WIN32 CreateFileW WriteFile ReadFile CloseHandle PRIVATE RAM",
                        "[OK] WINDOWS PE32+ DIR64 RELOCATION RING 3 RETURN 110",
                        "[OK] PS/2 KEYBOARD INITIALIZED","[OK] TIMER INTERRUPTS RECEIVED",
                        "[OK] PCI HARDWARE ENUMERATED:","VERIFIED NTFS FORMAT RECIPES: 2",

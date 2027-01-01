@@ -88,30 +88,9 @@ static void clear_named_if_unused(struct user_files *f,unsigned file){
     if(file>=2&&!f->named[file-2].name_len&&!file_referenced(f,file))
         f->named[file-2]=(struct user_named_file){0};
 }
-static int64_t file_call(struct user_syscall_state *s,uint64_t nr,uint64_t a,uint64_t b,uint64_t c){
-    struct user_files *f=s->files;
-    if(!f||f->owner!=s->image||!(s->features&NINJA_FEATURE_FILES))return -NINJA_ENOSYS;
-    if(nr==NINJA_SYS_OPEN||nr==NINJA_SYS_UNLINK){
-        uint8_t path[USER_FILE_PATH];
-        const uint64_t rights=NINJA_OPEN_READ|NINJA_OPEN_WRITE;
-        const uint64_t update=NINJA_OPEN_TRUNC|NINJA_OPEN_APPEND;
-        const uint64_t options=update|NINJA_OPEN_CREATE|NINJA_OPEN_EXCL;
-        if(!b||b>sizeof(path))return -NINJA_EINVAL;
-        if(nr==NINJA_SYS_OPEN){
-            if(!(c&rights)||(c&~(rights|options))||
-               ((c&update)&&!(c&NINJA_OPEN_WRITE))||
-               ((c&NINJA_OPEN_EXCL)&&!(c&NINJA_OPEN_CREATE)))return -NINJA_EINVAL;
-        }else if(c)return -NINJA_EINVAL;
-        if(!user_copy(s->image,a,path,(size_t)b,0))return -NINJA_EFAULT;
-        int file=lookup_file(f,path,(size_t)b);
-        if(nr==NINJA_SYS_UNLINK){
-            if(file<0)return -NINJA_ENOENT;
-            if(file<2)return -NINJA_EACCES;
-            f->named[file-2].name_len=0;
-            for(unsigned j=0;j<USER_FILE_PATH;j++)f->named[file-2].path[j]=0;
-            clear_named_if_unused(f,(unsigned)file);
-            return 0;
-        }
+static int64_t file_open(struct user_files *f,const uint8_t *path,size_t b,uint64_t c){
+    const uint64_t rights=NINJA_OPEN_READ|NINJA_OPEN_WRITE;
+    int file=lookup_file(f,path,b);
         if(file==0&&(c&NINJA_OPEN_WRITE))return -NINJA_EACCES;
         if(file>=0&&(c&NINJA_OPEN_EXCL))return -NINJA_EEXIST;
         if(file<0&&(!(c&NINJA_OPEN_CREATE)||!valid_tmp_path(path,(size_t)b)))return -NINJA_ENOENT;
@@ -136,6 +115,32 @@ static int64_t file_call(struct user_syscall_state *s,uint64_t nr,uint64_t a,uin
         f->handle[i]=(struct user_file_handle){f->next_id++,(unsigned)file,
             (unsigned)(c&(rights|NINJA_OPEN_APPEND)),0};
         return (int64_t)f->handle[i].id;
+}
+static int64_t file_call(struct user_syscall_state *s,uint64_t nr,uint64_t a,uint64_t b,uint64_t c){
+    struct user_files *f=s->files;
+    if(!f||f->owner!=s->image||!(s->features&NINJA_FEATURE_FILES))return -NINJA_ENOSYS;
+    if(nr==NINJA_SYS_OPEN||nr==NINJA_SYS_UNLINK){
+        uint8_t path[USER_FILE_PATH];
+        const uint64_t rights=NINJA_OPEN_READ|NINJA_OPEN_WRITE;
+        const uint64_t update=NINJA_OPEN_TRUNC|NINJA_OPEN_APPEND;
+        const uint64_t options=update|NINJA_OPEN_CREATE|NINJA_OPEN_EXCL;
+        if(!b||b>sizeof(path))return -NINJA_EINVAL;
+        if(nr==NINJA_SYS_OPEN){
+            if(!(c&rights)||(c&~(rights|options))||
+               ((c&update)&&!(c&NINJA_OPEN_WRITE))||
+               ((c&NINJA_OPEN_EXCL)&&!(c&NINJA_OPEN_CREATE)))return -NINJA_EINVAL;
+        }else if(c)return -NINJA_EINVAL;
+        if(!user_copy(s->image,a,path,(size_t)b,0))return -NINJA_EFAULT;
+        int file=lookup_file(f,path,(size_t)b);
+        if(nr==NINJA_SYS_UNLINK){
+            if(file<0)return -NINJA_ENOENT;
+            if(file<2)return -NINJA_EACCES;
+            f->named[file-2].name_len=0;
+            for(unsigned j=0;j<USER_FILE_PATH;j++)f->named[file-2].path[j]=0;
+            clear_named_if_unused(f,(unsigned)file);
+            return 0;
+        }
+        return file_open(f,path,(size_t)b,c);
     }
     struct user_file_handle *h=find_handle(f,a);
     if(!h)return -NINJA_EBADF;
@@ -235,4 +240,91 @@ int64_t user_syscall_dispatch(struct user_syscall_state *s,uint64_t nr,
     }
     default:return -NINJA_ENOSYS;
     }
+}
+
+/* Bounded synchronous Win32 file bridge. All stack arguments and buffers
+ * are read through the owned user-page walker, never raw user pointers. */
+static unsigned win_file_error(int64_t r){
+    switch(-r){
+    case NINJA_ENOENT:return 2;
+    case NINJA_EACCES:return 5;
+    case NINJA_EBADF:return 6;
+    case NINJA_EMFILE:return 4;
+    case NINJA_EEXIST:return 80;
+    case NINJA_ENOSPC:return 112;
+    case NINJA_EFAULT:return 998;
+    default:return 87;
+    }
+}
+static uint64_t stack_arg(const uint8_t *p){
+    uint64_t v=0;for(unsigned i=0;i<8;i++)v|=(uint64_t)p[i]<<(8*i);return v;
+}
+static unsigned win_path(struct user_image *im,uint64_t ptr,uint8_t *out){
+    static const char prefix[]="c:\\ninja\\";
+    unsigned n=0,terminated=0;
+    for(unsigned i=0;i<USER_FILE_PATH+4;i++){
+        uint8_t w[2];
+        if(ptr>UINT64_MAX-2*i||!user_copy(im,ptr+2*i,w,2,0)||w[1])return 0;
+        unsigned c=w[0];if(c>='A'&&c<='Z')c+=32;
+        if(i<sizeof(prefix)-1){if(c!=(uint8_t)prefix[i])return 0;continue;}
+        if(!c){if(!n)return 0;terminated=1;break;}
+        if(n>=USER_FILE_PATH-5)return 0;
+        out[5+n++]=(uint8_t)c;
+    }
+    if(!terminated||!n||n>=USER_FILE_PATH-5)return 0;
+    for(unsigned i=0;i<5;i++)out[i]=(uint8_t)"/tmp/"[i];
+    if(!valid_tmp_path(out,5+n)||path_equal(out,5+n,"/tmp/runtime",12))return 0;
+    return 5+n;
+}
+uint64_t user_win_file_call(struct user_syscall_state *s,uint64_t nr,uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t sp){
+    uint64_t failure=nr==NINJA_SYS_WIN_CREATE?UINT64_MAX:0;
+    if(!s||!s->image||!s->image->win_environment||!s->files||s->files->owner!=s->image)return failure;
+    struct user_image *im=s->image;
+    uint64_t pte;const uint8_t *teb;
+    if(!user_image_lookup(im,USER_IMAGE_WIN_TEB,&pte,&teb)||!(pte&USER_IMAGE_PTE_WRITE))return failure;
+    int64_t r=-NINJA_EINVAL;
+    unsigned error=0;
+    if(nr==NINJA_SYS_WIN_CREATE){
+        uint8_t extra[24],path[USER_FILE_PATH];
+        if(sp>UINT64_MAX-40||!user_copy(im,sp+40,extra,sizeof(extra),0))r=-NINJA_EFAULT;
+        else{
+            uint64_t disposition=stack_arg(extra),flags=stack_arg(extra+8),template=stack_arg(extra+16);
+            if(!c&&!d&&!template&&!(b&~UINT64_C(0xc0000000))&&b&&
+               (flags==0||flags==0x80)&&(disposition==1||disposition==3)){
+                unsigned n=win_path(im,a,path);
+                if(n){
+                    int file=lookup_file(s->files,path,n);
+                    if(file>=0&&disposition==1)r=-NINJA_EEXIST;
+                    else if(file>=0&&file_referenced(s->files,(unsigned)file))error=32;
+                    else{
+                        uint64_t rights=((b&0x80000000)?NINJA_OPEN_READ:0)|((b&0x40000000)?NINJA_OPEN_WRITE:0);
+                        if(disposition==1)rights|=NINJA_OPEN_CREATE|NINJA_OPEN_EXCL;
+                        r=file_open(s->files,path,n,rights);
+                        if(r>=2)return (uint64_t)r;
+                    }
+                }else r=-NINJA_ENOENT;
+            }
+        }
+    }else if(nr==NINJA_SYS_WIN_CLOSE){
+        r=file_call(s,NINJA_SYS_CLOSE,a,0,0);
+        if(!r)return 1;
+    }else{
+        uint8_t extra[8],count[4]={0};
+        if(sp>UINT64_MAX-40||!user_copy(im,sp+40,extra,8,0)||!d||
+           !user_range(im,d,4,1))r=-NINJA_EFAULT;
+        else if(stack_arg(extra)||c>NINJA_IO_LIMIT)r=-NINJA_EINVAL;
+        else if(!user_range(im,b,(size_t)c,nr==NINJA_SYS_WIN_READ)||
+                (c&&b<d+4&&d<b+c))r=-NINJA_EFAULT;
+        else{
+            r=file_call(s,nr==NINJA_SYS_WIN_READ?NINJA_SYS_READ:NINJA_SYS_WRITE,a,b,c);
+            if(r>=0){
+                for(unsigned i=0;i<4;i++)count[i]=(uint8_t)((uint64_t)r>>(8*i));
+                if(user_copy(im,d,count,4,1))return 1;
+                r=-NINJA_EFAULT;
+            }else (void)user_copy(im,d,count,4,1);
+        }
+    }
+    if(!error)error=win_file_error(r);
+    for(unsigned i=0;i<4;i++)((uint8_t *)teb)[0x68+i]=(uint8_t)(error>>(8*i));
+    return failure;
 }

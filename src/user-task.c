@@ -91,6 +91,10 @@ int user_tasks_init(struct user_tasks *t,struct user_image *a,struct user_image 
     *t=(struct user_tasks){0};
     for(unsigned i=0;i<USER_TASK_COUNT;i++){
         if(!task_init(&t->task[i],images[i],i,0))return 0;
+        if(images[i]->winapi){
+            user_files_init(&t->win_files[i],images[i]);
+            if(!user_syscall_bind_files(&t->task[i].calls,&t->win_files[i]))return 0;
+        }
     }
     return 1;
 }
@@ -119,6 +123,9 @@ int user_tasks_call(struct user_tasks *t,struct syscall_frame *f){
     if(!t||t->current>=USER_TASK_COUNT)return -1;
     struct user_task *p=&t->task[t->current];
     if(p->state!=TASK_RUNNING||!frame_valid(p->calls.image,f,p->stack_top))return -1;
+    if(f->rax>=NINJA_SYS_WIN_CREATE&&f->rax<=NINJA_SYS_WIN_CLOSE){
+        f->rax=user_win_file_call(&p->calls,f->rax,f->rcx,f->rdx,f->r8,f->r9,f->rsp);return 0;
+    }
     if(f->rax==NINJA_SYS_WIN_ALLOC||f->rax==NINJA_SYS_WIN_FREE){
         f->rax=win_memory_call(p->calls.image,f);return 0;
     }

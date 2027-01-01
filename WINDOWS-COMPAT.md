@@ -179,3 +179,30 @@ registers and reallocation before its existing exit status. The QEMU gate
 must pass before claiming ring-3 execution. Separate reserve/commit,
 decommit, protect, file mappings, arbitrary addresses and general NT
 memory manager semantics are not supported.
+
+## Initial synchronous Windows file API checkpoint
+
+The original Kernel32 bridge adds CreateFileW, ReadFile, WriteFile and
+CloseHandle. Microsoft x64 register and stack arguments remain intact;
+kernel code copies stack arguments, checks the complete buffer and
+byte-count destination before I/O, and uses the existing native file
+namespace and handle engine. Only initialized private Win32 processes
+are admitted; each owns its own file table. Supported profile:
+case-insensitive ASCII filenames passed as UTF-16 under C:\Ninja\,
+translated to private /tmp named RAM files, CREATE_NEW or OPEN_EXISTING,
+GENERIC_READ/WRITE, sharing disabled, normal attributes, null security
+and template handles, synchronous I/O with no OVERLAPPED. Each file is
+bounded to 512 bytes; per-call I/O is at most 256 bytes. No actual disk
+path or persistent file is represented by these logical test paths.
+The fixture creates a file, writes four bytes, closes, reopens, reads,
+closes, and checks stale handle failure; the host also checks duplicate
+create, exclusive sharing, invalid out pointer before read, EOF,
+per-process isolation, and prior memory/native ELF regressions.
+API contract references:
+https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew
+https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-readfile
+https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-writefile
+https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-closehandle
+QEMU verification is required. Persistent NTFS, general path/Unicode
+handling, sharing modes, asynchronous I/O and larger files remain future
+work.

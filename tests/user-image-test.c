@@ -154,7 +154,7 @@ static int test_windows_pair(uint8_t *f,uint8_t *bad,size_t n,const char *dllpat
     size_t exp=file_rva(dll,rd(dll+doff+112,4)),eat=file_rva(dll,rd(dll+exp+28,4));
     uint64_t fn=fixture_export(dll,exp,api?"GetCurrentProcessId":"NinjaProbeAdd"),module=USER_IMAGE_BASE+0x80000;
     unsigned imports=(unsigned)(rd(f+eo+116+12*8,4)/8-1);
-    assert(imports==(api==2?6u:1u));
+    assert(imports==(api==2?10u:1u));
     reset(N);assert(!user_image_stage_pe(&image,f,n,&a)&&!pool.calls);
     reset(N);assert(!wrong(&image,f,n,dll,dn,&a)&&!pool.calls);
     reset(N);assert(stage(&image,f,n,dll,dn,&a));
@@ -257,6 +257,43 @@ static int test_windows_pair(uint8_t *f,uint8_t *bad,size_t n,const char *dllpat
                 assert(user_image_lookup(im,frame.rax+4096,&pte,&b)&&b[0]==0);
                 frame.rax=NINJA_SYS_WIN_FREE;frame.rdi=USER_IMAGE_HEAP_BASE;frame.rsi=0;frame.rdx=0x8000;
                 assert(!user_tasks_call(&t,&frame)&&frame.rax==1);
+                /* Windows file calls receive original x64 register/stack args. */
+                const uint8_t *stack;uint64_t sp=USER_IMAGE_LIMIT-512;
+                assert(user_image_lookup(im,sp,&pte,&stack));
+                uint8_t *mem=(uint8_t *)stack;const char *path="C:\\Ninja\\winprobe.txt";
+                for(unsigned j=0;j<=strlen(path);j++)wr(mem+128+2*j,(uint8_t)path[j],2);
+                frame.rsp=sp;frame.rcx=sp+128;frame.rdx=0xc0000000;frame.r8=frame.r9=0;
+                wr(mem+40,1,8);wr(mem+48,0x80,8);wr(mem+56,0,8);
+                frame.rax=NINJA_SYS_WIN_CREATE;
+                assert(!user_tasks_call(&t,&frame)&&frame.rax!=UINT64_MAX);
+                uint64_t handle=frame.rax;
+                frame.rax=NINJA_SYS_WIN_CREATE;
+                assert(!user_tasks_call(&t,&frame)&&frame.rax==UINT64_MAX&&rd(teb+0x68,4)==80);
+                wr(mem+40,3,8);frame.rax=NINJA_SYS_WIN_CREATE;
+                assert(!user_tasks_call(&t,&frame)&&frame.rax==UINT64_MAX&&rd(teb+0x68,4)==32);
+                frame.rcx=handle;frame.rdx=sp+200;frame.r8=4;frame.r9=sp+220;
+                wr(mem+40,0,8);wr(mem+200,0x414a494e,4);
+                frame.rax=NINJA_SYS_WIN_WRITE;
+                assert(!user_tasks_call(&t,&frame)&&frame.rax==1&&rd(mem+220,4)==4);
+                frame.rax=NINJA_SYS_WIN_CLOSE;
+                assert(!user_tasks_call(&t,&frame)&&frame.rax==1);
+                frame.rcx=sp+128;frame.rdx=0x80000000;frame.r8=frame.r9=0;wr(mem+40,3,8);
+                frame.rax=NINJA_SYS_WIN_CREATE;
+                assert(!user_tasks_call(&t,&frame)&&frame.rax!=UINT64_MAX&&frame.rax!=handle);
+                frame.rcx=frame.rax;frame.rdx=sp+200;frame.r8=4;frame.r9=USER_IMAGE_LIMIT+1;wr(mem+40,0,8);
+                frame.rax=NINJA_SYS_WIN_READ;
+                assert(!user_tasks_call(&t,&frame)&&!frame.rax&&rd(teb+0x68,4)==998);
+                frame.r9=sp+220;wr(mem+200,0,4);
+                frame.rax=NINJA_SYS_WIN_READ;
+                assert(!user_tasks_call(&t,&frame)&&frame.rax==1&&rd(mem+220,4)==4&&rd(mem+200,4)==0x414a494e);
+                frame.rax=NINJA_SYS_WIN_READ;
+                assert(!user_tasks_call(&t,&frame)&&frame.rax==1&&!rd(mem+220,4));
+                frame.rax=NINJA_SYS_WIN_CLOSE;
+                assert(!user_tasks_call(&t,&frame)&&frame.rax==1);
+                frame.rax=NINJA_SYS_WIN_CLOSE;
+                assert(!user_tasks_call(&t,&frame)&&!frame.rax&&rd(teb+0x68,4)==6);
+                assert(t.win_files[i].named[0].length==4);
+                if(!i)assert(!t.win_files[1].named[0].name_len);
                 t.task[1-i].state=TASK_EXITED;
                 frame.rip=module+fixture_export(dll,exp,"ExitProcess")+9;
                 frame.rax=NINJA_SYS_EXIT;frame.rdi=(i+1)*257;
@@ -296,7 +333,7 @@ static int test_windows_pair(uint8_t *f,uint8_t *bad,size_t n,const char *dllpat
     }
 #undef BADPAIR
     free(dll);free(dbad);
-    puts(api==2?"PASS: six genuine Win32 imports, PID/TID, guarded memory allocation/release and process exit":api?"PASS: genuine Kernel32 GetCurrentProcessId import, two process contexts, RO/NX IAT and negative cases":
+    puts(api==2?"PASS: ten genuine Win32 imports, PID/TID, guarded memory allocation/release and process exit":api?"PASS: genuine Kernel32 GetCurrentProcessId import, two process contexts, RO/NX IAT and negative cases":
              "PASS: genuine PE32+ DLL named import bound to RX export; IAT RO/NX, malformed tables and allocation rollback");
     return 0;
 }

@@ -22,6 +22,7 @@ struct user_task {
 struct user_tasks {
     struct user_task task[USER_TASK_COUNT];
     struct user_files files;
+    struct user_files win_files[USER_TASK_COUNT];
     unsigned current,switches;
     int shared,dynamic;
     uint64_t next_tid;

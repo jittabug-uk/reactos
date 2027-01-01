@@ -157,7 +157,7 @@ static int pe_name(const uint8_t *f,const struct plan *p,uint64_t base,
     }
     return 0;
 }
-#define PE_MAX_IMPORTS 8u
+#define PE_MAX_IMPORTS 16u
 struct pe_bindings {unsigned count;uint64_t iat[PE_MAX_IMPORTS],target[PE_MAX_IMPORTS];};
 static int pe_allowed_name(const uint8_t *f,const struct plan *p,uint64_t base,uint64_t rva,
                            const char *const *allowed,unsigned count){
@@ -392,8 +392,8 @@ int user_image_stage_pe_pair(struct user_image *s,const uint8_t *exe,size_t en,
 }
 int user_image_stage_winapi_pair(struct user_image *s,const uint8_t *exe,size_t en,
         const uint8_t *dll,size_t dn,const struct user_allocator *a){
-    static const char *const symbols[]={"GetCurrentProcessId","GetCurrentThreadId","ExitProcess","VirtualAlloc","VirtualFree","GetLastError"};
-    if(!stage_pe_named_pair(s,exe,en,dll,dn,a,"kernel32.dll",symbols,6))return 0;
+    static const char *const symbols[]={"GetCurrentProcessId","GetCurrentThreadId","ExitProcess","VirtualAlloc","VirtualFree","GetLastError","CreateFileW","ReadFile","WriteFile","CloseHandle"};
+    if(!stage_pe_named_pair(s,exe,en,dll,dn,a,"kernel32.dll",symbols,10))return 0;
     s->winapi=1;return 1;
 }
 /* Windows x64 TEB/PEB prefixes only, not complete Windows structures.
