@@ -692,7 +692,7 @@ static int test_windows_dual(uint8_t *f,uint8_t *bad,size_t n,const char *kp,con
         if(!strcmp(name,"RtlMoveMemory")){expected=move_target;forward_slot=kc;}
         assert(rd(lookup(USER_IMAGE_BASE+kslot+8*kc,USER_IMAGE_PTE_NX|5),8)==expected);
     }
-    assert(kc==(rd(f+eo+112+9*8,4)?22u:6u)&&forward_slot);
+    assert(kc==(rd(f+eo+112+9*8,4)?25u:6u)&&forward_slot);
     assert(rd(lookup(USER_IMAGE_BASE+nslot,USER_IMAGE_PTE_NX|5),8)==USER_IMAGE_WIN_DLL2+fixture_export(nt,ne,"RtlInitUnicodeString"));
     assert(lookup(USER_IMAGE_WIN_DLL2,USER_IMAGE_PTE_NX|5)[0]=='M');
     size_t ko=rd(k+60,4)+24,kdesc=file_rva(k,rd(k+ko+120,4));
@@ -836,7 +836,15 @@ static int test_windows_dual(uint8_t *f,uint8_t *bad,size_t n,const char *kp,con
     assert(user_win_thread_session_init(&tasks,&image));
     tasks.task[0].state=TASK_RUNNING;
     struct syscall_frame tf=tasks.task[0].frame;
-    tf.rsp=image.stack_top-128;tf.rax=NINJA_SYS_WIN_THREAD_CREATE;tf.rcx=tf.rdx=0;tf.r8=image.entry;tf.r9=0x1234;
+    tf.rsp=image.stack_top-128;
+    tf.rax=NINJA_SYS_WIN_EVENT_CREATE;tf.rcx=tf.rdx=tf.r8=tf.r9=0;
+    assert(!user_tasks_call(&tasks,&tf)&&tf.rax);
+    uint64_t auto_event=tf.rax;
+    tf.rax=NINJA_SYS_WIN_THREAD_WAIT;tf.rcx=auto_event;tf.rdx=0;
+    assert(!user_tasks_call(&tasks,&tf)&&tf.rax==258);
+    tf.rax=NINJA_SYS_WIN_THREAD_WAIT;tf.rdx=UINT32_MAX;
+    assert(!user_tasks_call(&tasks,&tf)&&tf.rax==UINT32_MAX&&rd(teb+0x68,4)==1131);
+    tf.rax=NINJA_SYS_WIN_THREAD_CREATE;tf.rcx=tf.rdx=0;tf.r8=image.entry;tf.r9=0x1234;
     uint8_t *args=(uint8_t *)lookup(tf.rsp+40,USER_IMAGE_PTE_NX|7);
     uint8_t *out=(uint8_t *)lookup(image.stack_top-8,USER_IMAGE_PTE_NX|7);
     wr(args,4,8);wr(args+8,image.stack_top-8,8);
@@ -851,14 +859,24 @@ static int test_windows_dual(uint8_t *f,uint8_t *bad,size_t n,const char *kp,con
     assert(!user_tasks_call(&tasks,&tf)&&tf.rax==258);
     tf.rax=NINJA_SYS_WIN_THREAD_CODE;tf.rcx=handle;tf.rdx=image.stack_top-8;
     assert(!user_tasks_call(&tasks,&tf)&&tf.rax==1&&rd(out,4)==259);
-    tf.rax=NINJA_SYS_WIN_THREAD_WAIT;tf.rcx=handle;tf.rdx=UINT32_MAX;
-    assert(!user_tasks_call(&tasks,&tf)&&tasks.current==1);
+    tf.rax=NINJA_SYS_WIN_THREAD_WAIT;tf.rcx=auto_event;tf.rdx=UINT32_MAX;
+    assert(!user_tasks_call(&tasks,&tf)&&tasks.current==1&&tasks.wait_event_handle==auto_event);
     tf.rax=NINJA_SYS_GETTID;assert(!user_tasks_call(&tasks,&tf)&&tf.rax==3);
     tf.rax=NINJA_SYS_WIN_TLS_GET;tf.rcx=0;assert(!user_tasks_call(&tasks,&tf)&&!tf.rax);
     tf.rax=NINJA_SYS_WIN_TLS_SET;tf.rcx=0;tf.rdx=0x1234;assert(!user_tasks_call(&tasks,&tf)&&tf.rax==1);
     tf.rax=NINJA_SYS_WIN_TLS_GET;tf.rcx=0;assert(!user_tasks_call(&tasks,&tf)&&tf.rax==0x1234);
+    tf.rax=NINJA_SYS_WIN_CLOSE;tf.rcx=auto_event;
+    assert(!user_tasks_call(&tasks,&tf)&&!tf.rax&&tasks.wait_event_handle==auto_event);
+    tf.rax=NINJA_SYS_WIN_EVENT_SET;tf.rcx=auto_event;
+    assert(!user_tasks_call(&tasks,&tf)&&!tf.rax&&tasks.current==0&&tasks.switches==2&&!tasks.wait_event_handle);
+    tf.rax=NINJA_SYS_WIN_THREAD_WAIT;tf.rcx=auto_event;tf.rdx=0;
+    assert(!user_tasks_call(&tasks,&tf)&&tf.rax==258);
+    tf.rax=NINJA_SYS_WIN_THREAD_CODE;tf.rcx=handle;tf.rdx=image.stack_top-8;
+    assert(!user_tasks_call(&tasks,&tf)&&tf.rax==1&&rd(out,4)==259);
+    tf.rax=NINJA_SYS_WIN_THREAD_WAIT;tf.rcx=handle;tf.rdx=UINT32_MAX;
+    assert(!user_tasks_call(&tasks,&tf)&&tf.rax==1&&tasks.current==1&&tasks.switches==3);
     tf.rax=NINJA_SYS_WIN_THREAD_EXIT;tf.rcx=0x4e59;
-    assert(!user_tasks_call(&tasks,&tf)&&!tf.rax&&tasks.current==0&&tasks.switches==2);
+    assert(!user_tasks_call(&tasks,&tf)&&!tf.rax&&tasks.current==0&&tasks.switches==4);
     tf.rax=NINJA_SYS_WIN_THREAD_CODE;tf.rcx=handle;tf.rdx=image.stack_top-8;
     assert(!user_tasks_call(&tasks,&tf)&&tf.rax==1&&rd(out,4)==0x4e59);
     tf.rax=NINJA_SYS_WIN_CLOSE;tf.rcx=handle;
@@ -866,6 +884,52 @@ static int test_windows_dual(uint8_t *f,uint8_t *bad,size_t n,const char *kp,con
     assert(!rd(worker_teb+0x30,8)&&rd(slots,8)==0x12345678);
     tf.rax=NINJA_SYS_WIN_THREAD_WAIT;tf.rcx=handle;tf.rdx=0;
     assert(!user_tasks_call(&tasks,&tf)&&tf.rax==UINT32_MAX);
+    tf.rax=NINJA_SYS_WIN_CLOSE;tf.rcx=auto_event;
+    assert(!user_tasks_call(&tasks,&tf)&&tf.rax==1);
+    tf.rax=NINJA_SYS_WIN_EVENT_SET;tf.rcx=auto_event;
+    assert(!user_tasks_call(&tasks,&tf)&&!tf.rax&&rd(teb+0x68,4)==6);
+    tf.rax=NINJA_SYS_WIN_EVENT_CREATE;tf.rcx=0;tf.rdx=tf.r8=1;tf.r9=1;
+    assert(!user_tasks_call(&tasks,&tf)&&!tf.rax);
+    tf.rax=NINJA_SYS_WIN_EVENT_CREATE;tf.r9=0;
+    assert(!user_tasks_call(&tasks,&tf)&&tf.rax&&tf.rax!=auto_event);
+    uint64_t manual_event=tf.rax;
+    for(unsigned i=0;i<2;i++){
+        tf.rax=NINJA_SYS_WIN_THREAD_WAIT;tf.rcx=manual_event;tf.rdx=0;
+        assert(!user_tasks_call(&tasks,&tf)&&!tf.rax);
+    }
+    tf.rax=NINJA_SYS_WIN_EVENT_RESET;tf.rcx=manual_event;
+    assert(!user_tasks_call(&tasks,&tf)&&tf.rax==1);
+    tf.rax=NINJA_SYS_WIN_THREAD_WAIT;tf.rcx=manual_event;tf.rdx=0;
+    assert(!user_tasks_call(&tasks,&tf)&&tf.rax==258);
+    tf.rax=NINJA_SYS_WIN_EVENT_SET;tf.rcx=manual_event;
+    assert(!user_tasks_call(&tasks,&tf)&&tf.rax==1);
+    tf.rax=NINJA_SYS_WIN_THREAD_WAIT;tf.rcx=manual_event;tf.rdx=10;
+    assert(!user_tasks_call(&tasks,&tf)&&tf.rax==UINT32_MAX);
+    tf.rax=NINJA_SYS_WIN_THREAD_WAIT;tf.rcx=manual_event;tf.rdx=0;
+    assert(!user_tasks_call(&tasks,&tf)&&!tf.rax);
+    uint64_t event_handles[USER_WIN_EVENT_COUNT]={manual_event};
+    for(unsigned i=1;i<USER_WIN_EVENT_COUNT;i++){
+        tf.rax=NINJA_SYS_WIN_EVENT_CREATE;tf.rcx=tf.rdx=tf.r8=tf.r9=0;
+        assert(!user_tasks_call(&tasks,&tf)&&tf.rax);event_handles[i]=tf.rax;
+    }
+    tf.rax=NINJA_SYS_WIN_EVENT_CREATE;
+    assert(!user_tasks_call(&tasks,&tf)&&!tf.rax&&rd(teb+0x68,4)==8);
+    for(unsigned i=0;i<USER_WIN_EVENT_COUNT;i++){
+        tf.rax=NINJA_SYS_WIN_CLOSE;tf.rcx=event_handles[i];
+        assert(!user_tasks_call(&tasks,&tf)&&tf.rax==1);
+        tf.rax=NINJA_SYS_WIN_CLOSE;assert(!user_tasks_call(&tasks,&tf)&&!tf.rax);
+    }
+    /* A worker exiting without signaling cannot deadlock the fixture. */
+    tf.rax=NINJA_SYS_WIN_EVENT_CREATE;tf.rcx=tf.rdx=tf.r8=tf.r9=0;
+    assert(!user_tasks_call(&tasks,&tf)&&tf.rax);auto_event=tf.rax;
+    tf.rax=NINJA_SYS_WIN_THREAD_CREATE;tf.rcx=tf.rdx=0;tf.r8=image.entry;tf.r9=0;
+    assert(!user_tasks_call(&tasks,&tf)&&tf.rax&&rd(out,4)==4);handle=tf.rax;
+    tf.rax=NINJA_SYS_WIN_THREAD_WAIT;tf.rcx=auto_event;tf.rdx=UINT32_MAX;
+    assert(!user_tasks_call(&tasks,&tf)&&tasks.current==1);
+    tf.rax=NINJA_SYS_WIN_THREAD_EXIT;tf.rcx=7;
+    assert(!user_tasks_call(&tasks,&tf)&&tf.rax==UINT32_MAX&&tasks.current==0&&rd(teb+0x68,4)==1131);
+    tf.rax=NINJA_SYS_WIN_CLOSE;tf.rcx=handle;assert(!user_tasks_call(&tasks,&tf)&&tf.rax==1);
+    tf.rax=NINJA_SYS_WIN_CLOSE;tf.rcx=auto_event;assert(!user_tasks_call(&tasks,&tf)&&tf.rax==1);
     assert(user_image_stage_winapi_dual(&other,f,n,k,kn,nt,nn,&a)&&
            user_image_win_environment(&other,3,3,"C:\\Ninja","other"));
     /* Identical virtual heap handles/addresses never share backing RAM. */
@@ -1026,7 +1090,7 @@ static int test_windows_dual(uint8_t *f,uint8_t *bad,size_t n,const char *kp,con
 #undef BAD_DUAL
     reset(N);assert(!user_image_stage_winapi_pair(&image,f,n,k,kn,&a)&&!pool.calls);
     reset(N);assert(!user_image_stage_winapi_dual(&image,f,n,k,kn,k,kn,&a)&&!pool.calls);
-    free(k);free(nt);puts("PASS: PE dependency IAT, real RX export forwarder, static/dynamic TLS, process heap, cooperative thread lifecycle, relocation and rollback");return 0;
+    free(k);free(nt);puts("PASS: PE dependency IAT, real RX export forwarder, static/dynamic TLS, process heap, cooperative thread and event lifecycle, relocation and rollback");return 0;
 }
 int main(int argc,char **argv){
     assert((argc==5&&!strcmp(argv[2],"windows-dual"))||argc==2||(argc==3&&(!strcmp(argv[2],"sdk-rodata")||!strcmp(argv[2],"windows-pe")||!strcmp(argv[2],"windows-reloc")))||

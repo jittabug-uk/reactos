@@ -102,7 +102,7 @@ int user_tasks_init(struct user_tasks *t,struct user_image *a,struct user_image 
  * Keep the native scheduler and isolated legacy process paths intact. */
 int user_win_thread_session_init(struct user_tasks *t,struct user_image *im){
     if(!t||!im||!im->ready||!im->win_multi||!im->win_environment)return 0;
-    *t=(struct user_tasks){0};t->shared=t->win_threads=1;t->next_tid=3;
+    *t=(struct user_tasks){0};t->shared=t->win_threads=1;t->next_tid=3;t->next_event_id=1;
     if(!task_init(&t->task[0],im,0,0))return 0;
     t->task[0].pid=t->task[0].tid=2;t->task[0].tls_base=USER_IMAGE_WIN_TEB;
     t->task[0].fx[0]=0x7f;t->task[0].fx[1]=3;t->task[0].fx[24]=0x80;t->task[0].fx[25]=0x1f;
@@ -110,6 +110,7 @@ int user_win_thread_session_init(struct user_tasks *t,struct user_image *im){
     return user_syscall_bind_files(&t->task[0].calls,&t->win_files[0]);
 }
 #define WIN_THREAD_TAG UINT64_C(0x4e54000000000000)
+#define WIN_EVENT_TAG UINT64_C(0x4e45000000000000)
 static void win_thread_error(struct user_task *p,unsigned error){
     const uint8_t *teb;uint64_t pte;
     if(user_image_lookup(p->calls.image,p->tls_base,&pte,&teb)&&(pte&(USER_IMAGE_PTE_NX|7))==(USER_IMAGE_PTE_NX|7))
@@ -176,6 +177,46 @@ int user_tasks_call(struct user_tasks *t,struct syscall_frame *f){
     if(t->win_threads){
         struct user_task *q=&t->task[1];uint64_t op=f->rax;
         if(op==NINJA_SYS_WIN_THREAD_CREATE)return win_thread_create(t,f);
+        if(op==NINJA_SYS_WIN_EVENT_CREATE){
+            /* Anonymous, process-local handles; BOOLs are already
+             * zero-extended by the Microsoft ABI bridge. */
+            if(f->rcx||f->r9||f->rdx>UINT32_MAX||f->r8>UINT32_MAX){win_thread_error(p,87);f->rax=0;return 0;}
+            for(unsigned i=0;i<USER_WIN_EVENT_COUNT;i++)if(!t->win_event[i].handle&&t->next_event_id<=UINT32_MAX){
+                struct user_win_event *e=&t->win_event[i];
+                e->handle=WIN_EVENT_TAG|t->next_event_id++;e->manual=!!f->rdx;e->signaled=!!f->r8;
+                f->rax=e->handle;return 0;
+            }
+            win_thread_error(p,8);f->rax=0;return 0;
+        }
+        if(op==NINJA_SYS_WIN_EVENT_SET||op==NINJA_SYS_WIN_EVENT_RESET||
+           ((op==NINJA_SYS_WIN_THREAD_WAIT||op==NINJA_SYS_WIN_CLOSE)&&
+            (f->rcx&UINT64_C(0xffffffff00000000))==WIN_EVENT_TAG)){
+            struct user_win_event *e=0;
+            for(unsigned i=0;i<USER_WIN_EVENT_COUNT;i++)if(t->win_event[i].handle&&t->win_event[i].handle==f->rcx)e=&t->win_event[i];
+            uint64_t failure=op==NINJA_SYS_WIN_THREAD_WAIT?UINT32_MAX:0;
+            if(!e){win_thread_error(p,6);f->rax=failure;return 0;}
+            if(op==NINJA_SYS_WIN_CLOSE){
+                if(t->wait_event_handle==e->handle){win_thread_error(p,87);f->rax=0;return 0;}
+                *e=(struct user_win_event){0};f->rax=1;return 0;
+            }
+            if(op==NINJA_SYS_WIN_EVENT_RESET){e->signaled=0;f->rax=1;return 0;}
+            if(op==NINJA_SYS_WIN_EVENT_SET){
+                e->signaled=1;f->rax=1;
+                if(t->current==1&&t->wait_event_handle==e->handle&&t->task[0].state==TASK_WAITING){
+                    if(!e->manual)e->signaled=0;
+                    t->wait_event_handle=0;t->task[0].frame.rax=0;t->task[0].state=TASK_RUNNABLE;
+                    p->frame=*f;p->state=TASK_RUNNABLE;goto schedule;
+                }
+                return 0;
+            }
+            if(f->rdx!=0&&f->rdx!=UINT32_MAX){win_thread_error(p,87);f->rax=UINT32_MAX;return 0;}
+            if(e->signaled){if(!e->manual)e->signaled=0;f->rax=0;return 0;}
+            if(!f->rdx){f->rax=258;return 0;}
+            if(t->current||q->state!=TASK_RUNNABLE||t->wait_event_handle){
+                win_thread_error(p,1131);f->rax=UINT32_MAX;return 0;
+            }
+            t->wait_event_handle=e->handle;p->frame=*f;p->state=TASK_WAITING;goto schedule;
+        }
         if(op==NINJA_SYS_WIN_THREAD_WAIT||op==NINJA_SYS_WIN_THREAD_CODE||
            (op==NINJA_SYS_WIN_CLOSE&&(f->rcx&UINT64_C(0xffffffff00000000))==WIN_THREAD_TAG)){
             int valid=!t->current&&t->win_thread_handle&&f->rcx==t->win_thread_handle&&q->state!=TASK_EMPTY;
@@ -199,9 +240,16 @@ int user_tasks_call(struct user_tasks *t,struct syscall_frame *f){
         if(op==NINJA_SYS_WIN_THREAD_EXIT){
             if(t->current!=1||f->rcx>UINT32_MAX||t->task[0].state!=TASK_WAITING)return -1;
             p->calls.exit_status=f->rcx;p->calls.exited=1;p->state=TASK_EXITED;
+            if(t->wait_event_handle){
+                t->wait_event_handle=0;t->task[0].frame.rax=UINT32_MAX;
+                win_thread_error(&t->task[0],1131); /* no runnable signaler */
+            }
             t->task[0].state=TASK_RUNNABLE;goto schedule;
         }
-        if(op==NINJA_SYS_EXIT&&(t->current||t->win_thread_handle))return -1;
+        if(op==NINJA_SYS_EXIT){
+            if(t->current||t->win_thread_handle||t->wait_event_handle)return -1;
+            for(unsigned i=0;i<USER_WIN_EVENT_COUNT;i++)if(t->win_event[i].handle)return -1;
+        }
     }
     if(f->rax>=NINJA_SYS_WIN_HEAP_ALLOC&&f->rax<=NINJA_SYS_WIN_HEAP_SIZE){
         f->rax=user_image_process_heap_call(p->calls.image,f->rax,f->rcx,f->rdx,f->r8,f->r9);return 0;

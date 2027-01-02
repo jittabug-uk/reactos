@@ -29,3 +29,6 @@ EXPORTS
     GetExitCodeThread
     ExitThread
     NinjaThreadStart
+    CreateEventW
+    SetEvent
+    ResetEvent

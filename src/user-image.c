@@ -592,7 +592,7 @@ int user_image_stage_pe_pair(struct user_image *s,const uint8_t *exe,size_t en,
     static const char *const symbols[]={"NinjaProbeAdd"};
     return stage_pe_named_pair(s,exe,en,dll,dn,a,"ninjaprobe.dll",symbols,1,0,0);
 }
-static const char *const win_symbols[]={"GetCurrentProcessId","GetCurrentThreadId","ExitProcess","VirtualAlloc","VirtualFree","GetLastError","CreateFileW","ReadFile","WriteFile","CloseHandle","GetModuleHandleW","GetProcAddress","GetCommandLineW","SetLastError","RtlMoveMemory","TlsAlloc","TlsFree","TlsGetValue","TlsSetValue","GetProcessHeap","HeapAlloc","HeapFree","HeapReAlloc","HeapSize","CreateThread","WaitForSingleObject","GetExitCodeThread","ExitThread","NinjaThreadStart"};
+static const char *const win_symbols[]={"GetCurrentProcessId","GetCurrentThreadId","ExitProcess","VirtualAlloc","VirtualFree","GetLastError","CreateFileW","ReadFile","WriteFile","CloseHandle","GetModuleHandleW","GetProcAddress","GetCommandLineW","SetLastError","RtlMoveMemory","TlsAlloc","TlsFree","TlsGetValue","TlsSetValue","GetProcessHeap","HeapAlloc","HeapFree","HeapReAlloc","HeapSize","CreateThread","WaitForSingleObject","GetExitCodeThread","ExitThread","NinjaThreadStart","CreateEventW","SetEvent","ResetEvent"};
 _Static_assert(sizeof(win_symbols)/sizeof(*win_symbols)==USER_IMAGE_WIN_EXPORTS,"export count");
 int user_image_stage_winapi_pair(struct user_image *s,const uint8_t *exe,size_t en,
         const uint8_t *dll,size_t dn,const struct user_allocator *a){

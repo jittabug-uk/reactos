@@ -10,6 +10,8 @@ _Static_assert(offsetof(struct syscall_frame,rax)==112,"syscall GPR frame");
 _Static_assert(offsetof(struct syscall_frame,rip)==136,"syscall iret frame");
 _Static_assert(sizeof(struct syscall_frame)==176,"syscall frame size");
 #define USER_TASK_COUNT 2
+#define USER_WIN_EVENT_COUNT 8u
+struct user_win_event {uint64_t handle;int manual,signaled;};
 enum task_state { TASK_EMPTY,TASK_RUNNABLE,TASK_RUNNING,TASK_WAITING,TASK_EXITED };
 struct user_task {
     struct syscall_frame frame;
@@ -25,7 +27,8 @@ struct user_tasks {
     struct user_files win_files[USER_TASK_COUNT];
     unsigned current,switches;
     int shared,dynamic,win_threads;
-    uint64_t next_tid,win_thread_handle;
+    uint64_t next_tid,win_thread_handle,next_event_id,wait_event_handle;
+    struct user_win_event win_event[USER_WIN_EVENT_COUNT];
 };
 /* Only synchronous, kernel-owned, trusted fixture images. */
 int user_win_thread_session_init(struct user_tasks *t,struct user_image *im);

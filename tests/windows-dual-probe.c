@@ -35,13 +35,16 @@ extern u32 (*__imp_WaitForSingleObject)(void *,u32);
 extern int (*__imp_GetExitCodeThread)(void *,u32 *);
 extern int (*__imp_CloseHandle)(void *);
 extern u32 (*__imp_GetCurrentThreadId)(void);
+extern void *(*__imp_CreateEventW)(void *,int,int,const u16 *);
+extern int (*__imp_SetEvent)(void *);
+extern int (*__imp_ResetEvent)(void *);
 u32 windows_dual_worker(void *arg){
     u64 vector;__asm__("mov %%gs:0x58,%0":"=r"(vector));
     if(!vector)return 0;
     volatile u64 *tls=*(volatile u64 **)vector;
     if(!tls||tls[0]!=NINJA_WIN_TLS_INIT||tls[1]||
        __imp_GetCurrentThreadId()!=3||__imp_TlsGetValue(0)||
-       !__imp_TlsSetValue(0,arg)||__imp_TlsGetValue(0)!=arg)return 0;
+       !__imp_TlsSetValue(0,arg)||__imp_TlsGetValue(0)!=arg||!__imp_SetEvent(arg))return 0;
     return 0x4e59;
 }
 void windows_dual_entry(void){
@@ -58,12 +61,21 @@ void windows_dual_entry(void){
     u64 raw;__asm__ volatile("mov %%gs:0x1480,%0":"=r"(raw));
     if(raw!=(u64)tls||__imp_TlsGetValue(slot)!=(void *)tls)goto fail;
     u32 tid=0,exit_code=0;
-    void *thread=__imp_CreateThread(0,0,windows_dual_worker,(void *)0x1234,0,&tid);
+    void *event=__imp_CreateEventW(0,0,0,0);
+    if(!event||__imp_WaitForSingleObject(event,0)!=258)goto fail;
+    void *thread=__imp_CreateThread(0,0,windows_dual_worker,event,0,&tid);
     if(!thread||tid!=3||__imp_WaitForSingleObject(thread,0)!=258||
+       !__imp_GetExitCodeThread(thread,&exit_code)||exit_code!=259||
+       __imp_WaitForSingleObject(event,0xffffffff)!=0||
+       __imp_WaitForSingleObject(event,0)!=258||
        !__imp_GetExitCodeThread(thread,&exit_code)||exit_code!=259||
        __imp_WaitForSingleObject(thread,0xffffffff)!=0||
        !__imp_GetExitCodeThread(thread,&exit_code)||exit_code!=0x4e59||
-       !__imp_CloseHandle(thread)||__imp_TlsGetValue(slot)!=(void *)tls)goto fail;
+       !__imp_CloseHandle(thread)||!__imp_CloseHandle(event)||__imp_TlsGetValue(slot)!=(void *)tls)goto fail;
+    void *manual=__imp_CreateEventW(0,1,1,0);
+    if(!manual||__imp_WaitForSingleObject(manual,0)||__imp_WaitForSingleObject(manual,0)||
+       !__imp_ResetEvent(manual)||__imp_WaitForSingleObject(manual,0)!=258||
+       !__imp_SetEvent(manual)||__imp_WaitForSingleObject(manual,0)||!__imp_CloseHandle(manual))goto fail;
     if(!__imp_TlsFree(slot))goto fail;
     __asm__ volatile("mov %%gs:0x1480,%0":"=r"(raw));
     if(raw||__imp_TlsGetValue(slot)||__imp_GetLastError()!=87)goto fail;

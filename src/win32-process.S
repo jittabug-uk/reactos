@@ -199,3 +199,23 @@ NinjaThreadStart:
     mov %eax,%ecx
     jmp ExitThread
 #endif
+
+#ifdef NINJA_DUAL_DEP
+.global CreateEventW
+CreateEventW:
+    mov %edx,%edx
+    mov %r8d,%r8d
+    mov $NINJA_SYS_WIN_EVENT_CREATE,%eax
+    int $0x80
+    ret
+.global SetEvent
+SetEvent:
+    mov $NINJA_SYS_WIN_EVENT_SET,%eax
+    int $0x80
+    ret
+.global ResetEvent
+ResetEvent:
+    mov $NINJA_SYS_WIN_EVENT_RESET,%eax
+    int $0x80
+    ret
+#endif

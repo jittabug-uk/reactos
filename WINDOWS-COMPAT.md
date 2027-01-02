@@ -832,3 +832,29 @@ duplicate and stale names, mutation of caller buffers and teardown order.
 This is a per-image test namespace, not the Windows Object Manager or
 an externally addressable Win32 device path. It does not provide
 arbitrary driver access, PnP, or I/O from third-party Windows programs.
+
+## Win32 anonymous event objects and cooperative waits
+
+The dual Kernel32 adds CreateEventW, SetEvent and ResetEvent (32 exports).
+WaitForSingleObject and CloseHandle distinguish tagged event handles
+from the existing thread and file handles. Eight process-local event
+records use monotonically increasing IDs; manual-reset events remain
+signaled until ResetEvent and auto-reset events consume one successful
+wait. Zero-time polls and an indefinite parent wait with a runnable
+worker are supported. A worker calling SetEvent wakes that parent,
+saves its own syscall return frame, and yields cooperatively. The
+parent can then join the worker to resume and finish it. Waits without
+a runnable signaler fail with ERROR_POSSIBLE_DEADLOCK rather than
+hanging the controlled boot fixture. Invalid/stale handles, capacity,
+unsupported names/security attributes and nonzero finite timeouts
+are refused without changing event state.
+
+The actual compiler-generated PE test waits on an auto-reset event,
+has its worker signal it, verifies the auto-reset consumption, joins
+and closes the worker, then tests manual-reset persistence/reset.
+It requires 50 ordered bridge requests and four scheduler switches,
+unchanged TLS and heap tests, and closed handles. Host tests cover
+worker-to-parent wake, resumed return value, exhaustion, stale handles,
+manual reset, timeout refusal and worker exit without signaling.
+This is not a preemptive Windows dispatcher: no named/global events,
+multiple waiters, timed waits, arbitrary thread waits or WaitForMultipleObjects.
