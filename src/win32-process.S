@@ -219,3 +219,38 @@ ResetEvent:
     int $0x80
     ret
 #endif
+
+#ifdef NINJA_DUAL_DEP
+.global GetModuleHandleA
+GetModuleHandleA:
+    mov $NINJA_SYS_WIN_MODULE_A,%eax
+    int $0x80
+    ret
+.global LoadLibraryW
+LoadLibraryW:
+    mov $NINJA_SYS_WIN_LOAD_W,%eax
+    int $0x80
+    ret
+.global LoadLibraryA
+LoadLibraryA:
+    mov $NINJA_SYS_WIN_LOAD_A,%eax
+    int $0x80
+    ret
+.global FreeLibrary
+FreeLibrary:
+    mov $NINJA_SYS_WIN_FREE_LIBRARY,%eax
+    int $0x80
+    ret
+.global GetModuleFileNameW
+GetModuleFileNameW:
+    mov %r8d,%r8d
+    mov $NINJA_SYS_WIN_MODULE_FILENAME_W,%eax
+    int $0x80
+    ret
+.global GetModuleFileNameA
+GetModuleFileNameA:
+    mov %r8d,%r8d
+    mov $NINJA_SYS_WIN_MODULE_FILENAME_A,%eax
+    int $0x80
+    ret
+#endif

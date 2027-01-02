@@ -40,7 +40,7 @@
 #define USER_IMAGE_WIN_DLL (USER_IMAGE_BASE+UINT64_C(0x80000))
 #define USER_IMAGE_WIN_DLL2 (USER_IMAGE_BASE+UINT64_C(0xc0000))
 #define USER_IMAGE_WIN_LEGACY_EXPORTS 14u
-#define USER_IMAGE_WIN_EXPORTS 32u
+#define USER_IMAGE_WIN_EXPORTS 38u
 #define USER_IMAGE_WIN_HEAP_HANDLE (USER_IMAGE_WIN_PEB_DUAL+0xc00)
 #define USER_IMAGE_WIN_HEAP_BLOCKS 64u
 #define USER_IMAGE_NT_EXPORTS 2u
@@ -76,6 +76,8 @@ struct user_image {
     uint64_t win_tls_template,win_tls_index,win_tls_callback;
     unsigned win_tls_bytes,win_tls_zero;
     uint64_t win_tls_allocated;
+    char win_image_path[128];
+    uint32_t win_module_refs[2];
     struct user_win_heap_block win_heap[USER_IMAGE_WIN_HEAP_BLOCKS];
     uint16_t heap_runs[USER_IMAGE_HEAP_PAGES];
     int heap_failed;

@@ -858,3 +858,32 @@ worker-to-parent wake, resumed return value, exhaustion, stale handles,
 manual reset, timeout refusal and worker exit without signaling.
 This is not a preemptive Windows dispatcher: no named/global events,
 multiple waiters, timed waits, arbitrary thread waits or WaitForMultipleObjects.
+
+## Win32 resident module references and filename queries
+
+The dual profile adds GetModuleHandleA, LoadLibraryA/W, FreeLibrary and
+GetModuleFileNameA/W (38 exports). These calls operate only on the
+already loaded and validated Kernel32 and NTDLL, with the main executable
+also available for module-handle and filename queries. Name matching is
+case-insensitive for the registered basename or exact registered full
+path. LoadLibrary increments a per-image kernel-owned reference count;
+FreeLibrary decrements only acquired references. The initial dependency
+mappings stay pinned. Unknown DLLs, wrong full paths, bad pointers,
+reference exhaustion and unmatched frees fail. File-name queries copy
+the original kernel-owned launch/module path, not the writable PEB,
+respect buffer capacity, terminate truncated output and set
+ERROR_INSUFFICIENT_BUFFER on truncation. New module calls use the
+current thread's TEB for error reporting.
+
+The PE loader's bounded import/export table capacity is increased from
+32 to 48, using 64-bit duplicate masks to validate all export indices.
+The actual C PE fixture acquires both DLLs, queries names in ANSI and
+Unicode, tests truncation, balances references, and rejects unknown
+libraries. The ring-3 gate requires 60 ordered bridge requests,
+four cooperative context switches, and zero extra module references.
+Host tests cover malformed strings, wrong paths, bad output pointers,
+bounds, duplicate references and unchanged export resolution.
+
+This is not arbitrary dynamic DLL loading, DLL search-path processing,
+unloading pinned modules, Unicode filename support beyond the bounded
+ASCII fixture metadata, or the full Windows loader.

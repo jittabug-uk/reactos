@@ -32,3 +32,9 @@ EXPORTS
     CreateEventW
     SetEvent
     ResetEvent
+    GetModuleHandleA
+    LoadLibraryW
+    LoadLibraryA
+    FreeLibrary
+    GetModuleFileNameW
+    GetModuleFileNameA

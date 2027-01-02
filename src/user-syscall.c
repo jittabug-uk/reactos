@@ -387,25 +387,74 @@ uint64_t user_win_tls_call(struct user_syscall_state *s,uint64_t nr,uint64_t ind
 
 /* Narrow process-local module discovery. Never trust user-writable PEB
  * module entries or caller-provided export tables for a callable address. */
-uint64_t user_win_module_call(struct user_syscall_state *s,uint64_t nr,uint64_t a,uint64_t b){
+static unsigned module_fold(unsigned c){return c>='A'&&c<='Z'?c+'a'-'A':c;}
+static int module_same(const char *a,const char *b){
+    for(unsigned i=0;i<128;i++){
+        if(module_fold((uint8_t)a[i])!=module_fold((uint8_t)b[i]))return 0;
+        if(!a[i])return 1;
+    }
+    return 0;
+}
+static const char *module_leaf(const char *path){
+    const char *leaf=path;
+    for(unsigned i=0;path[i];i++)if(path[i]=='\\'||path[i]=='/')leaf=path+i+1;
+    return leaf;
+}
+static const char *module_path(const struct user_image *im,unsigned index){
+    static const char dll[]="C:\\Ninja\\kernel32.dll",nt[]="C:\\Ninja\\ntdll.dll";
+    return index==0?im->win_image_path:index==1?dll:nt;
+}
+static uint64_t module_base(unsigned index){return index==0?USER_IMAGE_BASE:index==1?USER_IMAGE_WIN_DLL:USER_IMAGE_WIN_DLL2;}
+static int module_index(const struct user_image *im,uint64_t base){
+    for(unsigned i=0;i<(im->win_multi?3u:2u);i++)if(base==module_base(i))return (int)i;
+    return -1;
+}
+uint64_t user_win_module_call_ex(struct user_syscall_state *s,uint64_t nr,uint64_t a,uint64_t b,uint64_t c,uint64_t teb_base){
     if(!s||!s->image||!s->image->win_environment)return 0;
     struct user_image *im=s->image;
     uint64_t pte;const uint8_t *teb;
-    if(!user_image_lookup(im,USER_IMAGE_WIN_TEB,&pte,&teb)||!(pte&USER_IMAGE_PTE_WRITE))return 0;
+    if((teb_base!=USER_IMAGE_WIN_TEB&&teb_base!=USER_IMAGE_WIN_TEB_WORKER)||
+       !user_image_lookup(im,teb_base,&pte,&teb)||!(pte&USER_IMAGE_PTE_WRITE))return 0;
     unsigned error=126; /* ERROR_MOD_NOT_FOUND */
-    if(nr==NINJA_SYS_WIN_MODULE){
-        if(!a)return USER_IMAGE_BASE;
-        static const char *const names[]={"kernel32.dll","ntdll.dll"};
-        for(unsigned m=0;m<(im->win_multi?2u:1u);m++){
-            const char *name=names[m];unsigned i;
-            for(i=0;;i++){
-                uint8_t w[2];
-                if(a>UINT64_MAX-2*i||!user_copy(im,a+2*i,w,2,0)){error=998;break;}
-                unsigned c=w[0];if(c>='A'&&c<='Z')c+=32;
-                if(w[1]||c!=(uint8_t)name[i])break;
-                if(!c)return m?USER_IMAGE_WIN_DLL2:USER_IMAGE_WIN_DLL;
-            }
+    if(nr==NINJA_SYS_WIN_MODULE||nr==NINJA_SYS_WIN_MODULE_A||nr==NINJA_SYS_WIN_LOAD_W||nr==NINJA_SYS_WIN_LOAD_A){
+        int load=nr==NINJA_SYS_WIN_LOAD_W||nr==NINJA_SYS_WIN_LOAD_A;
+        unsigned wide=nr==NINJA_SYS_WIN_MODULE||nr==NINJA_SYS_WIN_LOAD_W;
+        if(!a){if(!load)return USER_IMAGE_BASE;error=87;goto fail;}
+        char name[128];unsigned i;
+        for(i=0;i<sizeof(name);i++){
+            uint8_t w[2]={0};unsigned stride=wide?2u:1u;
+            if(a>UINT64_MAX-stride*i||!user_copy(im,a+stride*i,w,stride,0)){error=998;goto fail;}
+            if(w[1]||w[0]>127)goto fail;
+            name[i]=(char)w[0];if(!w[0])break;
         }
+        if(i==sizeof(name)||!name[0])goto fail;
+        for(unsigned m=load?1u:0u;m<(im->win_multi?3u:2u);m++){
+            const char *path=module_path(im,m);
+            if(!module_same(name,path)&&!module_same(name,module_leaf(path)))continue;
+            if(load){
+                if(im->win_module_refs[m-1]==UINT32_MAX){error=8;goto fail;}
+                im->win_module_refs[m-1]++;
+            }
+            return module_base(m);
+        }
+    }else if(nr==NINJA_SYS_WIN_FREE_LIBRARY){
+        int index=module_index(im,a);
+        if(index<=0||!im->win_module_refs[index-1]){error=6;goto fail;}
+        im->win_module_refs[index-1]--;return 1;
+    }else if(nr==NINJA_SYS_WIN_MODULE_FILENAME_W||nr==NINJA_SYS_WIN_MODULE_FILENAME_A){
+        int index=a?module_index(im,a):0;
+        if(index<0){error=6;goto fail;}
+        if(!c||c>UINT32_MAX){error=122;goto fail;}
+        unsigned wide=nr==NINJA_SYS_WIN_MODULE_FILENAME_W,stride=wide?2u:1u;
+        const char *path=module_path(im,(unsigned)index);unsigned len=0;
+        while(path[len])len++;
+        unsigned n=len<c?len:(unsigned)c-1;
+        uint8_t out[256]={0};
+        for(unsigned i=0;i<n;i++)out[i*stride]=(uint8_t)path[i];
+        if(!user_copy(im,b,out,(n+1)*stride,1)){error=998;goto fail;}
+        if(n==len)return len;
+        for(unsigned i=0;i<4;i++)((uint8_t *)teb)[0x68+i]=(uint8_t)(122u>>(8*i));
+        return c;
     }else if(nr==NINJA_SYS_WIN_PROC&&(a==USER_IMAGE_WIN_DLL||(im->win_multi&&a==USER_IMAGE_WIN_DLL2))){
         error=127; /* ERROR_PROC_NOT_FOUND */
         if(b<=65535){
@@ -427,8 +476,12 @@ uint64_t user_win_module_call(struct user_syscall_state *s,uint64_t nr,uint64_t 
             }
         }
     }
+fail:
     for(unsigned i=0;i<4;i++)((uint8_t *)teb)[0x68+i]=(uint8_t)(error>>(8*i));
     return 0;
+}
+uint64_t user_win_module_call(struct user_syscall_state *s,uint64_t nr,uint64_t a,uint64_t b){
+    return user_win_module_call_ex(s,nr,a,b,0,USER_IMAGE_WIN_TEB);
 }
 
 /* Kernel-owned, single unnamed synthetic device associated only with the

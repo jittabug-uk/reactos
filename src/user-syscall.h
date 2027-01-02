@@ -48,6 +48,7 @@ uint64_t user_nt_device_call(struct user_image *im,uint64_t nr,uint64_t a,uint64
 uint64_t user_win_tls_call_at(struct user_syscall_state *s,uint64_t nr,uint64_t index,uint64_t value,uint64_t teb_base);
 uint64_t user_win_tls_call(struct user_syscall_state *s,uint64_t nr,uint64_t index,uint64_t value);
 uint64_t user_win_module_call(struct user_syscall_state *s,uint64_t nr,uint64_t a,uint64_t b);
+uint64_t user_win_module_call_ex(struct user_syscall_state *s,uint64_t nr,uint64_t a,uint64_t b,uint64_t c,uint64_t teb_base);
 uint64_t user_win_file_call(struct user_syscall_state *s,uint64_t nr,uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t sp);
 int64_t user_syscall_dispatch(struct user_syscall_state *s,uint64_t number,
                               uint64_t a,uint64_t b,uint64_t c);

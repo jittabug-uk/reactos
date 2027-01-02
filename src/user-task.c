@@ -257,8 +257,9 @@ int user_tasks_call(struct user_tasks *t,struct syscall_frame *f){
     if(f->rax>=NINJA_SYS_WIN_TLS_ALLOC&&f->rax<=NINJA_SYS_WIN_TLS_SET){
         f->rax=user_win_tls_call_at(&p->calls,f->rax,f->rcx,f->rdx,t->win_threads?p->tls_base:USER_IMAGE_WIN_TEB);return 0;
     }
-    if(f->rax==NINJA_SYS_WIN_MODULE||f->rax==NINJA_SYS_WIN_PROC){
-        f->rax=user_win_module_call(&p->calls,f->rax,f->rcx,f->rdx);return 0;
+    if(f->rax==NINJA_SYS_WIN_MODULE||f->rax==NINJA_SYS_WIN_PROC||
+       (f->rax>=NINJA_SYS_WIN_MODULE_A&&f->rax<=NINJA_SYS_WIN_MODULE_FILENAME_A)){
+        f->rax=user_win_module_call_ex(&p->calls,f->rax,f->rcx,f->rdx,f->r8,t->win_threads?p->tls_base:USER_IMAGE_WIN_TEB);return 0;
     }
     if(f->rax>=NINJA_SYS_WIN_CREATE&&f->rax<=NINJA_SYS_WIN_CLOSE){
         f->rax=user_win_file_call(&p->calls,f->rax,f->rcx,f->rdx,f->r8,f->r9,f->rsp);return 0;

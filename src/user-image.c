@@ -174,7 +174,7 @@ static uint64_t pe_strlen(const char *name){
 static int pe_overlap(uint64_t a,uint64_t n,uint64_t b,uint64_t m){
     return a<b+m&&b<a+n;
 }
-#define PE_MAX_IMPORTS 32u
+#define PE_MAX_IMPORTS 48u
 struct pe_bindings {unsigned count;uint64_t iat[PE_MAX_IMPORTS],target[PE_MAX_IMPORTS],exports[PE_MAX_IMPORTS];
     uint64_t ilt_r,iat_r,table_bytes,module_r,module_bytes,hint[PE_MAX_IMPORTS],hint_bytes[PE_MAX_IMPORTS];
     uint64_t ordinal_targets[PE_MAX_IMPORTS];unsigned ordinal_base;};
@@ -231,14 +231,14 @@ static int pe_bind_named_at(const uint8_t *exe,const struct plan *ep,const struc
     const uint8_t *names=pe_view(dll,dp,dllbase,name_r,4u*count,PF_R);
     const uint8_t *ord=pe_view(dll,dp,dllbase,ord_r,2u*count,PF_R);
     if(!eat||!names||!ord)return 0;
-    uint64_t exports[PE_MAX_IMPORTS]={0};unsigned seen_ord=0,name_by_ordinal[PE_MAX_IMPORTS]={0};
+    uint64_t exports[PE_MAX_IMPORTS]={0},seen_ord=0;unsigned name_by_ordinal[PE_MAX_IMPORTS]={0};
     uint64_t ordinal_base=le(exp+16,4);
     if(descriptors==2&&(!ordinal_base||ordinal_base>65536u-count))return 0;
     for(unsigned i=0;i<count;i++){
         int name=pe_allowed_name(dll,dp,dllbase,le(names+4*i,4),allowed,count);
         uint64_t ordinal=le(ord+2*i,2);
-        if(name<0||exports[name]||ordinal>=count||(seen_ord&(1u<<ordinal)))return 0;
-        seen_ord|=1u<<ordinal;
+        if(name<0||exports[name]||ordinal>=count||(seen_ord&(UINT64_C(1)<<ordinal)))return 0;
+        seen_ord|=UINT64_C(1)<<ordinal;
         uint64_t fn=le(eat+4*ordinal,4);
         if(forward_target&&(unsigned)name==USER_IMAGE_WIN_LEGACY_EXPORTS){
             /* Single explicit edge. Never publish a pointer into the export
@@ -258,7 +258,7 @@ static int pe_bind_named_at(const uint8_t *exe,const struct plan *ep,const struc
         name_by_ordinal[ordinal]=(unsigned)name;
         bind->ordinal_targets[ordinal]=exports[name];
     }
-    unsigned seen=0;
+    uint64_t seen=0;
     for(unsigned i=0;i<imports;i++){
         uint64_t hint=le(lookup+8*i,8);
         if(!hint||hint!=le(address+8*i,8))return 0;
@@ -280,8 +280,8 @@ static int pe_bind_named_at(const uint8_t *exe,const struct plan *ep,const struc
                pe_overlap(hint,name_bytes,er,desc_bytes))return 0;
             bind->hint[i]=hint;bind->hint_bytes[i]=name_bytes;
         }
-        if(name<0||!exports[name]||(seen&(1u<<name)))return 0;
-        seen|=1u<<name;
+        if(name<0||!exports[name]||(seen&(UINT64_C(1)<<name)))return 0;
+        seen|=UINT64_C(1)<<name;
         bind->iat[i]=callerbase+ir+8*i;
         bind->target[i]=exports[name];
     }
@@ -592,7 +592,7 @@ int user_image_stage_pe_pair(struct user_image *s,const uint8_t *exe,size_t en,
     static const char *const symbols[]={"NinjaProbeAdd"};
     return stage_pe_named_pair(s,exe,en,dll,dn,a,"ninjaprobe.dll",symbols,1,0,0);
 }
-static const char *const win_symbols[]={"GetCurrentProcessId","GetCurrentThreadId","ExitProcess","VirtualAlloc","VirtualFree","GetLastError","CreateFileW","ReadFile","WriteFile","CloseHandle","GetModuleHandleW","GetProcAddress","GetCommandLineW","SetLastError","RtlMoveMemory","TlsAlloc","TlsFree","TlsGetValue","TlsSetValue","GetProcessHeap","HeapAlloc","HeapFree","HeapReAlloc","HeapSize","CreateThread","WaitForSingleObject","GetExitCodeThread","ExitThread","NinjaThreadStart","CreateEventW","SetEvent","ResetEvent"};
+static const char *const win_symbols[]={"GetCurrentProcessId","GetCurrentThreadId","ExitProcess","VirtualAlloc","VirtualFree","GetLastError","CreateFileW","ReadFile","WriteFile","CloseHandle","GetModuleHandleW","GetProcAddress","GetCommandLineW","SetLastError","RtlMoveMemory","TlsAlloc","TlsFree","TlsGetValue","TlsSetValue","GetProcessHeap","HeapAlloc","HeapFree","HeapReAlloc","HeapSize","CreateThread","WaitForSingleObject","GetExitCodeThread","ExitThread","NinjaThreadStart","CreateEventW","SetEvent","ResetEvent","GetModuleHandleA","LoadLibraryW","LoadLibraryA","FreeLibrary","GetModuleFileNameW","GetModuleFileNameA"};
 _Static_assert(sizeof(win_symbols)/sizeof(*win_symbols)==USER_IMAGE_WIN_EXPORTS,"export count");
 int user_image_stage_winapi_pair(struct user_image *s,const uint8_t *exe,size_t en,
         const uint8_t *dll,size_t dn,const struct user_allocator *a){
@@ -862,6 +862,7 @@ int user_image_win_environment(struct user_image *s,uint64_t pid,uint64_t tid,
     /* Minimal process parameter prefix: the two public UNICODE_STRING fields. */
     win_unicode(page,peb_base,0x460,0x800,path,path_len);
     win_unicode(page,peb_base,0x470,0x900,command_line,cmd_len);
+    for(unsigned i=0;i<=path_len;i++)s->win_image_path[i]=path[i];
     s->win_environment=1;return 1;
 }
 /* A second private stack and two-page TEB are reserved only for
